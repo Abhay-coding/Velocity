@@ -4,7 +4,8 @@ use velocity_core::{VelocityError, VelocityResult};
 pub(crate) enum Term {
     Name(Finder<'static>),
     Path(Finder<'static>),
-    Extension(String),
+    Extension(Vec<String>),
+    Kind { directory: bool },
 }
 
 impl Term {
@@ -43,13 +44,22 @@ impl Term {
         let key = token.to_lowercase();
         if operator {
             if let Some(extension) = key.strip_prefix("ext:") {
-                let extension = extension.trim_start_matches('.');
-                if !extension.is_empty() && extension.chars().all(|ch| ch.is_alphanumeric()) {
-                    return Ok(Self::Extension(extension.to_owned()));
+                let extensions = extension
+                    .split(';')
+                    .map(|extension| extension.strip_prefix('.').unwrap_or(extension));
+                if extensions.clone().all(|extension| {
+                    !extension.is_empty() && extension.chars().all(char::is_alphanumeric)
+                }) {
+                    return Ok(Self::Extension(extensions.map(str::to_owned).collect()));
                 }
                 return Err(VelocityError::InvalidQuery(
-                    "Use an extension such as ext:pdf".into(),
+                    "Use ext:pdf or a list such as ext:pdf;docx".into(),
                 ));
+            }
+            match key.as_str() {
+                "file:" => return Ok(Self::Kind { directory: false }),
+                "folder:" => return Ok(Self::Kind { directory: true }),
+                _ => {}
             }
             let drive_path = matches!(key.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
             if !drive_path || key[2..].contains([':', '!', '|', '<', '>', '*', '?']) {
@@ -71,12 +81,13 @@ impl Term {
         match self {
             Self::Name(term) => term.find(name_key.as_bytes()).is_some(),
             Self::Path(term) => term.find(path_key.as_bytes()).is_some(),
-            Self::Extension(term) => {
+            Self::Extension(extensions) => {
                 !is_directory
-                    && name_key
-                        .rsplit_once('.')
-                        .is_some_and(|(stem, ext)| !stem.is_empty() && ext == term)
+                    && name_key.rsplit_once('.').is_some_and(|(stem, ext)| {
+                        !stem.is_empty() && extensions.iter().any(|term| ext == term)
+                    })
             }
+            Self::Kind { directory } => is_directory == *directory,
         }
     }
 }

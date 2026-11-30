@@ -456,6 +456,17 @@ async fn scope_query_order_and_paging() {
             ],
         ),
         (
+            "file: ext:.PDF;xlsx budget",
+            vec![
+                "beta/Annual BUDGET.xlsx",
+                "alpha/Budget Draft.pdf",
+                "beta/Budget Draft.pdf",
+                "beta/予算 budget.pdf",
+            ],
+        ),
+        ("folder: budget", vec!["beta/budget archive"]),
+        ("folder: ext:pdf;xlsx", vec![]),
+        (
             "\"budget draft\"",
             vec!["alpha/Budget Draft.pdf", "beta/Budget Draft.pdf"],
         ),
@@ -475,7 +486,22 @@ async fn scope_query_order_and_paging() {
             "{text}"
         );
     }
-    for invalid in ["content:secret", "ext:", "budget | archive", "\"budget"] {
+    for invalid in [
+        "content:secret",
+        "ext:",
+        "ext:pdf;",
+        "ext:pdf;;xlsx",
+        "ext:pdf;*.xlsx",
+        "budget | archive",
+        "!budget",
+        "<budget archive>",
+        "budget*",
+        "case:budget",
+        "regex:budget",
+        "custom-macro:",
+        "size:>10mb",
+        "\"budget",
+    ] {
         assert!(
             matches!(
                 provider.search(query(invalid, 0, 100)).await,

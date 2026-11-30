@@ -8,7 +8,7 @@ A keyboard-first Windows desktop app for finding files and folders. Velocity bui
 
 ## What you can do
 
-- Search by filename with case-insensitive substrings, AND terms, quoted phrases, paths, or an extension filter such as `ext:pdf budget`.
+- Search by filename with case-insensitive substrings, AND terms, quoted phrases, paths, or extension lists such as `ext:pdf;docx budget`.
 - Narrow the displayed results to files or folders. The filter applies to the current result page.
 - Inspect a selection’s path and use **Load metadata** to retrieve its size and modification time. Compact windows give the full width to the results list.
 - Open a result or its containing folder from the keyboard or the action buttons.
@@ -18,17 +18,12 @@ A keyboard-first Windows desktop app for finding files and folders. Velocity bui
 
 ## Get started
 
-Build the Windows app from this repository’s root with the Rust MSVC toolchain and Visual Studio C++ Build Tools.
+Extract the standalone Windows x64 ZIP into a folder you can write to. Copy `config.example.toml` to `config.toml` beside `velocity-ui.exe`, then edit `search.roots` to list the absolute paths you want to search. Launch `velocity-ui.exe` under your regular Windows account. The ZIP uses Velocity’s native folder index and requires only Windows.
+
+To build the ZIP from a clean checkout, use the x64 Windows Rust MSVC toolchain and Visual Studio C++ Build Tools.
 
 ```powershell
-cargo rustc --release --locked -p velocity-ui --bin velocity-ui -- -C target-feature=+crt-static
-Copy-Item config.example.toml .\target\release\config.toml
-```
-
-Edit `search.roots` in `target/release/config.toml` to list the absolute paths you want to search. Start the app under your regular Windows account.
-
-```powershell
-.\target\release\velocity-ui.exe
+pwsh -NoProfile -File tools/package-standalone.ps1
 ```
 
 The app scans readable folders on startup. The bottom of the window reports the indexed count, each root's active backend, and which locations are scanning, ready, unavailable, or skipped. Once a folder is ready, type at least two characters to search it.
@@ -43,6 +38,18 @@ The app scans readable folders on startup. The bottom of the window reports the 
 
 Use **Show search** in the system tray to bring the window back, or **Quit Velocity Search** to exit. If a configured root is unavailable, check its path, connection and permissions, then select **Retry** to recheck the affected scope. Other readable roots stay searchable.
 
+### Native search syntax
+
+| Query | Matches |
+| --- | --- |
+| `budget draft` | Names containing both terms in any order |
+| `"budget draft"` | Names containing the full phrase |
+| `"C:\Work\Budget Draft"` | Full paths containing that phrase |
+| `ext:pdf;docx budget` | PDF or DOCX files with `budget` in the name |
+| `file: budget` or `folder: budget` | Only files or only folders across the full index |
+
+For saved Everything searches, use a plain substring in place of a simple wildcard such as `*budget*`. Use the table to rewrite extension alternatives and type filters. Queries using `|`, `!`, `< >`, other wildcards, case or regex modifiers, macros, or content and property predicates display an unsupported expression message. Use the comparison build for searches that depend on those features. [Everything search syntax](https://www.voidtools.com/support/everything/search_syntax/)
+
 ## Configuration
 
 Put `config.toml` beside `velocity-ui.exe`. Add absolute folders under `search.roots`. You can also set `drives.drives` to a list of drive letters such as `['D:']`. Native indexing skips junctions and applies the globs in `excludes.patterns` when `excludes.enabled` is true. A glob such as `**/node_modules/**` excludes the matching subtree. `ui.max_results` controls the displayed page size and `ui.theme` controls the startup appearance. Theme changes made in the window apply to the current session.
@@ -52,6 +59,8 @@ Put `config.toml` beside `velocity-ui.exe`. Add absolute folders under `search.r
 Set `hotkey.key` to change the global shortcut from `Alt+Space`. Windows supports combinations such as `Ctrl+Shift+F9`. The tray can reopen search when a shortcut is unavailable.
 
 Set `search.ntfs_snapshots = true` to use NTFS snapshots for whole local drives such as `D:\`. Velocity checks directory access under the running account before adding names to search, including additional hard-link names. It reads the volume's change journal to update results as files and folders change. After a restart, it validates the saved snapshot in `%LOCALAPPDATA%\Velocity\index`, checks current directory access, and catches up from the saved journal position. A missing, damaged, or outdated snapshot triggers a rebuild. When the account cannot read the volume or its journal, Velocity uses folder indexing automatically. Folder indexing remains the default.
+
+If the status says **Set search.roots in config.toml**, check that the filename and location match the executable and that the list contains absolute paths. After editing the configuration, quit from the tray and relaunch. If a search result is missing, check the selected page filter, the root status, and any exclusions that apply to the path. **Folder fallback** means the optional reader could not use the volume or its journal and the folder index is active.
 
 ### Everything comparison
 
