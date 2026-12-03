@@ -30,4 +30,4 @@ target/release/examples/search_bench.exe target/roadmap-typing-million 1000000 -
 
 Raw samples are in `target/roadmap-typing-million.log`. Measured executable SHA-256 `06F7526F7BEC1BD8D04A26E709043432E2BDDA5B734C18FE74D5C9EAA51AA255` from the working tree based on `82387e7aaa926a9aabc7304983ae7464c21f27c1`.
 
-The side-by-side recording in `target/roadmap-typing-before-after.gif` uses Slint snapshots from a separate run. At 125 ms in the recording, the 30 ms view already shows the correct row and the control is still searching. Set `VELOCITY_TYPING_RECORD_DIR` to a directory before running the comparison command to capture timestamped RGBA frames instead of timing samples.
+The [side-by-side recording](typing-before-after.gif) uses Slint snapshots from a separate run. At 125 ms in the recording, the 30 ms view already shows the correct row and the control is still searching. Set `VELOCITY_TYPING_RECORD_DIR` to a directory before running the comparison command to capture timestamped RGBA frames instead of timing samples.

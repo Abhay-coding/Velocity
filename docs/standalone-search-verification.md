@@ -80,6 +80,8 @@ The current Slint redesign is in the working tree based on `155ab63ab9ea9043ab5e
 
 The [3 December portable baseline](benchmarks/2026-12-03-portable-baseline.md) records the current-build desktop NTFS rename, SMB reconnect and two-account scope passes, paired portable ZIP timings, and the remaining coverage.
 
+The [Phase 1 and 2 checkpoint](benchmarks/2026-12-03-phases-1-and-2.md) carries those results forward and records the same-name discovery checks and the latest million-entry typing measurements.
+
 ### Roadmap benchmark fixtures
 
 Use the existing M11 generator for reproducible 100,000- and 1,000,000-file timing corpora. On a development host without elevation, use the folder backend and record that backend in the run report. The [M11 benchmark](benchmarks/2026-11-26-release-search.md) has the NTFS procedure and historical results.
