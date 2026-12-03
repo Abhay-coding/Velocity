@@ -23,7 +23,7 @@ The baseline UI asks for at least two characters and debounces edits by 150 ms. 
 | M9 · Persistence | Versioned per-volume snapshots and their journal cursors are saved together. A disposable-volume run verified restart, offline edits, an interrupted save, access and exclusion changes, journal wrap, corruption, and a different volume at the original drive letter. A healthy volume remained searchable during recovery. |
 | M10 · Desktop controls | The unelevated Windows desktop run covered Retry, Pause, Resume, Reindex, navigation, page filters, file and folder opening, and rapid typing. Escape and closing the window hid the app. The native tray commands reopened it and quit it during indexing. The test verified Windows hotkey registration and message handling. Keyboard delivery of the global shortcut remains unverified in this session. |
 | M11 · Release performance | The 26 November release runs covered both corpus sizes and met the measured budgets after tuning NTFS updates and restore. At one million entries, the final NTFS run measured 36.35 ms for the slowest query p95, 228.12 ms for the slowest change p95, and 2.996 s for warm restart. Desktop live first paint was 203.22 ms p95 with zero stale frames. Full path comparisons matched exactly. |
-| M12 · Standalone release | The x64 candidate passed the locked workspace suite, package inspection and a host desktop smoke test. The native query supports extension lists and full-index file and folder filters. Clean-VM acceptance and release sign-off remain open. |
+| M12 · Standalone release | The x64 candidate passed the locked workspace suite, package inspection, host desktop smoke test and clean-VM acceptance. The native query supports extension lists and full-index file and folder filters. |
 
 The native syntax covers the fixture and supports extension lists such as `ext:pdf;docx` and whole-index type filters such as `file: budget` and `folder: budget`. The query tests cover these filters with paging, totals, case-insensitive matching, and invalid expressions. The [native search syntax guide](../README.md#native-search-syntax) gives equivalents for common saved searches. Boolean operators, grouping, wildcards, macros, case and regex modifiers, and content or property predicates still return a clear error. The Everything adapter remains available in an opt-in comparison build.
 
@@ -41,7 +41,7 @@ Five NTFS integration tests passed using disposable volumes. The two-volume test
 
 The [M11 release measurements](benchmarks/2026-11-26-release-search.md) at one million entries recorded 3.977 s for initial NTFS index readiness and 2.996 s for warm restart. The slowest NTFS query and file change measured 36.35 ms and 228.12 ms p95, respectively. Folder mode's live first paint reached 203.22 ms p95 with zero stale frames. These are the M11 reference results.
 
-**Release decision.** Keep this build as a candidate pending clean Windows x64 VM acceptance. The development host has Everything installed and runs Windows Home, which lacks Windows Sandbox support. [Microsoft Windows Sandbox requirements](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)
+**Release decision.** M12 build `f5f1cb31d61e` passed the clean Windows x64 release gate on 3 December 2026. Sign-off applies to the revision-named ZIP and SHA-256 recorded above.
 
 ### Clean Windows acceptance
 
@@ -50,6 +50,60 @@ The [M11 release measurements](benchmarks/2026-11-26-release-search.md) at one m
 3. Rename the fixture file in Windows, choose **Quit Velocity Search** from the tray, then relaunch. Search for both names and confirm that only the renamed file is returned.
 4. On a disposable local NTFS volume in the guest, prepare a change journal and a test file. With an account that can read the journal, configure that whole volume with `ntfs_snapshots = true`. Confirm **NTFS snapshot**, change the test file, and verify the new name after a tray quit and restart. Relaunch with the same config under a standard account that lacks raw volume access and can still read the fixture. Confirm **Folder fallback** and the same exact result.
 5. Record the guest Windows build, account type, package hash and observed outcomes before changing the release decision.
+
+#### Clean guest results
+
+The revision-named M12 ZIP passed its recorded SHA-256 check inside a fresh, offline QEMU x64 guest running Windows 11 IoT Enterprise LTSC Evaluation build `26100.1742`, with no Everything installation, service, or running process. The guest used QEMU software emulation for the app checks.
+
+| Check | Result |
+| --- | --- |
+| Standard account, folder mode | Passed. The app reported **Folder index** and returned exactly one result. Enter opened `m12-release-budget-before.txt` in Notepad with the expected contents. |
+| Rename, tray quit, and restart | Passed. The old exact name returned zero matches and the new exact name returned one. |
+| Elevated NTFS snapshot | Passed. The app reported **NTFS snapshot** on the disposable NTFS volume. Renaming the fixture removed the old result while the app was running. After a tray quit and restart, the log confirmed snapshot restore and a journal read, and the new name returned exactly one result. |
+| Standard-account fallback | Passed. With `ntfs_snapshots = true` on the same volume, the standard account reported **Folder fallback** and found exactly one match for the renamed file. Enter opened that file in Notepad with the expected contents. |
+
+The initial fixture was under `AppData`, which is excluded by default. Moving it to the standard account’s home directory allowed the folder test to run with the shipped exclusions enabled.
+
+### Roadmap starting release · 2 December 2026
+
+The revision-named M12 ZIP (`f5f1cb31d61e`) matched the SHA-256 above and contained `velocity-ui.exe` and `config.example.toml`. The Windows 26H2 Home Single Language development host (build `26300.10075`) was used for this package inspection. The earlier unelevated host smoke test passed. The clean guest results above complete the M12 release gate.
+
+The current Slint redesign is in the working tree based on `155ab63ab9ea9043ab5e238b28e33dee15e25980`, with uncommitted UI changes. Capture the exact source state and executable hash when running the internal comparison. Use the verified revision-named ZIP for M12 distribution checks.
+
+| Outstanding Windows check | Evidence to capture |
+| --- | --- |
+| NTFS rename in the desktop UI | Run the elevated desktop check through a live rename and verify that the open query refreshes to the renamed result. The elevation request for the Appendix A run was canceled before the runner started. |
+| Two-account scope on the current build | Repeat the documented observer test with an existing standard-account credential. M5 has a historical two-account pass. The Appendix A run used one account in two ACL states. |
+| Direct Everything desktop timing | Run both desktop apps with the same fixtures and settings after confirming that Everything search works. |
+| Narrator, high DPI and multiple monitors | Verify keyboard and narrated search and open, then check placement and focus across differently scaled displays. |
+| Sustained battery use | Run a sustained workload on a laptop on battery and record power use alongside responsiveness and index freshness. |
+
+### Roadmap benchmark fixtures
+
+Use the existing M11 generator for reproducible 100,000- and 1,000,000-file timing corpora. On a development host without elevation, use the folder backend and record that backend in the run report. The [M11 benchmark](benchmarks/2026-11-26-release-search.md) has the NTFS procedure and historical results.
+
+```powershell
+pwsh -NoProfile -File tools/release-search-benchmark.ps1 -FolderOnly
+pwsh -NoProfile -File tools/new-release-baseline-fixture.ps1 -Directory target/roadmap-release-baseline
+```
+
+The second command creates a small corpus, `manifest.json`, and a sample `config.toml` in a new directory. The manifest records the intended paths, ZIP members, preview and content answers, and the 106 ordered `dispatch` matches. At a 100-row limit, the sole matching folder is row 106. The content phrase and archive member are fixtures for future feature trials.
+
+The default UNC root points to a missing local share and lets Velocity exercise unavailable-root behavior without changing SMB settings. For a disconnect/reconnect trial, generate the fixture with `-OfflineRoot` set to a disposable share and use the [SMB acceptance procedure](#m8-folder-overflow-and-network-reconnect-acceptance) to take it offline and bring it back. Regenerate the fixture at its destination so the config uses the correct absolute paths.
+
+Run the installed build and the revision-named portable ZIP separately under a standard account. Apply the fixture roots and 100-row limit using each build's config. Record the build or executable hash, Windows build, hardware, roots, sort, metadata mode and warm or cold state. Use the local root by itself for repeatable timings and add the UNC root for availability trials.
+
+| Trial | Primary outcome |
+| --- | --- |
+| Typing | Time from the last edit to the first correct painted page. Record wrong opens and failed or stale results. |
+| Discovery | Time to open the intended path. Count failures and wrong opens. |
+| Portable onboarding | Time from extraction to the first successful open under the standard account. |
+
+Alternate task order across builds and report p50, p95 and failures for repeated trials with the same workload. Keep provider timings separate from desktop first-paint measurements.
+
+The [2 December Slint baseline](benchmarks/2026-12-02-slint-baseline.md) records the current 150 ms debounce control with 20 idle and 20 live-update trials at each corpus size. The timings use the desktop harness and the current Slint build.
+
+On 2 December 2026, both the verified M12 ZIP and the current Slint release harness build started on the development desktop with the default unavailable UNC root configured. Each logged Windows error 67 for the share and published the 117 local entries. The Slint executable SHA-256 was `301E0367A88DA28EECF3C03E1877B7B890FECF897BBD714B6664C12028065BBE`. This startup smoke test did not exercise interactive search or opening, an installed build, a standard test account, or a live SMB reconnect. The fixture checks verified the manifest paths, the 106-match paging order, the PNG decode, the exact content phrase and the two readable ZIP members.
 
 ## M4 desktop acceptance
 
