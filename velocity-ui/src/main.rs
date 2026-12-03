@@ -65,7 +65,7 @@ fn format_timestamp(unix_secs: u64) -> String {
         .unwrap_or_default()
 }
 
-fn show_page(ui: &SearchBar, state: &SearchState, selection: usize) {
+fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
     let shown = state.page.len();
     let summary = match state.total {
         Some(total) if total > shown => format!("{shown} of {total} results"),
@@ -77,7 +77,7 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: usize) {
     ui.set_position_total(
         state.total.map(|total| total.to_string()).unwrap_or_default().into(),
     );
-    ui.set_page_selection(selection as i32);
+    ui.set_page_selection(selection.map_or(-1, |index| index as i32));
     ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
 }
 
@@ -86,7 +86,7 @@ fn update_page(
     state: &mut SearchState,
     results: SearchResults,
     offset: usize,
-    selection: usize,
+    selection: Option<usize>,
 ) {
     state.snapshot_revision = results.snapshot_revision;
     state.total = results.total_count;
@@ -126,11 +126,36 @@ fn update_page(
     show_page(ui, state, selection);
 }
 
-fn receive_page(ui: &SearchBar, state: &mut SearchState, results: VelocityResult<SearchResults>) {
+fn receive_page(
+    ui: &SearchBar,
+    state: &mut SearchState,
+    results: VelocityResult<SearchResults>,
+    refresh_limit: Option<usize>,
+) {
     state.pending = None;
     ui.set_searching(false);
+    ui.set_refreshing(false);
     match results {
-        Ok(results) => update_page(ui, state, results, 0, 0),
+        Ok(mut results) => {
+            let mut selection = Some(0);
+            if let Some(limit) = refresh_limit {
+                // Resolve against the selection at delivery. The user can navigate while refreshing.
+                if let Some(path) = state.paths.get(ui.get_detail().id as usize) {
+                    selection = results.results.iter().position(|item| item.path == *path);
+                } else if ui.get_selection_lost() {
+                    selection = None;
+                }
+                ui.set_selection_lost(selection.is_none());
+                let retain = limit.max(selection.map_or(0, |index| index + 1));
+                results.results.truncate(retain);
+                results.partial |= results.total_count.is_some_and(|total| total > retain);
+            }
+            update_page(ui, state, results, 0, selection);
+        }
+        Err(err) if refresh_limit.is_some() && !state.page.is_empty() => {
+            error!("Could not refresh search results: {err}");
+            ui.set_status_text(format!("Could not refresh results: {err}").into());
+        }
         Err(err) => {
             error!("Search failed: {err}");
             ui.set_failed(true);
@@ -192,7 +217,12 @@ fn coverage_text(status: &NativeStatus) -> String {
     text
 }
 
-fn open_path(path: &Path) -> Result<(), String> {
+enum OpenError {
+    Missing,
+    Other(String),
+}
+
+fn open_path(path: &Path) -> Result<(), OpenError> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
     extern "system" {
@@ -206,7 +236,7 @@ fn open_path(path: &Path) -> Result<(), String> {
         ) -> isize;
     }
     if !path.is_absolute() {
-        return Err("Result has no absolute path".into());
+        return Err(OpenError::Other("Result has no absolute path".into()));
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let status = unsafe {
@@ -221,8 +251,10 @@ fn open_path(path: &Path) -> Result<(), String> {
     };
     if status > 32 {
         Ok(())
+    } else if matches!(status, 2 | 3) {
+        Err(OpenError::Missing)
     } else {
-        Err(format!("Could not open item (Windows error {status})"))
+        Err(OpenError::Other(format!("Could not open item (Windows error {status})")))
     }
 }
 
@@ -359,7 +391,7 @@ fn main() -> VelocityResult<()> {
     let refresh_paint = first_paint.clone();
     #[cfg(feature = "desktop-acceptance")]
     let typing_run = acceptance.clone();
-    ui.on_search_requested(move |text| {
+    ui.on_search_requested(move |text, refresh| {
         let Some(ui) = weak.upgrade() else { return };
         let edited = Instant::now();
         let generation = ui.get_search_generation().wrapping_add(1);
@@ -370,15 +402,19 @@ fn main() -> VelocityResult<()> {
             job.abort();
         }
         state.pending_open = None;
-        state.page.clear();
-        state.paths.clear();
-        state.total = None;
-        state.query = None;
-        state.snapshot_revision = None;
-        ui.set_search_results(ModelRc::default());
-        ui.set_result_summary("".into());
-        ui.set_can_load_more(false);
-        ui.set_loading_next_page(false);
+        let refresh_limit = refresh.then(|| state.page.len().max(max_results));
+        if !refresh {
+            state.page.clear();
+            state.paths.clear();
+            state.total = None;
+            state.query = None;
+            state.snapshot_revision = None;
+            ui.set_search_results(ModelRc::default());
+            ui.set_result_summary("".into());
+            ui.set_can_load_more(false);
+            ui.set_loading_next_page(false);
+            ui.set_selection_lost(false);
+        }
         ui.set_failed(false);
         ui.set_search_retry(false);
         let text = text.trim();
@@ -392,10 +428,14 @@ fn main() -> VelocityResult<()> {
                 .into(),
             );
             ui.set_searching(false);
+            ui.set_refreshing(false);
             return;
         }
-        ui.set_searching(true);
-        ui.set_status_text("Searching…".into());
+        ui.set_searching(!refresh);
+        ui.set_refreshing(refresh);
+        if !refresh {
+            ui.set_status_text("Searching…".into());
+        }
         let query = SearchQuery {
             text: text.to_owned(),
             max_results,
@@ -407,6 +447,11 @@ fn main() -> VelocityResult<()> {
             },
         };
         state.query = Some(query.clone());
+        let mut query = query;
+        if let Some(limit) = refresh_limit {
+            // A selected row near the page boundary can move down as new matches arrive.
+            query.max_results = limit.saturating_add(max_results);
+        }
         let provider = search_provider.clone();
         let weak = weak.clone();
 
@@ -426,14 +471,14 @@ fn main() -> VelocityResult<()> {
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 // Aborting the task cannot retract a completion already queued on the UI thread.
-                if ui.get_search_generation() != generation || !ui.get_searching() {
+                if ui.get_search_generation() != generation {
                     return;
                 }
                 ui.set_status_text("".into());
                 let open = {
                     let mut state = result_state.lock().unwrap();
                     let open = state.pending_open.take();
-                    receive_page(&ui, &mut state, outcome);
+                    receive_page(&ui, &mut state, outcome, refresh_limit);
                     open
                 };
                 if let Some(first) = ui.get_search_results().row_data(0) {
@@ -467,7 +512,11 @@ fn main() -> VelocityResult<()> {
     let handle = runtime.handle().clone();
     ui.on_next_page_requested(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_can_load_more() || ui.get_loading_next_page() || ui.get_searching() {
+        if !ui.get_can_load_more()
+            || ui.get_loading_next_page()
+            || ui.get_searching()
+            || ui.get_refreshing()
+        {
             return;
         }
         let mut state = page_state.lock().unwrap();
@@ -499,7 +548,7 @@ fn main() -> VelocityResult<()> {
                 state.pending = None;
                 ui.set_loading_next_page(false);
                 match outcome {
-                    Ok((page, start)) => update_page(&ui, &mut state, page, start, offset),
+                    Ok((page, start)) => update_page(&ui, &mut state, page, start, Some(offset)),
                     Err(err) => {
                         ui.set_status_text(format!("Could not load more results: {err}").into());
                     }
@@ -540,13 +589,14 @@ fn main() -> VelocityResult<()> {
                         .is_some_and(|(_, edited)| edited.elapsed() < Duration::from_secs(1));
                 if revision.get() != status.revision
                     && !ui.get_searching()
+                    && !ui.get_refreshing()
                     && !ui.get_loading_next_page()
                     && !awaiting_paint
                 {
                     revision.set(status.revision);
                     let displayed_revision = displayed_state.lock().unwrap().snapshot_revision;
                     if displayed_revision != Some(status.revision) {
-                        ui.invoke_refresh_search();
+                        ui.invoke_refresh_live_results();
                     }
                 }
             },
@@ -632,6 +682,12 @@ fn main() -> VelocityResult<()> {
         let open = move |id: i32| {
             let path = state.lock().unwrap().paths.get(id as usize).cloned();
             if let (Some(ui), Some(path)) = (weak.upgrade(), path) {
+                if std::fs::symlink_metadata(&path)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                {
+                    ui.invoke_clear_selection();
+                    return;
+                }
                 let target = if parent {
                     path.parent().unwrap_or(&path)
                 } else {
@@ -643,7 +699,8 @@ fn main() -> VelocityResult<()> {
                         #[cfg(feature = "desktop-acceptance")]
                         desktop_acceptance::record_open(target);
                     }
-                    Err(err) => ui.set_status_text(err.into()),
+                    Err(OpenError::Missing) => ui.invoke_clear_selection(),
+                    Err(OpenError::Other(err)) => ui.set_status_text(err.into()),
                 }
             }
         };

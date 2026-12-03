@@ -202,6 +202,7 @@ async fn verify(
     })
     .await?;
     verify_paging(ui, native, &stage.join("healthy")).await?;
+    verify_live_selection(ui, &stage.join("healthy")).await?;
     search(ui, "report").await?;
     sleep(Duration::from_millis(35)).await;
     on_ui(ui, |ui| {
@@ -425,6 +426,66 @@ async fn verify_paging(
         return Err(failure("A page from the old query changed the new results"));
     }
     println!("Keyboard paging, row 106 open, return to row 99, rename and query changes passed");
+    Ok(())
+}
+
+async fn verify_live_selection(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    let first = root.join("stable-a");
+    let selected = root.join("stable-b");
+    let last = root.join("stable-c");
+    fs::create_dir(&selected)?;
+    fs::create_dir(&last)?;
+    search(ui, "stable-").await?;
+    ui_wait(ui, "the live selection fixture", |ui| ui.get_result_summary() == "2 results").await?;
+    expect_selection(ui, &selected).await?;
+
+    take_opened();
+    on_ui(ui, move |ui| {
+        fs::create_dir(first)?;
+        key(&ui, Key::Return);
+        Ok::<(), io::Error>(())
+    })
+    .await??;
+    expect_opened(&selected).await?;
+    ui_wait(ui, "the existing selection after a new row above it", |ui| {
+        ui.get_result_position() == "Result 2 of 3" && ui.get_detail().name == "stable-b"
+    })
+    .await?;
+    take_opened();
+    press(ui, Key::Return).await?;
+    expect_opened(&selected).await?;
+
+    take_opened();
+    on_ui(ui, move |ui| {
+        fs::remove_dir(selected)?;
+        key(&ui, Key::Return);
+        Ok::<(), io::Error>(())
+    })
+    .await??;
+    ui_wait(ui, "the cleared selection after removal and refresh", |ui| {
+        ui.get_selection_lost() && ui.get_detail().id == -1 && ui.get_result_summary() == "2 results"
+    })
+    .await?;
+    press(ui, Key::Return).await?;
+    if !take_opened().is_empty() {
+        return Err(failure("Enter opened a different row after the selection vanished"));
+    }
+    press(ui, Key::DownArrow).await?;
+    expect_selection(ui, &root.join("stable-a")).await?;
+    if on_ui(ui, |ui| ui.get_selection_lost()).await? {
+        return Err(failure("Selecting an available result did not clear recovery"));
+    }
+
+    fs::remove_dir(root.join("stable-a"))?;
+    ui_wait(ui, "selection cleared on automatic refresh before Enter", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_selection_lost() && ui.get_detail().id == -1
+    })
+    .await?;
+    press(ui, Key::Return).await?;
+    if !take_opened().is_empty() {
+        return Err(failure("Enter replaced a removed selection with the only remaining row"));
+    }
+    println!("Live updates kept the selected path, and Enter stopped when it disappeared");
     Ok(())
 }
 

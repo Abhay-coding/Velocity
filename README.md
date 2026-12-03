@@ -13,6 +13,7 @@ A keyboard-first Windows desktop app for finding files and folders. Velocity bui
 - Browse beyond the first 100 native results with **Show next 100**. The footer shows the selected result’s position in the full match list.
 - Inspect a selection’s path and use **Load metadata** to retrieve its size and modification time. Compact windows give the full width to the results list.
 - Open a result or its containing folder from the keyboard or the action buttons.
+- Keep the selected path as live updates reorder the results. If the selection disappears, choose **Select first result** to resume browsing.
 - Switch between light and dark appearance from the window or the system tray.
 
 ![Compact light-mode window with the Files filter selected](docs/screenshots/compact-layout.png)

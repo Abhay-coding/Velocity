@@ -167,6 +167,9 @@ impl Run {
     }
 
     pub(crate) fn after_rendering(&self, ui: &SearchBar) {
+        if ui.get_refreshing() {
+            return;
+        }
         let model = ui.get_search_results();
         let empty = model.row_count() == 0;
         if self.compare_debounce {
@@ -340,18 +343,29 @@ impl Run {
                 .await?;
                 let revision = self.native.status().revision;
                 let workload = (mode == "live").then(|| {
+                    let native = self.native.clone();
                     let file = root.join(format!(
                         "velocity-m11-{}-{trial:02}.tmp",
                         std::process::id()
                     ));
                     tokio::spawn(async move {
                         for _ in 0..4 {
+                            let before_create = native.status().revision;
                             drop(fs::File::create_new(&file)?);
-                            sleep(Duration::from_millis(90)).await;
+                            // Keep each fixture change present until the monitor publishes it.
+                            let created = wait_for("the live create to publish", || {
+                                native.status().revision != before_create
+                            })
+                            .await;
+                            let before_delete = native.status().revision;
                             fs::remove_file(&file)?;
-                            sleep(Duration::from_millis(90)).await;
+                            created?;
+                            wait_for("the live deletion to publish", || {
+                                native.status().revision != before_delete
+                            })
+                            .await?;
                         }
-                        Ok::<_, std::io::Error>(())
+                        Ok::<_, VelocityError>(())
                     })
                 });
                 sleep(Duration::from_millis(35)).await;

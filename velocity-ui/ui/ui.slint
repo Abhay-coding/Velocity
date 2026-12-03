@@ -119,6 +119,8 @@ export component SearchBar inherits Window {
     in property <string> hotkey-hint: "Alt+Space";
     in property <[SearchResultItem]> search-results: [];
     in property <bool> searching;
+    in property <bool> refreshing;
+    in-out property <bool> selection-lost;
     in property <int> search-generation;
     in property <bool> failed;
     in property <bool> search-retry;
@@ -152,7 +154,7 @@ export component SearchBar inherits Window {
     out property <string> result-position: has-selection && position-total != "" ?
         "Result " + (selected + 1) + " of " + position-total : "";
 
-    callback search-requested(string);
+    callback search-requested(string, bool);
     callback filter-requested(int);
     callback result-opened(int);
     callback result-opened-folder(int);
@@ -164,11 +166,14 @@ export component SearchBar inherits Window {
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
-    public function refresh-search() { if query != "" { search-requested(query); } }
+    public function refresh-search() { if query != "" { search-requested(query, false); } }
+    public function refresh-live-results() { if query != "" { search-requested(query, true); } }
+    public function clear-selection() { selected = -1; selection-lost = true; }
 
     function choose(index: int) {
         if search-results.length == 0 { return; }
         selected = clamp(index, 0, search-results.length - 1);
+        selection-lost = false;
         let top = selected * row-height + results.content-y;
         if top < 0px { results.content-y -= top; }
         if top + row-height > results.visible-height {
@@ -179,7 +184,7 @@ export component SearchBar inherits Window {
     changed search-results => {
         selected = -1;
         results.content-y = 0px;
-        choose(page-selection);
+        if page-selection >= 0 { choose(page-selection); }
     }
 
     function apply-theme() {
@@ -218,7 +223,7 @@ export component SearchBar inherits Window {
                     line-color: dark ? #6a89a7 : #7e91a4;
                     focus-color: dark ? Theme.accent : #5264ae;
                     selection-foreground: Theme.action-ink;
-                    edited => { search-requested(query); }
+                    edited => { search-requested(query, false); }
                     key-pressed(event) => {
                         if event.text == Key.Escape { escape-pressed(); return accept; }
                         if event.text == Key.DownArrow { choose(selected + 1); return accept; }
@@ -249,7 +254,7 @@ export component SearchBar inherits Window {
                     Button {
                         text: "Clear";
                         quiet: true;
-                        clicked => { query = ""; search-requested(query); input.focus-input(); }
+                        clicked => { query = ""; search-requested(query, false); input.focus-input(); }
                     }
                 }
                 VerticalLayout {
@@ -328,8 +333,8 @@ export component SearchBar inherits Window {
                             }
                             row := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { selected = index; input.focus-input(); }
-                                double-clicked => { result-opened(item.id); }
+                                clicked => { choose(index); input.focus-input(); }
+                                double-clicked => { choose(index); result-opened(item.id); }
                             }
                         }
                     }
@@ -386,8 +391,24 @@ export component SearchBar inherits Window {
                 alignment: end;
                 Button {
                     text: loading-next-page ? "Loading more…" : next-page-label;
-                    enabled: !loading-next-page;
+                    enabled: !loading-next-page && !refreshing;
                     clicked => { next-page-requested(); input.focus-input(); }
+                }
+            }
+
+            if selection-lost: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "The selected item is no longer available in these results.";
+                    color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                }
+                Button {
+                    text: search-results.length > 0 ? "Select first result" : "Search again";
+                    clicked => {
+                        if search-results.length > 0 { choose(0); }
+                        else { refresh-search(); }
+                        input.focus-input();
+                    }
                 }
             }
 
