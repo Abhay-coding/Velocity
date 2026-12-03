@@ -154,6 +154,9 @@ export component SearchBar inherits Window {
     changed height => { show-shortcuts = self.height >= 470px; }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
     out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", path: "", location: "", size: "", modified: "", is_directory: false};
+    property <bool> path-open;
+    out property <string> revealed-path: path-open && has-selection ? detail.path : "";
+    changed has-selection => { if !has-selection && path-open { close-path(); } }
     out property <string> result-position: has-selection && position-total != "" ?
         "Result " + (selected + 1) + " of " + position-total : "";
 
@@ -173,6 +176,19 @@ export component SearchBar inherits Window {
     public function refresh-search() { if query != "" { search-requested(query, false); } }
     public function refresh-live-results() { if query != "" { search-requested(query, true); } }
     public function clear-selection() { selected = -1; selection-lost = true; }
+
+    function open-path() {
+        if has-selection {
+            path-open = true;
+            path-value.focus();
+            path-value.select-all();
+        }
+    }
+
+    function close-path() {
+        path-open = false;
+        input.focus-input();
+    }
 
     function choose(index: int) {
         if search-results.length == 0 { return; }
@@ -230,6 +246,9 @@ export component SearchBar inherits Window {
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
                         if event.text == Key.Escape { escape-pressed(); return accept; }
+                        if event.modifiers.control && (event.text == "l" || event.text == "L") {
+                            open-path(); return accept;
+                        }
                         if event.text == Key.DownArrow { choose(selected + 1); return accept; }
                         if event.text == Key.UpArrow { choose(selected - 1); return accept; }
                         if event.text == Key.PageDown {
@@ -276,6 +295,10 @@ export component SearchBar inherits Window {
                     filter: true;
                     active: result-filter == index;
                     clicked => { filter-requested(index); input.focus-input(); }
+                }
+                if has-selection: Button {
+                    text: "Full path";
+                    clicked => { open-path(); }
                 }
                 Text {
                     text: searching ? "Searching…" : result-summary;
@@ -429,6 +452,35 @@ export component SearchBar inherits Window {
                         input.focus-input();
                     }
                 }
+            }
+
+            HorizontalLayout {
+                visible: revealed-path != "";
+                spacing: 8px;
+                Rectangle {
+                    height: 30px;
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-color: path-value.has-focus ? Theme.accent : Theme.line;
+                    border-width: 1px;
+                    path-value := TextInput {
+                        x: 8px; width: parent.width - 16px; height: parent.height;
+                        text: revealed-path;
+                        single-line: true; read-only: true; enabled: revealed-path != "";
+                        color: Theme.ink; font-size: 13px; vertical-alignment: center;
+                        accessible-role: text-input;
+                        accessible-label: "Full path";
+                        accessible-read-only: true;
+                        accessible-value: revealed-path;
+                        key-pressed(event) => {
+                            if event.text == Key.Escape || event.text == Key.Return {
+                                close-path(); return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
             HorizontalLayout {

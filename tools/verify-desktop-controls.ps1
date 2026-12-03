@@ -24,6 +24,11 @@ try {
         $unicodeName = 'report-' + [char]0x540c + [char]0x540d + '.txt'
         [IO.File]::WriteAllText((Join-Path $healthy "alpha/$unicodeName"), 'Alpha desktop test file')
         [IO.File]::WriteAllText((Join-Path $healthy "beta/$unicodeName"), 'Beta desktop test file')
+        foreach ($client in 'Acme/2026', 'Orion/2026', 'Orion/2025') {
+            $directory = Join-Path $healthy $client
+            $null = [IO.Directory]::CreateDirectory($directory)
+            [IO.File]::WriteAllText((Join-Path $directory 'client-summary.txt'), $client)
+        }
         [IO.File]::WriteAllText((Join-Path $healthy 'report-needle.txt'), 'Rapid typing test file')
         for ($index = 1; $index -le 16; $index++) {
             [IO.File]::WriteAllText((Join-Path $healthy ('report-{0:d2}.txt' -f $index)), 'Desktop test file')

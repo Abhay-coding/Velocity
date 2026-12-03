@@ -22,13 +22,14 @@ Velocity remembers your choice beside the app in `search-folder.toml`. Settings 
 | Page Up / Page Down | Move by a screenful. Page Down at the last loaded row loads the next page when available |
 | Enter or double-click | Open the selected file or folder |
 | Ctrl+Enter | Open the selected item's containing folder |
+| Ctrl+L | Focus the selected item's full path in either layout |
 | Escape or close window | Hide Velocity in the system tray |
 
 Choose **Files** or **Folders** to filter the entire native search scope. Choose **All** to clear the type filter. If the query and a filter button conflict, clear the filter or edit the query.
 
 The native backend loads 100 matches at a time by default. Use **Show next 100** to keep browsing. The footer shows your position in the full result set. If an index update reorders the results, Velocity keeps the selected path when it remains in the refreshed results. If it disappears, choose **Select first result** or select another row before opening anything.
 
-The wide layout shows the selected item's full path. Select **Load metadata** to look up file size and modification time. The compact layout gives more space to the results list. You can switch between light and dark appearance from the window or the tray.
+When results share a filename, the location column shows the shortest parent paths that tell the displayed copies apart. Use **Full path** or **Ctrl+L** to focus the complete path, then **Ctrl+C** to copy it or **Escape** to return to search. The wide layout also shows item details and **Load metadata** for file size and modification time. You can switch between light and dark appearance from the window or the tray.
 
 ![Compact Velocity window in light mode with the Files filter selected](docs/screenshots/compact-layout.png)
 

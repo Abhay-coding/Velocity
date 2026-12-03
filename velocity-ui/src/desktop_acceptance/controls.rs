@@ -132,6 +132,7 @@ async fn verify(
     })
     .await?;
     expect_opened(second.parent().unwrap()).await?;
+    verify_distinct_locations(ui, &stage.join("healthy")).await?;
 
     search(ui, "report").await?;
     ui_wait(ui, "the broad result page", |ui| {
@@ -327,6 +328,53 @@ async fn verify(
     .map_err(|_| failure("The rebuild did not start before the quit command"))?;
     println!("Quitting from the tray while the provider is indexing");
     tray.post(2)?;
+    Ok(())
+}
+
+async fn verify_distinct_locations(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    let original = on_ui(ui, |ui| ui.window().size()).await?;
+    let cases = [
+        ("wide", 984., r"Orion\2026", "Orion/2026"),
+        ("compact", 650., r"Acme\2026", "Acme/2026"),
+    ];
+    for (layout, width, label, folder) in cases {
+        on_ui(ui, move |ui| ui.window().set_size(slint::LogicalSize::new(width, 620.))).await?;
+        ui_wait(ui, "the requested results layout", move |ui| {
+            let window = ui.window();
+            (window.size().to_logical(window.scale_factor()).width < 780.) == (layout == "compact")
+        }).await?;
+        take_opened();
+        let started = Instant::now();
+        search(ui, "client-summary").await?;
+        ui_wait(ui, "three shortest parent labels", |ui| {
+            ui.get_search_results().iter().map(|row| row.location.to_string()).eq(
+                [r"Acme\2026", "2025", r"Orion\2026"].map(str::to_owned),
+            )
+        }).await?;
+        let selected = root.join(folder).join("client-summary.txt");
+        on_ui(ui, move |ui| {
+            for _ in 0..ui.get_search_results().row_count() {
+                if ui.get_detail().location == label {
+                    break;
+                }
+                key(&ui, Key::DownArrow);
+            }
+            key(&ui, Key::Control);
+            key(&ui, "l");
+            ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        }).await?;
+        let shown = on_ui(ui, |ui| ui.get_revealed_path().to_string()).await?;
+        if Path::new(&shown) != selected {
+            return Err(failure(&format!("Full path was unavailable by keyboard in {layout} layout: {shown}")));
+        }
+        on_ui(ui, |ui| { key(&ui, Key::Escape); key(&ui, Key::Return); }).await?;
+        expect_opened(&selected).await?;
+        if take_opened() != [selected] {
+            return Err(failure("Keyboard navigation opened an unexpected same-named file"));
+        }
+        println!("Same-name {layout} layout opened the intended file in {} ms", started.elapsed().as_millis());
+    }
+    on_ui(ui, move |ui| ui.window().set_size(original)).await?;
     Ok(())
 }
 

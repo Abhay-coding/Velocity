@@ -23,6 +23,7 @@ use velocity_native::{FolderProvider, NativeStatus, RootState};
 
 mod folder_setup;
 mod hotkey;
+mod locations;
 
 #[cfg(feature = "desktop-acceptance")]
 mod desktop_acceptance;
@@ -126,6 +127,7 @@ fn update_page(
         });
         state.paths.push(result.path);
     }
+    locations::label_locations(&mut state.page, &state.paths);
     show_page(ui, state, selection);
 }
 
