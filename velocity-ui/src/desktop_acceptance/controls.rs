@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -39,9 +39,15 @@ use crate::SearchBar;
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 pub(crate) fn record_open(path: &Path) {
-    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
+    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some()
+        || std::env::var_os("VELOCITY_TYPING_COMPARE_DEBOUNCE").is_some()
+    {
         OPENED.lock().unwrap().push(path.to_path_buf());
     }
+}
+
+pub(super) fn take_opened() -> Vec<PathBuf> {
+    std::mem::take(&mut *OPENED.lock().unwrap())
 }
 
 pub(crate) fn start_controls(
@@ -76,7 +82,7 @@ pub(crate) fn start_controls(
 
 async fn verify(
     ui: &Weak<SearchBar>,
-    native: &FolderProvider,
+    native: &Arc<FolderProvider>,
     stage: &Path,
     tray: TrayCommands,
     trigger: impl FnOnce() -> io::Result<()>,
@@ -141,23 +147,61 @@ async fn verify(
     if on_ui(ui, |ui| ui.get_detail().id).await? != initial {
         return Err(failure("Page Up did not restore the starting selection"));
     }
-    on_ui(ui, |ui| ui.invoke_filter_requested(1)).await?;
-    ui_wait(ui, "the Files page filter", |ui| {
+    search(ui, "dispatch").await?;
+    ui_wait(ui, "the unfiltered first page without the final folder", |ui| {
         let rows = ui.get_search_results();
-        rows.row_count() > 0
+        rows.row_count() == 100
             && rows.iter().all(|row| !row.is_directory)
-            && ui.get_result_summary().contains("displayed results")
+            && ui.get_result_summary() == "100 of 106 results"
+    })
+    .await?;
+    let original_page = on_ui(ui, |ui| {
+        ui.get_search_results()
+            .iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    on_ui(ui, |ui| ui.invoke_filter_requested(1)).await?;
+    ui_wait(ui, "the full-index Files filter", |ui| {
+        let rows = ui.get_search_results();
+        rows.row_count() == 100
+            && rows.iter().all(|row| !row.is_directory)
+            && ui.get_result_summary() == "100 of 105 results"
     })
     .await?;
     on_ui(ui, |ui| ui.invoke_filter_requested(2)).await?;
-    ui_wait(ui, "the Folders page filter", |ui| {
+    ui_wait(ui, "the folder beyond the first unfiltered page", |ui| {
         let rows = ui.get_search_results();
-        rows.row_count() == 1 && rows.iter().all(|row| row.is_directory)
+        rows.row_count() == 1
+            && rows.iter().all(|row| row.is_directory)
+            && ui.get_result_summary() == "1 result"
     })
     .await?;
     press(ui, Key::Return).await?;
-    expect_opened(&stage.join("healthy/report-folder")).await?;
+    expect_opened(&stage.join("healthy/dispatch-z-archive")).await?;
     on_ui(ui, |ui| ui.invoke_filter_requested(0)).await?;
+    ui_wait(ui, "the original order and count after selecting All", move |ui| {
+        ui.get_result_summary() == "100 of 106 results"
+            && ui.get_search_results()
+                .iter()
+                .map(|row| row.path)
+                .eq(original_page.iter().cloned())
+    })
+    .await?;
+
+    search(ui, "file: dispatch").await?;
+    on_ui(ui, |ui| ui.invoke_filter_requested(2)).await?;
+    ui_wait(ui, "the typed and button filter conflict", |ui| {
+        ui.get_failed() && ui.get_status_text().contains("Select All or edit the query")
+    })
+    .await?;
+    on_ui(ui, |ui| ui.invoke_filter_requested(0)).await?;
+    ui_wait(ui, "the typed file filter after clearing the button", |ui| {
+        !ui.get_failed() && ui.get_result_summary() == "100 of 105 results"
+    })
+    .await?;
+    verify_paging(ui, native, &stage.join("healthy")).await?;
     search(ui, "report").await?;
     sleep(Duration::from_millis(35)).await;
     on_ui(ui, |ui| {
@@ -178,7 +222,7 @@ async fn verify(
     sleep(Duration::from_millis(200)).await;
     expect_selection(ui, &stage.join("healthy/report-needle.txt")).await?;
     println!(
-        "Unicode selection, keyboard navigation, page filters, shell opens and rapid typing passed"
+        "Unicode selection, keyboard navigation, full-index filters, shell opens and rapid typing passed"
     );
 
     on_ui(ui, |ui| ui.invoke_pause_requested()).await?;
@@ -285,6 +329,105 @@ async fn verify(
     Ok(())
 }
 
+async fn verify_paging(
+    ui: &Weak<SearchBar>,
+    native: &Arc<FolderProvider>,
+    root: &Path,
+) -> VelocityResult<()> {
+    search(ui, "dispatch").await?;
+    ui_wait(ui, "a pageable first page", |ui| {
+        ui.get_can_load_more() && ui.get_result_summary() == "100 of 106 results"
+    })
+    .await?;
+    for _ in 0..100 {
+        if on_ui(ui, |ui| ui.get_detail().id == 99).await? {
+            break;
+        }
+        press(ui, Key::PageDown).await?;
+    }
+    ui_wait(ui, "keyboard movement to the last loaded row", |ui| {
+        ui.get_detail().id == 99
+    })
+    .await?;
+    press(ui, Key::PageDown).await?;
+    ui_wait(ui, "the first new row after Page Down", |ui| {
+        ui.get_result_summary() == "106 results"
+            && ui.get_result_position() == "Result 101 of 106"
+            && !ui.get_can_load_more()
+    })
+    .await?;
+    for _ in 0..5 {
+        press(ui, Key::DownArrow).await?;
+    }
+    let position = on_ui(ui, |ui| ui.get_result_position()).await?;
+    if position != "Result 106 of 106" {
+        return Err(failure(&format!(
+            "Expected Result 106 of 106 after five Down presses, got {position}"
+        )));
+    }
+    let folder = root.join("dispatch-z-archive");
+    expect_selection(ui, &folder).await?;
+    take_opened();
+    press(ui, Key::Return).await?;
+    expect_opened(&folder).await?;
+    for _ in 0..7 {
+        press(ui, Key::UpArrow).await?;
+    }
+    expect_selection(ui, &root.join("dispatch-099.txt")).await?;
+
+    search(ui, "dispatch").await?;
+    ui_wait(ui, "page one before renaming a file", |ui| ui.get_can_load_more()).await?;
+    let native = native.clone();
+    let root = root.to_owned();
+    on_ui(ui, move |ui| {
+        let revision = native.status().revision;
+        fs::rename(root.join("dispatch-001.txt"), root.join("dispatch-y-late.txt"))?;
+        // Keep the UI timer from refreshing page one before the next-page request.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while native.status().revision == revision {
+            if Instant::now() >= deadline {
+                return Err(failure("The rename did not publish a new index revision"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ui.invoke_next_page_requested();
+        Ok(())
+    })
+    .await??;
+    let expected: Vec<_> = (2..=105)
+        .map(|number| format!("dispatch-{number:03}.txt"))
+        .chain(["dispatch-y-late.txt".into(), "dispatch-z-archive".into()])
+        .collect();
+    ui_wait(
+        ui,
+        "all refreshed results in order without skipped or duplicate rows",
+        move |ui| {
+            let rows = ui.get_search_results();
+            rows.row_count() == expected.len()
+                && rows.iter().zip(&expected).all(|(row, name)| row.name == name.as_str())
+        },
+    )
+    .await?;
+
+    search(ui, "dispatch").await?;
+    ui_wait(ui, "page one before changing the query", |ui| ui.get_can_load_more()).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_next_page_requested();
+        enter_query(&ui, "report-needle");
+    })
+    .await?;
+    ui_wait(ui, "the new query after canceling paging", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "report-needle.txt"
+    })
+    .await?;
+    sleep(Duration::from_millis(200)).await;
+    if on_ui(ui, |ui| ui.get_search_results().row_count()).await? != 1 {
+        return Err(failure("A page from the old query changed the new results"));
+    }
+    println!("Keyboard paging, row 106 open, return to row 99, rename and query changes passed");
+    Ok(())
+}
+
 async fn ui_wait(
     ui: &Weak<SearchBar>,
     what: &str,
@@ -305,18 +448,17 @@ async fn ui_wait(
 }
 
 async fn search(ui: &Weak<SearchBar>, text: &'static str) -> VelocityResult<()> {
-    on_ui(ui, move |ui| {
-        ui.invoke_focus_search();
-        key(&ui, Key::Control);
-        key(&ui, "a");
-        ui.window().dispatch_event(WindowEvent::KeyReleased {
-            text: Key::Control.into(),
-        });
-        for ch in text.chars() {
-            key(&ui, ch);
-        }
-    })
-    .await
+    on_ui(ui, move |ui| enter_query(&ui, text)).await
+}
+
+fn enter_query(ui: &SearchBar, text: &str) {
+    ui.invoke_focus_search();
+    key(ui, Key::Control);
+    key(ui, "a");
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    for ch in text.chars() {
+        key(ui, ch);
+    }
 }
 
 async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> VelocityResult<()> {

@@ -1,4 +1,88 @@
-import { Button, ListView, Palette } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
+import { UiverseWaveInput } from "uiverse-wave-input.slint";
+import { UiverseFolderCard } from "uiverse-folder-card.slint";
+
+global Theme {
+    in property <bool> dark: true;
+    out property <color> canvas: dark ? #151f29 : #f1f5f8;
+    out property <color> surface: dark ? #1e2b37 : #fbfdff;
+    out property <color> hover: dark ? #283a49 : #e6eff7;
+    out property <color> line: dark ? #384959 : #d0dde7;
+    out property <color> ink: dark ? #edf5fb : #192d3d;
+    out property <color> muted: dark ? #b2c6d8 : #485f73;
+    out property <color> accent: dark ? #88bdf2 : #285b87;
+    out property <color> action-hover: dark ? #bdddfc : #204c72;
+    out property <color> action-ink: dark ? #151f29 : #ffffff;
+    out property <color> selection: dark ? #384959 : #dcecfb;
+    out property <color> mark: dark ? #bdddfc : #285b87;
+    out property <color> icon: dark ? #a6bfd6 : #526d85;
+    out property <color> danger: dark ? #ffb7b2 : #a02432;
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> filter;
+    in property <bool> active;
+    in property <bool> quiet;
+    callback clicked();
+
+    min-width: caption.preferred-width + 20px;
+    min-height: 30px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.accent : primary || filter || quiet ? transparent : Theme.line;
+    background: !enabled ? transparent : primary ?
+        (touch.has-hover || touch.pressed ? Theme.action-hover : Theme.accent) :
+        touch.has-hover || touch.pressed ? Theme.hover : transparent;
+
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-checkable: filter;
+    accessible-checked: active;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    caption := Text {
+        text: root.text;
+        color: !root.enabled ? Theme.muted : root.primary ? Theme.action-ink :
+            root.active ? Theme.accent : Theme.ink;
+        font-size: 13px;
+        font-weight: root.primary || root.active ? 650 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if active: Rectangle {
+        x: 8px; y: parent.height - 2px;
+        width: parent.width - 16px; height: 2px;
+        background: Theme.accent;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    forward-focus: focus;
+    focus := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
 
 struct SearchResultItem {
     id: int,
@@ -10,22 +94,16 @@ struct SearchResultItem {
     is_directory: bool,
 }
 
-component EntryIcon inherits Rectangle {
+component EntryIcon inherits Path {
     in property <bool> folder;
     in property <color> tint;
-    in property <color> tile;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
-    background: tile;
-    Path {
-        x: 7px; y: 7px; width: 20px; height: 20px;
-        stroke: tint; stroke-width: 1.5px;
-        viewbox-width: 20; viewbox-height: 20;
-        commands: folder
-            ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
-            : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
-    }
+    width: 18px;
+    height: 18px;
+    stroke: tint; stroke-width: 1.5px;
+    viewbox-width: 20; viewbox-height: 20;
+    commands: folder
+        ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
+        : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
 }
 
 export component SearchBar inherits Window {
@@ -35,7 +113,7 @@ export component SearchBar inherits Window {
     min-width: 420px;
     min-height: 360px;
     default-font-family: "Segoe UI";
-    background: canvas;
+    background: Theme.canvas;
 
     in-out property <bool> dark: true;
     in property <string> hotkey-hint: "Alt+Space";
@@ -55,41 +133,37 @@ export component SearchBar inherits Window {
     in property <bool> pause-command-pending;
     in property <string> index-message;
     in property <string> result-summary;
+    in property <string> position-total;
+    in property <bool> can-load-more;
+    in property <bool> loading-next-page;
+    in property <string> next-page-label;
+    in property <int> page-selection;
     in property <int> result-filter;
     property <string> query;
     property <int> selected: -1;
-    property <length> row-height: 58px;
+    property <length> row-height: wide ? 36px : 40px;
+    property <bool> index-controls-expanded;
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
     changed width => { wide = self.width >= 780px; }
     changed height => { show-shortcuts = self.height >= 470px; }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
     out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", path: "", location: "", size: "", modified: "", is_directory: false};
-
-    property <color> canvas: dark ? #101522 : #f0f3f9;
-    property <color> surface: dark ? #171e2e : #ffffff;
-    property <color> raised: dark ? #202a40 : #e9eef8;
-    property <color> line: dark ? #303c55 : #d8e0ee;
-    property <color> ink: dark ? #f3f6ff : #19253a;
-    property <color> muted: dark ? #b0bdd6 : #52617b;
-    property <color> accent: dark ? #a8bdff : #3557b8;
-    property <color> accent-fill: dark ? #a8bdff : #3557b8;
-    property <color> accent-ink: dark ? #141e40 : #ffffff;
-    property <color> selection: dark ? #263759 : #e5edff;
-    property <color> folder-ink: dark ? #ffd196 : #854614;
-    property <color> folder-tile: dark ? #352c2c : #fff0dd;
-    property <color> danger: dark ? #ffb6b4 : #a02c37;
+    out property <string> result-position: has-selection && position-total != "" ?
+        "Result " + (selected + 1) + " of " + position-total : "";
 
     callback search-requested(string);
     callback filter-requested(int);
     callback result-opened(int);
     callback result-opened-folder(int);
+    callback open-when-ready(bool);
+    callback next-page-requested();
     callback details-requested(int);
     callback retry-requested();
     callback pause-requested();
     callback escape-pressed();
 
-    public function focus-search() { input.focus(); }
+    public function focus-search() { input.focus-input(); }
     public function refresh-search() { if query != "" { search-requested(query); } }
 
     function choose(index: int) {
@@ -103,12 +177,18 @@ export component SearchBar inherits Window {
     }
 
     changed search-results => {
-        selected = search-results.length > 0 ? 0 : -1;
+        selected = -1;
         results.content-y = 0px;
+        choose(page-selection);
     }
 
-    changed dark => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
-    init => { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; input.focus(); }
+    function apply-theme() {
+        Theme.dark = dark;
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    changed dark => { apply-theme(); }
+    init => { apply-theme(); input.focus-input(); }
 
     Rectangle {
         width: root.width;
@@ -116,212 +196,227 @@ export component SearchBar inherits Window {
         VerticalLayout {
             width: parent.width;
             height: parent.height;
-            padding: wide ? 24px : 16px;
-            spacing: wide ? 14px : 10px;
-
-            HorizontalLayout {
-                spacing: 12px;
-                Rectangle {
-                    width: 38px; height: 38px;
-                    border-radius: 10px;
-                    background: accent-fill;
-                    Path {
-                        x: 9px; y: 9px; width: 20px; height: 20px;
-                        viewbox-width: 20; viewbox-height: 20;
-                        fill: accent-ink;
-                        commands: "M 2 3 H 6 L 10 13 L 14 3 H 18 L 11.5 17 H 8.5 Z";
-                    }
-                }
-                Text { text: "Velocity Search"; color: ink; font-size: 22px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                if wide: Rectangle {
-                    width: max(82px, shortcut.preferred-width + 16px); height: 28px;
-                    border-radius: 6px; border-width: 1px; border-color: line; background: surface;
-                    shortcut := Text { text: hotkey-hint; color: muted; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
-                }
-                Button { text: dark ? "Light mode" : "Dark mode"; clicked => { dark = !dark; input.focus(); } }
-            }
-
-            Rectangle {
-                height: wide ? 60px : 50px;
-                background: surface;
-                border-color: input.has-focus ? accent : line;
-                border-width: 1px;
-                border-radius: 12px;
-                HorizontalLayout {
-                    padding-left: 16px; padding-right: 10px;
-                    spacing: 12px;
-                    Rectangle {
-                        width: 22px;
-                        Path {
-                            x: 0px; y: (parent.height - 20px) / 2;
-                            width: 20px; height: 20px;
-                            viewbox-width: 20; viewbox-height: 20;
-                            stroke: accent; stroke-width: 1.7px;
-                            commands: "M 14 8.5 A 5.5 5.5 0 1 1 3 8.5 A 5.5 5.5 0 1 1 14 8.5 Z M 12.5 12.5 L 17.5 17.5";
-                        }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        Text {
-                            text: "Search files and folders";
-                            color: muted; font-size: 17px; vertical-alignment: center;
-                            visible: query == "";
-                        }
-                        input := TextInput {
-                            width: parent.width; height: parent.height;
-                            text <=> query;
-                            color: ink; font-size: 18px; single-line: true;
-                            selection-background-color: accent-fill;
-                            selection-foreground-color: accent-ink;
-                            vertical-alignment: center;
-                            accessible-role: text-input;
-                            accessible-label: "Search files and folders";
-                            edited => { search-requested(query); }
-                            key-pressed(event) => {
-                                if event.text == Key.Escape { escape-pressed(); return accept; }
-                                if event.text == Key.DownArrow { choose(selected + 1); return accept; }
-                                if event.text == Key.UpArrow { choose(selected - 1); return accept; }
-                                if event.text == Key.PageDown { choose(selected + max(1, floor(results.visible-height / row-height))); return accept; }
-                                if event.text == Key.PageUp { choose(selected - max(1, floor(results.visible-height / row-height))); return accept; }
-                                if event.text == Key.Return {
-                                    if has-selection {
-                                        if event.modifiers.control { result-opened-folder(detail.id); }
-                                        else { result-opened(detail.id); }
-                                    } else if search-retry && !index-paused && !index-scanning && !index-command-pending { retry-requested(); }
-                                    return accept;
-                                }
-                                return reject;
-                            }
-                        }
-                    }
-                    if query != "": Rectangle {
-                        width: 54px;
-                        Button {
-                            x: 0px; y: (parent.height - self.height) / 2;
-                            width: parent.width; height: 32px;
-                            text: "Clear";
-                            clicked => { query = ""; search-requested(query); input.focus(); }
-                        }
-                    }
-                }
-            }
+            padding: wide ? 16px : 12px;
+            spacing: 8px;
 
             HorizontalLayout {
                 spacing: 8px;
+                Rectangle {
+                    width: 26px;
+                    Path {
+                        x: 1px; y: (parent.height - self.height) / 2;
+                        width: 22px; height: 22px;
+                        viewbox-width: 20; viewbox-height: 20;
+                        fill: Theme.mark;
+                        commands: "M 1 3 H 5.5 L 10 13 L 14.5 3 H 19 L 12 17 H 8 Z";
+                    }
+                }
+                input := UiverseWaveInput {
+                    text <=> query;
+                    text-color: Theme.ink;
+                    label-color: Theme.muted;
+                    line-color: dark ? #6a89a7 : #7e91a4;
+                    focus-color: dark ? Theme.accent : #5264ae;
+                    selection-foreground: Theme.action-ink;
+                    edited => { search-requested(query); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { escape-pressed(); return accept; }
+                        if event.text == Key.DownArrow { choose(selected + 1); return accept; }
+                        if event.text == Key.UpArrow { choose(selected - 1); return accept; }
+                        if event.text == Key.PageDown {
+                            if can-load-more && has-selection && selected == search-results.length - 1 {
+                                next-page-requested();
+                            } else {
+                                choose(selected + max(1, floor(results.visible-height / row-height)));
+                            }
+                            return accept;
+                        }
+                        if event.text == Key.PageUp { choose(selected - max(1, floor(results.visible-height / row-height))); return accept; }
+                        if event.text == Key.Return {
+                            if has-selection {
+                                if event.modifiers.control { result-opened-folder(detail.id); }
+                                else { result-opened(detail.id); }
+                            } else if searching {
+                                open-when-ready(event.modifiers.control);
+                            } else if search-retry && !index-paused && !index-scanning && !index-command-pending { retry-requested(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if query != "": VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Clear";
+                        quiet: true;
+                        clicked => { query = ""; search-requested(query); input.focus-input(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: dark ? "Light mode" : "Dark mode"; quiet: true; clicked => { dark = !dark; input.focus-input(); } }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 5px;
                 for label[index] in ["All", "Files", "Folders"]: Button {
                     text: label;
-                    primary: result-filter == index;
-                    clicked => { filter-requested(index); input.focus(); }
+                    filter: true;
+                    active: result-filter == index;
+                    clicked => { filter-requested(index); input.focus-input(); }
                 }
                 Text {
                     text: searching ? "Searching…" : result-summary;
-                    color: muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+                    color: Theme.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
                     horizontal-stretch: 1; overflow: elide;
                 }
             }
 
             HorizontalLayout {
-                spacing: 14px;
+                spacing: 0px;
                 vertical-stretch: 1;
                 min-height: 0px;
-                Rectangle {
-                    background: surface; border-radius: 12px; border-color: line; border-width: 1px;
-                    horizontal-stretch: 3;
+                table := Rectangle {
+                    property <length> name-column: self.width * 0.48 - 38px;
+                    property <length> header-height: wide ? 30px : 0px;
+                    background: Theme.surface;
+                    horizontal-stretch: 1;
                     clip: true;
+                    if wide: Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: table.header-height;
+                        background: Theme.canvas;
+                        Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        Text { x: 50px + table.name-column; text: "Location"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
                     results := ListView {
-                        x: 1px; y: 6px; width: parent.width - 2px; height: max(0px, parent.height - 12px);
+                        y: table.header-height;
+                        width: parent.width;
+                        height: max(0px, parent.height - table.header-height);
                         for item[index] in search-results: Rectangle {
                             height: row-height;
-                            background: selected == index ? selection : row.has-hover ? raised : surface;
+                            background: selected == index ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path;
-                            Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; background: selected == index ? accent-fill : transparent; }
-                            Rectangle { y: parent.height - 1px; x: 12px; width: parent.width - 24px; height: 1px; background: line; }
+                            Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: selected == index ? Theme.accent : transparent; }
                             HorizontalLayout {
-                                padding-left: 14px; padding-right: 16px; spacing: 12px;
+                                padding-left: 10px; padding-right: 12px; spacing: 10px;
                                 Rectangle {
-                                    width: 34px;
-                                    EntryIcon { x: 0px; y: (parent.height - self.height) / 2; folder: item.is_directory; tint: self.folder ? folder-ink : accent; tile: self.folder ? folder-tile : raised; }
+                                    width: 18px;
+                                    EntryIcon { y: (parent.height - self.height) / 2; folder: item.is_directory; tint: self.folder ? Theme.accent : Theme.icon; }
                                 }
-                                VerticalLayout {
-                                    alignment: center; spacing: 3px; horizontal-stretch: 1;
-                                    Text { text: item.name; color: ink; font-weight: 600; font-size: 15px; overflow: elide; }
-                                    Text { text: item.location; color: muted; font-size: 12px; overflow: elide; }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        x: 0px;
+                                        width: wide ? table.name-column : parent.width;
+                                        height: wide ? parent.height : 20px;
+                                        y: wide ? 0px : 2px;
+                                        text: item.name; color: Theme.ink; font-weight: selected == index ? 650 : 500;
+                                        font-size: 14px; vertical-alignment: center; overflow: elide;
+                                    }
+                                    Text {
+                                        x: wide ? table.name-column + 12px : 0px;
+                                        y: wide ? 0px : 20px;
+                                        width: max(0px, parent.width - self.x);
+                                        height: wide ? parent.height : 18px;
+                                        text: item.location; color: Theme.muted;
+                                        font-size: 12px; vertical-alignment: center; overflow: elide;
+                                    }
                                 }
-                                if wide && item.size != "Unknown size": Text { text: item.size; color: muted; font-size: 12px; vertical-alignment: center; }
                             }
                             row := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { selected = index; input.focus(); }
+                                clicked => { selected = index; input.focus-input(); }
                                 double-clicked => { result-opened(item.id); }
                             }
                         }
                     }
                     if search-results.length == 0: VerticalLayout {
-                        alignment: center; padding: 16px; spacing: 8px;
-                        Text {
-                            text: searching ? "Searching…" : failed ? "Search unavailable" :
-                                query == "" ? "Find your files" : result-summary != "" ? "No matching results" : "Enter a search term";
-                            color: ink; font-size: 20px; font-weight: 650; horizontal-alignment: center; wrap: word-wrap;
+                        alignment: center; padding: 14px; spacing: 8px;
+                        if query == "" && !searching && !failed: HorizontalLayout {
+                            alignment: center;
+                            UiverseFolderCard {
+                                height: min(224px, max(0px, table.height - table.header-height - 66px));
+                                caption-color: Theme.ink;
+                            }
                         }
                         Text {
-                            text: searching ? "Looking up names" : failed ? status-text :
-                                query == "" ? "Type at least two characters to search by name." :
-                                result-filter != 0 ? "Try the All filter or change your search." : "Try a different name or file extension.";
-                            color: muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                            text: searching ? "" : failed ? status-text :
+                                result-summary == "" ? "Type at least two characters to search." :
+                                result-filter != 0 ? "No results in this filter. Try All." : "No matching files or folders.";
+                            color: failed ? Theme.danger : Theme.muted;
+                            font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if search-retry: HorizontalLayout {
                             alignment: center;
-                            Button { text: "Retry"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus(); } }
+                            Button { text: "Retry"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
                         }
                     }
                 }
 
-                if wide: Rectangle {
-                    width: 274px;
-                    background: surface; border-radius: 12px; border-color: line; border-width: 1px;
+                if wide && has-selection: Rectangle {
+                    width: 248px;
+                    background: Theme.surface;
                     clip: true;
+                    Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.line; }
                     VerticalLayout {
-                        padding: 18px; spacing: 10px; alignment: start;
-                        Text { text: "Details"; font-size: 13px; font-weight: 650; color: muted; }
-                        if has-selection: EntryIcon { folder: detail.is_directory; tint: self.folder ? folder-ink : accent; tile: self.folder ? folder-tile : raised; }
-                        Text { text: has-selection ? detail.name : "Select a result"; font-size: 20px; font-weight: 650; color: ink; wrap: word-wrap; max-height: 52px; overflow: elide; }
-                        if has-selection && detail.modified != "Unknown": Text {
-                            text: detail.is_directory ? "Folder" : detail.size != "" ? "File  ·  " + detail.size : "File";
-                            font-size: 13px; color: muted;
+                        padding: 14px; spacing: 8px; alignment: start;
+                        Text { text: detail.name; font-size: 16px; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
+                        Text {
+                            text: detail.is_directory ? "Folder" : detail.size != "" && detail.size != "Unknown size" ? "File  ·  " + detail.size : "File";
+                            font-size: 13px; color: Theme.muted;
                         }
-                        if has-selection: Text {
-                            text: "Modified " + detail.modified; font-size: 13px; color: muted; overflow: elide;
+                        if detail.modified != "Unknown": Text {
+                            text: "Modified " + detail.modified; font-size: 13px; color: Theme.muted; overflow: elide;
                         }
-                        if has-selection && native-backend && detail.modified == "Unknown": Button {
+                        if native-backend && detail.modified == "Unknown": Button {
                             text: "Load metadata";
-                            clicked => { details-requested(detail.id); input.focus(); }
+                            clicked => { details-requested(detail.id); input.focus-input(); }
                         }
-                        if has-selection: Text {
-                            text: detail.path; font-size: 13px; color: muted; wrap: char-wrap; overflow: elide; max-height: 80px;
+                        Text {
+                            text: detail.path; font-size: 13px; color: Theme.muted; wrap: char-wrap; overflow: elide; max-height: 80px;
                         }
                     }
+                }
+            }
+
+            if can-load-more: HorizontalLayout {
+                alignment: end;
+                Button {
+                    text: loading-next-page ? "Loading more…" : next-page-label;
+                    enabled: !loading-next-page;
+                    clicked => { next-page-requested(); input.focus-input(); }
                 }
             }
 
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: status-text != "" && !searching ? status-text : wide && show-shortcuts ? "↑ ↓  Select     Enter  Open     Esc  Hide" : "";
-                    color: failed ? danger : muted;
+                    text: status-text != "" && !searching && !failed ? status-text :
+                        result-position != "" ? result-position + (wide && show-shortcuts ? "     ↑ ↓  Select     Enter  Open" : "") :
+                        wide && show-shortcuts ? hotkey-hint + "  Show search     ↑ ↓  Select     Enter  Open" : "";
+                    color: failed ? Theme.danger : Theme.muted;
                     font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
-                Button { text: wide ? "Containing folder" : "Folder"; enabled: has-selection; clicked => { result-opened-folder(detail.id); input.focus(); } }
-                Button { text: "Open"; primary: true; enabled: has-selection; clicked => { result-opened(detail.id); input.focus(); } }
+                Button { text: "Open containing folder"; enabled: has-selection; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
+                Button { text: "Open"; primary: true; enabled: has-selection; clicked => { result-opened(detail.id); input.focus-input(); } }
             }
 
-            if coverage != "": Rectangle { height: 1px; background: line; }
-            if index-message != "": Text { text: index-message; color: danger; font-size: 12px; wrap: word-wrap; }
+            if coverage != "": Rectangle { height: 1px; background: Theme.line; }
+            if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
             if coverage != "": HorizontalLayout {
                 spacing: 8px;
-                Text { text: coverage; color: muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                if native-backend: Button { text: index-paused ? "Resume" : "Pause"; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus(); } }
-                if native-backend: Button { text: index-needs-retry ? "Retry" : "Reindex"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus(); } }
+                Text { text: coverage; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                if native-backend && !wide: Button {
+                    text: index-controls-expanded ? "Hide actions" : "Index actions";
+                    filter: true;
+                    active: index-controls-expanded;
+                    clicked => { index-controls-expanded = !index-controls-expanded; }
+                }
+                if native-backend && (wide || index-controls-expanded): Button { text: index-paused ? "Resume" : "Pause"; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
+                if native-backend && (wide || index-controls-expanded): Button { text: index-needs-retry ? "Retry" : "Reindex"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
             }
 
         }

@@ -8,6 +8,7 @@ use velocity_native::{FolderProvider, RootState};
 fn query(text: &str, max_results: usize) -> SearchQuery {
     SearchQuery {
         text: text.into(),
+        kind: Default::default(),
         offset: 0,
         max_results,
     }

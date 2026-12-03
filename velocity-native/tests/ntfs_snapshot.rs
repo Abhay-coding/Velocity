@@ -180,6 +180,7 @@ async fn wait_for_walk(
 fn query(text: &str) -> SearchQuery {
     SearchQuery {
         text: text.into(),
+        kind: Default::default(),
         max_results: usize::MAX,
         offset: 0,
     }

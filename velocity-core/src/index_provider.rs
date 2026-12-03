@@ -7,6 +7,26 @@ pub struct SearchQuery {
     pub text: String,
     pub max_results: usize,
     pub offset: usize,
+    #[serde(default)]
+    pub kind: SearchKind,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub enum SearchKind {
+    #[default]
+    All,
+    Files,
+    Folders,
+}
+
+impl SearchKind {
+    pub fn directory(self) -> Option<bool> {
+        match self {
+            Self::All => None,
+            Self::Files => Some(false),
+            Self::Folders => Some(true),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +42,9 @@ pub struct SearchResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResults {
     pub results: Vec<SearchResult>,
+    /// Revision of the snapshot used for this page, when the provider can identify it.
+    #[serde(default)]
+    pub snapshot_revision: Option<u64>,
     /// Exact matching count when available. None means the provider could not determine it.
     pub total_count: Option<usize>,
     pub query_time_ms: u64,

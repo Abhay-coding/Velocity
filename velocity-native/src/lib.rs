@@ -526,8 +526,21 @@ impl IndexProvider for FolderProvider {
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
         let started = Instant::now();
-        let terms = Term::parse(&query.text)?;
-        let entries = {
+        let mut terms = Term::parse(&query.text)?;
+        if let Some(directory) = query.kind.directory() {
+            if terms.iter().any(|term| match term {
+                Term::Kind { directory: typed } => *typed != directory,
+                Term::Extension(_) => directory,
+                _ => false,
+            }) {
+                let filter = if directory { "Folders" } else { "Files" };
+                return Err(VelocityError::InvalidQuery(format!(
+                    "The {filter} filter conflicts with this search. Select All or edit the query."
+                )));
+            }
+            terms.insert(0, Term::Kind { directory });
+        }
+        let (entries, revision) = {
             let state = self.state.read().unwrap();
             if !state.status.searchable {
                 return Err(VelocityError::IndexProvider(if state.status.scanning {
@@ -536,7 +549,7 @@ impl IndexProvider for FolderProvider {
                     "No readable search root is available.".into()
                 }));
             }
-            Arc::clone(&state.entries)
+            (Arc::clone(&state.entries), state.status.revision)
         };
         let mut total_count = 0;
         let mut page = Vec::new();
@@ -566,6 +579,7 @@ impl IndexProvider for FolderProvider {
         Ok(SearchResults {
             partial: query.offset.saturating_add(page.len()) < total_count,
             results: page,
+            snapshot_revision: Some(revision),
             total_count: Some(total_count),
             query_time_ms: started.elapsed().as_millis() as u64,
         })

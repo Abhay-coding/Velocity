@@ -4,10 +4,12 @@ param(
     [ValidateRange(1, 100)]
     [int]$Trials = 10,
     [string]$ExistingRoot,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$CompareDebounce
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CompareDebounce -and !$ExistingRoot) { throw 'Prepare an M11 corpus and pass it with -ExistingRoot.' }
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repo
 try {
@@ -23,6 +25,7 @@ try {
     $oldBackend = $env:SLINT_BACKEND
     $oldLog = $env:RUST_LOG
     $previousBenchmarkRoot = $env:VELOCITY_TYPING_BENCHMARK_ROOT
+    $previousCompareDebounce = $env:VELOCITY_TYPING_COMPARE_DEBOUNCE
     try {
         $null = [IO.Directory]::CreateDirectory($fixture)
         if ($ExistingRoot) {
@@ -44,8 +47,9 @@ try {
         [IO.File]::WriteAllLines((Join-Path $fixture 'config.toml'), $config, [Text.UTF8Encoding]::new($false))
 
         $env:VELOCITY_TYPING_ACCEPTANCE = $Trials.ToString()
+        $env:VELOCITY_TYPING_COMPARE_DEBOUNCE = if ($CompareDebounce) { '1' } else { $null }
         $env:SLINT_BACKEND = 'winit-femtovg'
-        $env:RUST_LOG = 'velocity=debug,info'
+        $env:RUST_LOG = if ($CompareDebounce) { 'warn' } else { 'velocity=debug,info' }
         "corpus_files=$Entries renderer=winit-femtovg"
         & (Join-Path $fixture 'velocity-ui.exe')
         if ($LASTEXITCODE) { throw "Desktop acceptance exited with code $LASTEXITCODE" }
@@ -54,6 +58,7 @@ try {
         $env:SLINT_BACKEND = $oldBackend
         $env:RUST_LOG = $oldLog
         $env:VELOCITY_TYPING_BENCHMARK_ROOT = $previousBenchmarkRoot
+        $env:VELOCITY_TYPING_COMPARE_DEBOUNCE = $previousCompareDebounce
         if (Test-Path -LiteralPath $fixture) {
             $resolved = (Resolve-Path -LiteralPath $fixture).Path
             if ($resolved -ine $fixture -or [IO.Path]::GetDirectoryName($resolved) -ine $target) {

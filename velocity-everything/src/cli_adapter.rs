@@ -8,7 +8,7 @@ use tracing::info;
 use velocity_core::{
     error::{VelocityError, VelocityResult},
     index_provider::{
-        IndexProvider, IndexStats, ProviderCapabilities, SearchQuery,
+        IndexProvider, IndexStats, ProviderCapabilities, SearchKind, SearchQuery,
         SearchResult, SearchResults,
     },
 };
@@ -17,6 +17,14 @@ pub struct EverythingCliAdapter {
     es_path: PathBuf,
     max_results: usize,
     timeout: Duration,
+}
+
+fn kind_switch(kind: SearchKind) -> Option<&'static str> {
+    match kind {
+        SearchKind::All => None,
+        SearchKind::Files => Some("/a-d"),
+        SearchKind::Folders => Some("/ad"),
+    }
 }
 
 impl EverythingCliAdapter {
@@ -59,14 +67,17 @@ impl EverythingCliAdapter {
         if query.offset > 0 {
             args.extend(["-viewport-offset".to_string(), query.offset.to_string()]);
         }
+        args.extend(kind_switch(query.kind).map(str::to_owned));
         // Prevent search text beginning with '-' from being interpreted as a CLI switch.
         args.extend(["--".to_string(), query.text.clone()]);
         args
     }
 
-    async fn count(&self, text: &str) -> VelocityResult<usize> {
+    async fn count(&self, text: &str, kind: SearchKind) -> VelocityResult<usize> {
         let output = tokio::time::timeout(self.timeout, Command::new(&self.es_path)
-            .args(["-get-result-count", "-no-digit-grouping", "--", text])
+            .args(["-get-result-count", "-no-digit-grouping"])
+            .args(kind_switch(kind))
+            .args(["--", text])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -82,7 +93,7 @@ impl EverythingCliAdapter {
         output.trim().parse().map_err(|e| VelocityError::IndexProvider(format!("Invalid Everything count: {}", e)))
     }
 
-    async fn parse_output(&self, output: &str) -> VelocityResult<Vec<SearchResult>> {
+    async fn parse_output(&self, output: &str, kind: SearchKind) -> VelocityResult<Vec<SearchResult>> {
         let mut results = Vec::new();
         for line in output.lines() {
             if line.is_empty() {
@@ -97,7 +108,7 @@ impl EverythingCliAdapter {
 
             // Use tokio::fs::metadata for non-blocking I/O
             let metadata = tokio::fs::metadata(&path).await.ok();
-            let is_directory = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let is_directory = kind.directory().unwrap_or_else(|| metadata.as_ref().is_some_and(|m| m.is_dir()));
             let size = metadata.as_ref().map(|m| m.len());
             let modified = metadata
                 .and_then(|m| m.modified().ok())
@@ -154,10 +165,10 @@ impl IndexProvider for EverythingCliAdapter {
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
         let start = Instant::now();
         if query.max_results == 0 {
-            let total_count = self.count(&query.text).await.ok();
-            return Ok(SearchResults { results: Vec::new(), total_count,
+            let total_count = self.count(&query.text, query.kind).await.ok();
+            return Ok(SearchResults { results: Vec::new(), total_count, snapshot_revision: None,
                 query_time_ms: start.elapsed().as_millis() as u64,
-                partial: total_count.map_or(true, |count| query.offset < count) });
+                partial: total_count.is_none_or(|count| query.offset < count) });
         }
         let args = self.build_search_args(&query);
 
@@ -187,13 +198,13 @@ impl IndexProvider for EverythingCliAdapter {
         }
 
         let remaining = self.timeout.saturating_sub(start.elapsed());
-        let results = tokio::time::timeout(remaining, self.parse_output(&stdout)).await
+        let results = tokio::time::timeout(remaining, self.parse_output(&stdout, query.kind)).await
             .map_err(|_| VelocityError::IndexProvider("Search metadata timed out".into()))??;
         let results_count = results.len();
         // Counting is optional: older ES versions may not support the count switch.
         // Do not delay or fail a successful search if it is unavailable.
         let count_budget = self.timeout.saturating_sub(start.elapsed()).min(Duration::from_millis(500));
-        let total_count = tokio::time::timeout(count_budget, self.count(&query.text)).await.ok().and_then(Result::ok);
+        let total_count = tokio::time::timeout(count_budget, self.count(&query.text, query.kind)).await.ok().and_then(Result::ok);
 
         let query_time_ms = start.elapsed().as_millis() as u64;
 
@@ -201,14 +212,15 @@ impl IndexProvider for EverythingCliAdapter {
 
         Ok(SearchResults {
             results,
+            snapshot_revision: None,
             total_count,
             query_time_ms,
-            partial: total_count.map_or(true, |count| query.offset.saturating_add(results_count) < count),
+            partial: total_count.is_none_or(|count| query.offset.saturating_add(results_count) < count),
         })
     }
 
     async fn stats(&self) -> VelocityResult<IndexStats> {
-        let total_files = self.count("").await? as u64;
+        let total_files = self.count("", SearchKind::All).await? as u64;
 
         Ok(IndexStats {
             total_files,
@@ -256,7 +268,7 @@ mod tests {
     #[test]
     fn normal_query_follows_options_and_switch_terminator() {
         let adapter = EverythingCliAdapter::new(None);
-        let query = SearchQuery { text: "report 2026".into(), max_results: 10, offset: 0 };
+        let query = SearchQuery { text: "report 2026".into(), max_results: 10, offset: 0, kind: SearchKind::All };
         assert_eq!(adapter.build_search_args(&query),
             ["-n", "10", "-s", "--", "report 2026"]);
     }
@@ -264,14 +276,14 @@ mod tests {
     #[test]
     fn slash_prefixed_query_remains_one_search_argument() {
         let adapter = EverythingCliAdapter::new(None);
-        let query = SearchQuery { text: "/?".into(), max_results: 10, offset: 0 };
+        let query = SearchQuery { text: "/?".into(), max_results: 10, offset: 0, kind: SearchKind::All };
         assert_eq!(adapter.build_search_args(&query), ["-n", "10", "-s", "--", "/?"]);
     }
 
     #[test]
     fn search_query_cannot_become_an_es_command_line_switch() {
         let adapter = EverythingCliAdapter::new(None);
-        let query = SearchQuery { text: "-exit".into(), max_results: 25, offset: 10 };
+        let query = SearchQuery { text: "-exit".into(), max_results: 25, offset: 10, kind: SearchKind::All };
         assert_eq!(adapter.build_search_args(&query),
             ["-n", "35", "-s", "-viewport-offset", "10", "--", "-exit"]);
     }

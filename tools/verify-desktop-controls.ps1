@@ -18,7 +18,7 @@ try {
     $reservoir = Join-Path $stage 'reservoir'
     $process = $null
     try {
-        foreach ($directory in 'alpha', 'beta', 'report-folder') {
+        foreach ($directory in 'alpha', 'beta', 'dispatch-z-archive') {
             $null = [IO.Directory]::CreateDirectory((Join-Path $healthy $directory))
         }
         $unicodeName = 'report-' + [char]0x540c + [char]0x540d + '.txt'
@@ -27,6 +27,9 @@ try {
         [IO.File]::WriteAllText((Join-Path $healthy 'report-needle.txt'), 'Rapid typing test file')
         for ($index = 1; $index -le 16; $index++) {
             [IO.File]::WriteAllText((Join-Path $healthy ('report-{0:d2}.txt' -f $index)), 'Desktop test file')
+        }
+        for ($index = 1; $index -le 105; $index++) {
+            [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
         for ($index = 0; $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {

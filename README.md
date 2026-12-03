@@ -9,7 +9,8 @@ A keyboard-first Windows desktop app for finding files and folders. Velocity bui
 ## What you can do
 
 - Search by filename with case-insensitive substrings, AND terms, quoted phrases, paths, or extension lists such as `ext:pdf;docx budget`.
-- Narrow the displayed results to files or folders. The filter applies to the current result page.
+- Use **Files** or **Folders** to narrow matches across the full native index. Choose **All** to clear the filter.
+- Browse beyond the first 100 native results with **Show next 100**. The footer shows the selected result’s position in the full match list.
 - Inspect a selection’s path and use **Load metadata** to retrieve its size and modification time. Compact windows give the full width to the results list.
 - Open a result or its containing folder from the keyboard or the action buttons.
 - Switch between light and dark appearance from the window or the system tray.
@@ -31,7 +32,7 @@ The app scans readable folders on startup. The bottom of the window reports the 
 | Input | Action |
 | --- | --- |
 | Alt+Space | Show the search window |
-| ↑ / ↓, Page Up / Page Down | Move through results |
+| ↑ / ↓, Page Up / Page Down | Move through results. Press Page Down on the last loaded row to load more native results |
 | Enter or double-click | Open the selected result |
 | Ctrl+Enter | Open its containing folder |
 | Escape or close window | Hide the window |
@@ -60,7 +61,7 @@ Set `hotkey.key` to change the global shortcut from `Alt+Space`. Windows support
 
 Set `search.ntfs_snapshots = true` to use NTFS snapshots for whole local drives such as `D:\`. Velocity checks directory access under the running account before adding names to search, including additional hard-link names. It reads the volume's change journal to update results as files and folders change. After a restart, it validates the saved snapshot in `%LOCALAPPDATA%\Velocity\index`, checks current directory access, and catches up from the saved journal position. A missing, damaged, or outdated snapshot triggers a rebuild. When the account cannot read the volume or its journal, Velocity uses folder indexing automatically. Folder indexing remains the default.
 
-If the status says **Set search.roots in config.toml**, check that the filename and location match the executable and that the list contains absolute paths. After editing the configuration, quit from the tray and relaunch. If a search result is missing, check the selected page filter, the root status, and any exclusions that apply to the path. **Folder fallback** means the optional reader could not use the volume or its journal and the folder index is active.
+If the status says **Set search.roots in config.toml**, check that the filename and location match the executable and that the list contains absolute paths. After editing the configuration, quit from the tray and relaunch. If a search result is missing, check the selected type filter, the root status, and any exclusions that apply to the path. **Folder fallback** means the optional reader could not use the volume or its journal and the folder index is active.
 
 ### Everything comparison
 
@@ -83,3 +84,4 @@ cargo run --locked -p velocity-ui
 | [velocity-mft](velocity-mft) | Experimental NTFS parser and synthetic record tests |
 
 See [standalone search verification](docs/standalone-search-verification.md) for the fixture, tested behavior and release gates.
+See the [typing benchmark](docs/benchmarks/2026-12-03-typing-debounce.md) for first-paint and CPU measurements.

@@ -1,7 +1,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -23,6 +26,7 @@ use velocity_native::FolderProvider;
 use crate::SearchBar;
 
 mod controls;
+mod typing_comparison;
 pub(crate) use controls::{record_open, start_controls};
 
 const PREFIX: &str = "report";
@@ -32,6 +36,7 @@ const EXPECTED: &str = "report-needle.txt";
 #[derive(Default)]
 struct Observation {
     started: Option<Instant>,
+    blank_started_at: Option<Duration>,
     first_frame: Option<(Duration, bool, bool)>,
     painted_generation: Option<i32>,
     stale_frames: usize,
@@ -122,6 +127,9 @@ pub(crate) struct Run {
     trials: usize,
     observation: Mutex<Observation>,
     benchmark_root: Option<PathBuf>,
+    compare_debounce: bool,
+    debounce_ms: AtomicU64,
+    last_frame_blank: AtomicBool,
 }
 
 impl Run {
@@ -148,16 +156,30 @@ impl Run {
             trials,
             observation: Mutex::default(),
             benchmark_root: std::env::var_os("VELOCITY_TYPING_BENCHMARK_ROOT").map(PathBuf::from),
+            compare_debounce: std::env::var_os("VELOCITY_TYPING_COMPARE_DEBOUNCE").is_some(),
+            debounce_ms: AtomicU64::new(crate::SEARCH_DELAY.as_millis() as u64),
+            last_frame_blank: AtomicBool::new(true),
         })))
     }
 
+    pub(crate) fn search_delay(&self) -> Duration {
+        Duration::from_millis(self.debounce_ms.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn after_rendering(&self, ui: &SearchBar) {
+        let model = ui.get_search_results();
+        let empty = model.row_count() == 0;
+        if self.compare_debounce {
+            self.last_frame_blank.store(empty, Ordering::Relaxed);
+        }
         let mut observed = self.observation.lock().unwrap();
         let Some(started) = observed.started else {
             return;
         };
-        let model = ui.get_search_results();
-        if model.row_count() == 0 {
+        if empty {
+            if self.compare_debounce && observed.first_frame.is_none() {
+                observed.blank_started_at.get_or_insert_with(|| started.elapsed());
+            }
             return;
         }
         let row = model.row_data(0).unwrap();
@@ -205,6 +227,7 @@ impl Run {
             .native
             .search(SearchQuery {
                 text: PREFIX.into(),
+                kind: Default::default(),
                 max_results: 0,
                 offset: 0,
             })
@@ -213,6 +236,12 @@ impl Run {
             return Err(failure(
                 "The fixture must contain more than 100 report files",
             ));
+        }
+        if self.compare_debounce {
+            let root = self.benchmark_root.clone().ok_or_else(|| {
+                failure("The debounce comparison requires a prepared M11 benchmark corpus")
+            })?;
+            return self.compare_typing(ui, &root).await;
         }
         if let Some(root) = self.benchmark_root.clone() {
             return self.benchmark_paint(ui, root).await;

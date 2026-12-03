@@ -65,6 +65,7 @@ fn fill_corpus(root: &Path, count: usize) -> io::Result<()> {
 fn query(text: &str, max_results: usize) -> SearchQuery {
     SearchQuery {
         text: text.to_owned(),
+        kind: Default::default(),
         max_results,
         offset: 0,
     }

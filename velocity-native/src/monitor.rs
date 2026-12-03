@@ -233,6 +233,7 @@ mod tests {
                 let page = provider
                     .search(SearchQuery {
                         text: String::new(),
+                        kind: Default::default(),
                         offset: 0,
                         max_results: 100,
                     })

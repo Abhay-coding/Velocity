@@ -117,6 +117,7 @@ async fn test_mft_provider() -> VelocityResult<()> {
             println!("\nTesting search for 'test'...");
             let query = SearchQuery {
                 text: "test".to_string(),
+                kind: Default::default(),
                 max_results: 10,
                 offset: 0,
             };
@@ -131,6 +132,7 @@ async fn test_mft_provider() -> VelocityResult<()> {
             println!("\nTesting search for 'windows'...");
             let query = SearchQuery {
                 text: "windows".to_string(),
+                kind: Default::default(),
                 max_results: 10,
                 offset: 0,
             };
@@ -145,6 +147,7 @@ async fn test_mft_provider() -> VelocityResult<()> {
             println!("\nTesting search for 'program'...");
             let query = SearchQuery {
                 text: "program".to_string(),
+                kind: Default::default(),
                 max_results: 10,
                 offset: 0,
             };

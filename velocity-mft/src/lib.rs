@@ -462,14 +462,15 @@ impl IndexProvider for MftProvider {
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
         let start = std::time::Instant::now();
         let files = self.indexed_files.read().await;
+        let text = query.text.to_lowercase();
+        let directory = query.kind.directory();
+        let matching = files.iter().filter(|file| {
+            directory.is_none_or(|expected| file.is_directory == expected)
+                && file.name.to_lowercase().contains(&text)
+        });
 
-        let results: Vec<SearchResult> = files
-            .iter()
-            .filter(|f| {
-                // Simple substring match (case-insensitive)
-                // In production, use proper query parsing
-                f.name.to_lowercase().contains(&query.text.to_lowercase())
-            })
+        let results: Vec<SearchResult> = matching
+            .clone()
             .skip(query.offset)
             .take(query.max_results)
             .map(|f| SearchResult {
@@ -482,15 +483,14 @@ impl IndexProvider for MftProvider {
             })
             .collect();
 
-        let total_count = files.iter()
-            .filter(|f| f.name.to_lowercase().contains(&query.text.to_lowercase()))
-            .count();
+        let total_count = matching.count();
 
         Ok(SearchResults {
+            partial: query.offset.saturating_add(results.len()) < total_count,
             results,
+            snapshot_revision: None,
             total_count: Some(total_count),
             query_time_ms: start.elapsed().as_millis() as u64,
-            partial: total_count > query.max_results,
         })
     }
 

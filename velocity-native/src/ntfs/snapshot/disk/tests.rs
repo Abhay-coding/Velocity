@@ -142,6 +142,7 @@ async fn assert_walk(provider: &FolderProvider, roots: &[PathBuf], extra_exclusi
     let actual = provider
         .search(SearchQuery {
             text: String::new(),
+            kind: Default::default(),
             max_results: usize::MAX,
             offset: 0,
         })
@@ -353,6 +354,7 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
                 let page = recovering
                     .search(SearchQuery {
                         text: "budget-shared.txt".into(),
+                        kind: Default::default(),
                         offset: 0,
                         max_results: 10,
                     })

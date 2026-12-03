@@ -1,0 +1,99 @@
+// From Uiverse.io by Cobp - https://uiverse.io/Cobp/mighty-pig-13
+// MIT License, Copyright (c) Cobp (Fabio Cobb)
+
+component FolderLayer inherits Path {
+    in property <float> scale: 1;
+    in property <angle> tilt;
+    in property <float> inset;
+    in property <float> top-edge: 16;
+    in property <float> offset;
+    in property <bool> back-tab;
+    in property <bool> front-tab;
+    property <float> left: 16 + inset;
+    property <float> right: 256 - inset;
+    property <float> bottom: 176 - inset;
+    property <float> left-radius: back-tab ? 0 : 16;
+    property <float> right-radius: front-tab ? 0 : 16;
+
+    // Project each point around the bottom hinge using the source's 1500px perspective.
+    function point(x: float, y: float) -> string {
+        let distance = bottom - y;
+        let projection = 1 / (1 - distance * sin(tilt) / 1500);
+        return (136 + (x - 136) * projection) + " " + (bottom - distance * cos(tilt) * projection + offset);
+    }
+
+    x: 0px;
+    y: 0px;
+    width: 272px * scale;
+    height: 180px * scale;
+    viewbox-width: 272;
+    viewbox-height: 180;
+    commands: "M " + point(left + left-radius, top-edge) +
+        (back-tab ? " L " + point(16, 16) + " Q " + point(16, 1) + " " + point(32, 1) +
+            " L " + point(82, 1) + " Q " + point(92, 1) + " " + point(100, 16) : "") +
+        (front-tab ? " L " + point(106, top-edge) + " Q " + point(115, top-edge) + " " + point(118, 5) +
+            " L " + point(240, 5) + " Q " + point(256, 5) + " " + point(256, top-edge) : "") +
+        " L " + point(right - right-radius, top-edge) +
+        " Q " + point(right, top-edge) + " " + point(right, top-edge + right-radius) +
+        " L " + point(right, bottom - 16) +
+        " Q " + point(right, bottom) + " " + point(right - 16, bottom) +
+        " L " + point(left + 16, bottom) +
+        " Q " + point(left, bottom) + " " + point(left, bottom - 16) +
+        " L " + point(left, top-edge + left-radius) +
+        " Q " + point(left, top-edge) + " " + point(left + left-radius, top-edge) + " Z";
+}
+
+export component UiverseFolderCard inherits Rectangle {
+    in property <color> caption-color;
+    property <float> scale: min(1, self.height / 224px);
+    property <float> opening: group.has-hover ? 1 : 0;
+    animate opening { duration: 300ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+
+    width: 272px;
+    height: 224px;
+    horizontal-stretch: 0;
+
+    group := TouchArea {
+        Rectangle {
+            width: 272px * root.scale;
+            height: 180px * root.scale;
+            y: 0px;
+
+            Rectangle {
+                x: 16px * root.scale;
+                y: 16px * root.scale;
+                width: 240px * root.scale; height: 160px * root.scale;
+                border-radius: 16px * root.scale;
+                background: #d97706;
+                opacity: root.opening;
+                drop-shadow-offset-y: 20px * root.scale;
+                drop-shadow-blur: 40px * root.scale;
+                drop-shadow-color: #00000033;
+            }
+            FolderLayer { scale: root.scale; fill: #d97706; back-tab: true; }
+            FolderLayer { scale: root.scale; fill: #a1a1aa; inset: 4; top-edge: 20; tilt: 20deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #d4d4d8; inset: 4; top-edge: 20; tilt: 30deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #e4e4e7; inset: 4; top-edge: 20; tilt: 38deg * root.opening; }
+            FolderLayer {
+                scale: root.scale;
+                fill: @linear-gradient(0deg, #f59e0b.mix(#d97706, root.opening), #fbbf24);
+                front-tab: true;
+                top-edge: 20;
+                tilt: 46deg * root.opening;
+                offset: root.opening;
+            }
+            TouchArea { mouse-cursor: pointer; }
+        }
+        Text {
+            y: 188px * root.scale;
+            height: 36px * root.scale;
+            text: "Hover over";
+            color: root.caption-color;
+            opacity: 0.2;
+            font-size: 30px * root.scale;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

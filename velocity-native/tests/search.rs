@@ -365,6 +365,7 @@ impl Drop for Fixture {
 fn query(text: &str, offset: usize, max_results: usize) -> SearchQuery {
     SearchQuery {
         text: text.into(),
+        kind: Default::default(),
         offset,
         max_results,
     }

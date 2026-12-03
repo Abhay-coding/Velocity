@@ -13,7 +13,7 @@ use tray_icon::{
 use velocity_core::{
     config::{Config, SearchBackend},
     error::{VelocityError, VelocityResult},
-    index_provider::{IndexProvider, SearchQuery, SearchResults},
+    index_provider::{IndexProvider, SearchKind, SearchQuery, SearchResults},
 };
 #[cfg(feature = "everything")]
 use velocity_everything::EverythingCliAdapter;
@@ -26,13 +26,19 @@ mod desktop_acceptance;
 
 slint::include_modules!();
 
+const SEARCH_DELAY: Duration = Duration::from_millis(30);
+
 #[derive(Default)]
 struct SearchState {
     pending: Option<JoinHandle<()>>,
+    pending_open: Option<bool>,
     page: Vec<SearchResultItem>,
     paths: Vec<PathBuf>,
     total: Option<usize>,
+    query: Option<SearchQuery>,
+    snapshot_revision: Option<u64>,
 }
+
 fn format_bytes(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
     let mut size = bytes as f64;
@@ -59,69 +65,72 @@ fn format_timestamp(unix_secs: u64) -> String {
         .unwrap_or_default()
 }
 
-fn show_page(ui: &SearchBar, state: &SearchState) {
-    let filter = ui.get_result_filter();
-    let shown: Vec<_> = state
-        .page
-        .iter()
-        .filter(|row| match filter {
-            1 => !row.is_directory,
-            2 => row.is_directory,
-            _ => true,
-        })
-        .cloned()
-        .collect();
-    let summary = match (filter, state.total) {
-        (0, Some(total)) if total > shown.len() => format!("{} of {total} results", shown.len()),
-        (0, _) if shown.len() == 1 => "1 result".into(),
-        (0, _) => format!("{} results", shown.len()),
-        _ => format!("{} of {} displayed results", shown.len(), state.page.len()),
+fn show_page(ui: &SearchBar, state: &SearchState, selection: usize) {
+    let shown = state.page.len();
+    let summary = match state.total {
+        Some(total) if total > shown => format!("{shown} of {total} results"),
+        None => format!("{shown} shown"),
+        _ if shown == 1 => "1 result".into(),
+        _ => format!("{shown} results"),
     };
     ui.set_result_summary(summary.into());
-    ui.set_search_results(ModelRc::new(VecModel::from(shown)));
+    ui.set_position_total(
+        state.total.map(|total| total.to_string()).unwrap_or_default().into(),
+    );
+    ui.set_page_selection(selection as i32);
+    ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
+}
+
+fn update_page(
+    ui: &SearchBar,
+    state: &mut SearchState,
+    results: SearchResults,
+    offset: usize,
+    selection: usize,
+) {
+    state.snapshot_revision = results.snapshot_revision;
+    state.total = results.total_count;
+    ui.set_can_load_more(
+        results.partial && results.snapshot_revision.is_some() && !results.results.is_empty(),
+    );
+    if offset == 0 {
+        state.page.clear();
+        state.paths.clear();
+    }
+    for (index, result) in results.results.into_iter().enumerate() {
+        state.page.push(SearchResultItem {
+            id: (offset + index) as i32,
+            name: result.name.into(),
+            path: result.path.to_string_lossy().into_owned().into(),
+            location: result
+                .path
+                .parent()
+                .unwrap_or(&result.path)
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+            size: if result.is_directory {
+                "".into()
+            } else {
+                result.size.map(format_bytes).unwrap_or_else(|| "Unknown size".into()).into()
+            },
+            modified: result
+                .modified
+                .map(format_timestamp)
+                .unwrap_or_else(|| "Unknown".into())
+                .into(),
+            is_directory: result.is_directory,
+        });
+        state.paths.push(result.path);
+    }
+    show_page(ui, state, selection);
 }
 
 fn receive_page(ui: &SearchBar, state: &mut SearchState, results: VelocityResult<SearchResults>) {
     state.pending = None;
     ui.set_searching(false);
     match results {
-        Ok(results) => {
-            state.total = results.total_count;
-            state.paths = results.results.iter().map(|row| row.path.clone()).collect();
-            state.page = results
-                .results
-                .into_iter()
-                .enumerate()
-                .map(|(id, result)| SearchResultItem {
-                    id: id as i32,
-                    name: result.name.into(),
-                    path: result.path.to_string_lossy().into_owned().into(),
-                    location: result
-                        .path
-                        .parent()
-                        .unwrap_or(&result.path)
-                        .to_string_lossy()
-                        .into_owned()
-                        .into(),
-                    size: if result.is_directory {
-                        "".into()
-                    } else {
-                        result
-                            .size
-                            .map(format_bytes)
-                            .unwrap_or_else(|| "Unknown size".into())
-                            .into()
-                    },
-                    modified: result
-                        .modified
-                        .map(format_timestamp)
-                        .unwrap_or_else(|| "Unknown".into())
-                        .into(),
-                    is_directory: result.is_directory,
-                })
-                .collect();
-            show_page(ui, state);
-        }
+        Ok(results) => update_page(ui, state, results, 0, 0),
         Err(err) => {
             error!("Search failed: {err}");
             ui.set_failed(true);
@@ -286,6 +295,7 @@ fn main() -> VelocityResult<()> {
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
+    ui.set_next_page_label(format!("Show next {max_results}").into());
     ui.set_coverage(format!("{backend} · Starting").into());
     let state = Arc::new(Mutex::new(SearchState::default()));
 
@@ -347,6 +357,8 @@ fn main() -> VelocityResult<()> {
         debug!(?err, "First-paint timing unavailable with this renderer");
     }
     let refresh_paint = first_paint.clone();
+    #[cfg(feature = "desktop-acceptance")]
+    let typing_run = acceptance.clone();
     ui.on_search_requested(move |text| {
         let Some(ui) = weak.upgrade() else { return };
         let edited = Instant::now();
@@ -357,11 +369,16 @@ fn main() -> VelocityResult<()> {
         if let Some(job) = state.pending.take() {
             job.abort();
         }
+        state.pending_open = None;
         state.page.clear();
         state.paths.clear();
         state.total = None;
+        state.query = None;
+        state.snapshot_revision = None;
         ui.set_search_results(ModelRc::default());
         ui.set_result_summary("".into());
+        ui.set_can_load_more(false);
+        ui.set_loading_next_page(false);
         ui.set_failed(false);
         ui.set_search_retry(false);
         let text = text.trim();
@@ -383,14 +400,28 @@ fn main() -> VelocityResult<()> {
             text: text.to_owned(),
             max_results,
             offset: 0,
+            kind: match ui.get_result_filter() {
+                1 => SearchKind::Files,
+                2 => SearchKind::Folders,
+                _ => SearchKind::All,
+            },
         };
+        state.query = Some(query.clone());
         let provider = search_provider.clone();
         let weak = weak.clone();
 
         let result_state = callback_state.clone();
         let first_paint = first_paint.clone();
+        #[cfg(feature = "desktop-acceptance")]
+        let delay = typing_run
+            .as_ref()
+            .map_or(SEARCH_DELAY, |run| run.search_delay());
+        #[cfg(not(feature = "desktop-acceptance"))]
+        let delay = SEARCH_DELAY;
         state.pending = Some(handle.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             let outcome = provider.search(query).await;
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
@@ -399,8 +430,13 @@ fn main() -> VelocityResult<()> {
                     return;
                 }
                 ui.set_status_text("".into());
-                receive_page(&ui, &mut result_state.lock().unwrap(), outcome);
-                if ui.get_search_results().row_count() > 0 {
+                let open = {
+                    let mut state = result_state.lock().unwrap();
+                    let open = state.pending_open.take();
+                    receive_page(&ui, &mut state, outcome);
+                    open
+                };
+                if let Some(first) = ui.get_search_results().row_data(0) {
                     if paint_supported && ui.window().is_visible() {
                         *first_paint.lock().unwrap() = Some((generation, edited));
                     }
@@ -409,6 +445,64 @@ fn main() -> VelocityResult<()> {
                         elapsed_us = edited.elapsed().as_micros(),
                         "First search page delivered to UI"
                     );
+                    if let Some(parent) = open.filter(|_| ui.window().is_visible()) {
+                        if parent {
+                            ui.invoke_result_opened_folder(first.id);
+                        } else {
+                            ui.invoke_result_opened(first.id);
+                        }
+                    }
+                }
+            });
+        }));
+    });
+    let pending_open = state.clone();
+    ui.on_open_when_ready(move |parent| {
+        pending_open.lock().unwrap().pending_open = Some(parent);
+    });
+
+    let weak = ui.as_weak();
+    let page_state = state.clone();
+    let page_provider = provider.clone();
+    let handle = runtime.handle().clone();
+    ui.on_next_page_requested(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_can_load_more() || ui.get_loading_next_page() || ui.get_searching() {
+            return;
+        }
+        let mut state = page_state.lock().unwrap();
+        let (Some(mut query), Some(revision)) = (state.query.clone(), state.snapshot_revision) else {
+            return;
+        };
+        let offset = state.page.len();
+        query.offset = offset;
+        let generation = ui.get_search_generation();
+        ui.set_loading_next_page(true);
+        ui.set_status_text("".into());
+
+        let (provider, weak, page_state) = (page_provider.clone(), weak.clone(), page_state.clone());
+        state.pending = Some(handle.spawn(async move {
+            let outcome = match provider.search(query.clone()).await {
+                Ok(page) if page.snapshot_revision != Some(revision) => {
+                    // Offset paging is only valid against the displayed snapshot.
+                    query.offset = 0;
+                    query.max_results = offset.saturating_add(query.max_results);
+                    provider.search(query).await.map(|page| (page, 0))
+                }
+                result => result.map(|page| (page, offset)),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_search_generation() != generation || !ui.get_loading_next_page() {
+                    return;
+                }
+                let mut state = page_state.lock().unwrap();
+                state.pending = None;
+                ui.set_loading_next_page(false);
+                match outcome {
+                    Ok((page, start)) => update_page(&ui, &mut state, page, start, offset),
+                    Err(err) => {
+                        ui.set_status_text(format!("Could not load more results: {err}").into());
+                    }
                 }
             });
         }));
@@ -418,6 +512,7 @@ fn main() -> VelocityResult<()> {
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
         let native = native.clone();
+        let displayed_state = state.clone();
         let revision = std::cell::Cell::new(0);
         timer.start(
             slint::TimerMode::Repeated,
@@ -443,9 +538,16 @@ fn main() -> VelocityResult<()> {
                         .lock()
                         .unwrap()
                         .is_some_and(|(_, edited)| edited.elapsed() < Duration::from_secs(1));
-                if revision.get() != status.revision && !ui.get_searching() && !awaiting_paint {
+                if revision.get() != status.revision
+                    && !ui.get_searching()
+                    && !ui.get_loading_next_page()
+                    && !awaiting_paint
+                {
                     revision.set(status.revision);
-                    ui.invoke_refresh_search();
+                    let displayed_revision = displayed_state.lock().unwrap().snapshot_revision;
+                    if displayed_revision != Some(status.revision) {
+                        ui.invoke_refresh_search();
+                    }
                 }
             },
         );
@@ -518,13 +620,10 @@ fn main() -> VelocityResult<()> {
     });
 
     let weak = ui.as_weak();
-    let filter_state = state.clone();
     ui.on_filter_requested(move |filter| {
-        if let Some(ui) = weak.upgrade() {
+        if let Some(ui) = weak.upgrade().filter(|ui| ui.get_result_filter() != filter) {
             ui.set_result_filter(filter);
-            if !ui.get_searching() && !ui.get_result_summary().is_empty() {
-                show_page(&ui, &filter_state.lock().unwrap());
-            }
+            ui.invoke_refresh_search();
         }
     });
     for parent in [false, true] {
@@ -556,14 +655,15 @@ fn main() -> VelocityResult<()> {
     }
     let weak = ui.as_weak();
     let handle = runtime.handle().clone();
+    let details_state = state.clone();
     ui.on_details_requested(move |id| {
         let id = id as usize;
         let Some(ui) = weak.upgrade() else { return };
-        let Some(path) = state.lock().unwrap().paths.get(id).cloned() else {
+        let Some(path) = details_state.lock().unwrap().paths.get(id).cloned() else {
             return;
         };
         let generation = ui.get_search_generation();
-        let (weak, state) = (weak.clone(), state.clone());
+        let (weak, state) = (weak.clone(), details_state.clone());
         handle.spawn(async move {
             let metadata = tokio::fs::metadata(&path).await;
             let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -600,13 +700,17 @@ fn main() -> VelocityResult<()> {
         });
     });
     let weak = ui.as_weak();
+    let pending_open = state.clone();
     ui.on_escape_pressed(move || {
+        pending_open.lock().unwrap().pending_open = None;
         if let Some(ui) = weak.upgrade() {
             let _ = ui.hide();
         }
     });
-    ui.window()
-        .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    ui.window().on_close_requested(move || {
+        state.lock().unwrap().pending_open = None;
+        slint::CloseRequestResponse::HideWindow
+    });
 
     let menu = Menu::new();
     let show = MenuItem::new("Show search", true, None);
@@ -620,11 +724,12 @@ fn main() -> VelocityResult<()> {
     for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
         let (x, y) = (i % 32, i / 32);
         if (3..29).contains(&x) && (3..29).contains(&y) {
-            let v = (9..24).contains(&y) && (x.abs_diff(16) as i32 - (23 - y as i32) / 2).abs() < 2;
-            pixel.copy_from_slice(if v {
-                &[20, 30, 64, 255]
+            let arm = 3 + (28 - y) / 2;
+            let is_mark = (7..25).contains(&y) && x.abs_diff(15).abs_diff(arm) <= 2;
+            pixel.copy_from_slice(if is_mark {
+                &[189, 221, 252, 255]
             } else {
-                &[168, 189, 255, 255]
+                &[56, 73, 89, 255]
             });
         }
     }
