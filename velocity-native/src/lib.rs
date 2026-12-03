@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, RwLock,
+        Arc, OnceLock, RwLock,
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -153,7 +153,7 @@ struct State {
 }
 
 pub struct FolderProvider {
-    roots: Arc<Vec<PathBuf>>,
+    roots: OnceLock<Arc<Vec<PathBuf>>>,
     exclusions: Arc<Exclusions>,
     state: Arc<RwLock<State>>,
     stop: Arc<AtomicBool>,
@@ -196,7 +196,7 @@ impl FolderProvider {
             ..State::default()
         };
         Ok(Self {
-            roots: Arc::new(roots),
+            roots: if roots.is_empty() { OnceLock::new() } else { OnceLock::from(Arc::new(roots)) },
             exclusions: Arc::new(exclusions),
             state: Arc::new(RwLock::new(state)),
             stop: Arc::default(),
@@ -232,6 +232,29 @@ impl FolderProvider {
         self.state.read().unwrap().status.clone()
     }
 
+    /// Configure an empty provider before starting its folder monitor.
+    pub fn set_initial_folder(&self, folder: PathBuf) -> VelocityResult<()> {
+        if !folder.is_absolute() {
+            return Err(VelocityError::Config("Search folder must be an absolute path".into()));
+        }
+        let _rebuild = self.rebuild.try_lock().map_err(|_| {
+            VelocityError::IndexProvider("Wait for indexing to finish before choosing a folder".into())
+        })?;
+        let mut state = self.state.write().unwrap();
+        let coverage = RootCoverage::new(folder.clone(), RootState::Scanning);
+        self.roots.set(Arc::new(vec![folder])).map_err(|_| {
+            VelocityError::Config("A search folder is already configured".into())
+        })?;
+        state.status.roots = vec![coverage.clone()];
+        state.published_roots = vec![coverage];
+        state.by_root = vec![Arc::default()];
+        Ok(())
+    }
+
+    fn roots(&self) -> &[PathBuf] {
+        self.roots.get().map_or(&[], |roots| roots.as_slice())
+    }
+
     /// Recheck unavailable roots and their overlapping scope.
     pub async fn retry_unavailable(&self) -> VelocityResult<()> {
         let pending = self
@@ -265,7 +288,7 @@ impl FolderProvider {
             return Ok(());
         }
         let (roots, exclusions, state, stop, epoch) = (
-            self.roots.clone(),
+            self.roots.get().cloned().unwrap_or_default(),
             self.exclusions.clone(),
             self.state.clone(),
             self.stop.clone(),

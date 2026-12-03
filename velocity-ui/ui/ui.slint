@@ -127,6 +127,9 @@ export component SearchBar inherits Window {
     in property <string> status-text;
     in property <string> coverage;
     in property <bool> native-backend;
+    in property <bool> needs-folder;
+    in property <bool> choosing-folder;
+    in property <string> setup-message;
     in property <string> backend-name;
     in property <bool> index-paused;
     in property <bool> index-needs-retry;
@@ -155,6 +158,7 @@ export component SearchBar inherits Window {
         "Result " + (selected + 1) + " of " + position-total : "";
 
     callback search-requested(string, bool);
+    callback choose-folder();
     callback filter-requested(int);
     callback result-opened(int);
     callback result-opened-folder(int);
@@ -238,7 +242,9 @@ export component SearchBar inherits Window {
                         }
                         if event.text == Key.PageUp { choose(selected - max(1, floor(results.visible-height / row-height))); return accept; }
                         if event.text == Key.Return {
-                            if has-selection {
+                            if needs-folder {
+                                choose-folder();
+                            } else if has-selection {
                                 if event.modifiers.control { result-opened-folder(detail.id); }
                                 else { result-opened(detail.id); }
                             } else if searching {
@@ -343,15 +349,28 @@ export component SearchBar inherits Window {
                         if query == "" && !searching && !failed: HorizontalLayout {
                             alignment: center;
                             UiverseFolderCard {
-                                height: min(224px, max(0px, table.height - table.header-height - 66px));
+                                height: min(224px, max(0px, table.height - table.header-height - (needs-folder ? 130px : 66px)));
                                 caption-color: Theme.ink;
                             }
                         }
                         Text {
-                            text: searching ? "" : failed ? status-text :
+                            text: needs-folder ? "Choose the folder you want to search." : searching ? "" : failed ? status-text :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 result-filter != 0 ? "No results in this filter. Try All." : "No matching files or folders.";
                             color: failed ? Theme.danger : Theme.muted;
+                            font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                        }
+                        if needs-folder: HorizontalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Choose folder";
+                                primary: true;
+                                enabled: !choosing-folder;
+                                clicked => { choose-folder(); }
+                            }
+                        }
+                        if needs-folder && setup-message != "": Text {
+                            text: setup-message; color: Theme.danger;
                             font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if search-retry: HorizontalLayout {

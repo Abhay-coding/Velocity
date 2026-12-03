@@ -81,15 +81,18 @@ pub(crate) async fn monitor(provider: Arc<FolderProvider>) {
 type Watch = dyn Fn(&Path, &AtomicBool, &mut dyn FnMut(Notice)) -> io::Result<()> + Send + Sync;
 
 async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Arc<Watch>) {
+    if provider.roots().is_empty() {
+        return;
+    }
     let signals = Arc::new(Signals {
         changed: Notify::new(),
-        dirty: provider.roots.iter().map(|_| Mutex::default()).collect(),
+        dirty: provider.roots().iter().map(|_| Mutex::default()).collect(),
         stop: AtomicBool::new(false),
     });
     let _stop = StopOnDrop(signals.clone());
     let mut started = Vec::new();
     let mut polling = Vec::new();
-    for (index, root) in provider.roots.iter().cloned().enumerate() {
+    for (index, root) in provider.roots().iter().cloned().enumerate() {
         let (ready, signal) = oneshot::channel();
         let signals = signals.clone();
         #[cfg(windows)]

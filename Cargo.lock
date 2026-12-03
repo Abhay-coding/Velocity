@@ -5540,15 +5540,18 @@ dependencies = [
  "anyhow",
  "chrono",
  "raw-window-handle",
+ "serde",
  "slint",
  "slint-build",
  "tokio",
+ "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
  "velocity-core",
  "velocity-everything",
  "velocity-native",
+ "windows 0.58.0",
  "windows-sys 0.61.2",
 ]
 

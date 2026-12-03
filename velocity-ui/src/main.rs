@@ -1,6 +1,8 @@
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -19,6 +21,7 @@ use velocity_core::{
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootState};
 
+mod folder_setup;
 mod hotkey;
 
 #[cfg(feature = "desktop-acceptance")]
@@ -177,7 +180,7 @@ fn receive_page(
 
 fn coverage_text(status: &NativeStatus) -> String {
     if status.roots.is_empty() {
-        return "Native folder search · Set search.roots in config.toml".into();
+        return String::new();
     }
     let mut text = format!("Native search · {} indexed", status.indexed_entries);
     if status.paused {
@@ -268,6 +271,8 @@ fn main() -> VelocityResult<()> {
 
     let config = Config::load()?;
     let max_results = config.ui.max_results;
+    let mut folder_settings = None;
+    let mut setup_message = String::new();
     let (provider, native): (Arc<dyn IndexProvider>, _) = match config.search.backend {
         SearchBackend::Everything => {
             #[cfg(feature = "everything")]
@@ -294,6 +299,18 @@ fn main() -> VelocityResult<()> {
                         .iter()
                         .map(|drive| PathBuf::from(format!("{drive}\\"))),
                 );
+            }
+            if roots.is_empty() {
+                let settings = folder_setup::settings_path()?;
+                match folder_setup::load(&settings) {
+                    Ok(Some(folder)) => roots.push(folder),
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::warn!(%err, "Could not load the saved search folder");
+                        setup_message = "The saved folder could not be read. Choose a folder again.".into();
+                    }
+                }
+                folder_settings = Some(settings);
             }
             let native = FolderProvider::new(
                 roots,
@@ -328,12 +345,20 @@ fn main() -> VelocityResult<()> {
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
     ui.set_next_page_label(format!("Show next {max_results}").into());
-    ui.set_coverage(format!("{backend} · Starting").into());
+    let needs_folder = native.as_ref().is_some_and(|native| native.status().roots.is_empty());
+    ui.set_needs_folder(needs_folder);
+    ui.set_setup_message(setup_message.into());
+    if !needs_folder {
+        ui.set_coverage(format!("{backend} · Starting").into());
+    }
     let state = Arc::new(Mutex::new(SearchState::default()));
 
-    let monitor = if let Some(native) = &native {
-        let _runtime = runtime.enter();
-        Some(native.start_monitor())
+    let monitor = Rc::new(RefCell::new(None));
+    if let Some(native) = &native {
+        if !needs_folder {
+            let _runtime = runtime.enter();
+            *monitor.borrow_mut() = Some(native.start_monitor());
+        }
     } else {
         let init_provider = provider.clone();
         let weak = ui.as_weak();
@@ -350,8 +375,47 @@ fn main() -> VelocityResult<()> {
                 }
             });
         });
-        None
-    };
+    }
+    if let (Some(native), Some(settings)) = (native.as_ref(), folder_settings) {
+        let weak = ui.as_weak();
+        let native = native.clone();
+        let monitor = monitor.clone();
+        let handle = runtime.handle().clone();
+        ui.on_choose_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_needs_folder() || ui.get_choosing_folder() {
+                return;
+            }
+            ui.set_choosing_folder(true);
+            let (weak, native, monitor, handle, settings) = (
+                weak.clone(), native.clone(), monitor.clone(), handle.clone(), settings.clone(),
+            );
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let outcome = folder_setup::choose(ui.window());
+                ui.set_choosing_folder(false);
+                match outcome {
+                    Ok(Some(folder)) => {
+                        if let Err(err) = native.set_initial_folder(folder.clone()) {
+                            ui.set_setup_message(err.to_string().into());
+                            return;
+                        }
+                        ui.set_needs_folder(false);
+                        ui.set_coverage(coverage_text(&native.status()).into());
+                        let _runtime = handle.enter();
+                        *monitor.borrow_mut() = Some(native.start_monitor());
+                        if let Err(err) = folder_setup::save(&settings, folder) {
+                            tracing::warn!(%err, "Could not save the selected search folder");
+                            ui.set_index_message("This folder is available for this session. Velocity could not save it beside the app.".into());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => ui.set_setup_message(format!("Could not open the folder picker: {err}").into()),
+                }
+                ui.invoke_focus_search();
+            });
+        });
+    }
 
     let callback_state = state.clone();
     let weak = ui.as_weak();
@@ -417,6 +481,12 @@ fn main() -> VelocityResult<()> {
         }
         ui.set_failed(false);
         ui.set_search_retry(false);
+        if ui.get_needs_folder() {
+            ui.set_searching(false);
+            ui.set_refreshing(false);
+            ui.set_status_text("".into());
+            return;
+        }
         let text = text.trim();
         if text.chars().count() < 2 {
             ui.set_status_text(
@@ -847,7 +917,7 @@ fn main() -> VelocityResult<()> {
     slint::run_event_loop_until_quit()?;
     runtime.block_on(provider.shutdown())?;
     drop(hotkey);
-    if let Some(mut monitor) = monitor {
+    if let Some(mut monitor) = monitor.take() {
         runtime.block_on(async {
             if tokio::time::timeout(Duration::from_millis(750), &mut monitor)
                 .await
