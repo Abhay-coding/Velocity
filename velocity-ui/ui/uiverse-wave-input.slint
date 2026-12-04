@@ -8,16 +8,18 @@ export component UiverseWaveInput inherits Rectangle {
     in property <color> line-color;
     in property <color> focus-color;
     in property <color> selection-foreground;
+    in property <float> text-scale: 1;
+    in property <bool> reduce-motion;
     out property <bool> input-focused: field.has-focus;
     callback edited();
     callback key-pressed(KeyEvent) -> EventResult;
 
     property <bool> floating: field.has-focus || text != "";
     property <length> underline-width: field.has-focus ? self.width : 0px;
-    animate underline-width { duration: 200ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+    animate underline-width { duration: root.reduce-motion ? 0ms : 200ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
 
     horizontal-stretch: 1;
-    height: 48px;
+    height: 48px * text-scale;
     forward-focus: field;
     public function focus-input() { field.focus(); }
     public function select-all() { field.select-all(); }
@@ -27,11 +29,11 @@ export component UiverseWaveInput inherits Rectangle {
         clicked => { field.focus(); }
 
         field := TextInput {
-            x: 5px; y: 14px;
+            x: 5px; y: 14px * root.text-scale;
             width: parent.width - 15px; height: parent.height - self.y - 2px;
             single-line: true;
             color: root.text-color;
-            font-size: 16px;
+            font-size: 16px * root.text-scale;
             vertical-alignment: center;
             selection-background-color: root.focus-color;
             selection-foreground-color: root.selection-foreground;
@@ -50,16 +52,16 @@ export component UiverseWaveInput inherits Rectangle {
         for character[index] in ["S", "e", "a", "r", "c", "h"]: Rectangle {
             width: glyph.preferred-width;
             glyph := Text {
-                x: 0px; y: root.floating ? -2px : 18px;
-                height: 24px;
+                x: 0px; y: (root.floating ? -2px : 18px) * root.text-scale;
+                height: 24px * root.text-scale;
                 text: character;
-                font-size: root.floating ? 14px : 18px;
+                font-size: (root.floating ? 14px : 18px) * root.text-scale;
                 color: root.floating ? root.focus-color : root.label-color;
                 vertical-alignment: center;
                 accessible-role: none;
                 animate y, font-size, color {
-                    duration: 200ms;
-                    delay: index * 50ms;
+                    duration: root.reduce-motion ? 0ms : 200ms;
+                    delay: root.reduce-motion ? 0ms : index * 50ms;
                     easing: cubic-bezier(0.25, 0.1, 0.25, 1);
                 }
             }

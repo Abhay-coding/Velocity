@@ -168,7 +168,11 @@ async fn verify(
     })
     .await?;
     expect_opened(second.parent().unwrap()).await?;
-    verify_distinct_locations(ui, &stage.join("healthy")).await?;
+    if std::env::var_os("VELOCITY_ACCESSIBILITY_ACCEPTANCE").is_some() {
+        verify_accessible_search(ui, &stage.join("healthy")).await?;
+    } else {
+        verify_distinct_locations(ui, &stage.join("healthy")).await?;
+    }
 
     search(ui, "report").await?;
     ui_wait(ui, "the broad result page", |ui| {
@@ -371,6 +375,40 @@ async fn verify(
     .map_err(|_| failure("The rebuild did not start before the quit command"))?;
     println!("Quitting from the tray while the provider is indexing");
     tray.post(2)?;
+    Ok(())
+}
+
+async fn verify_accessible_search(ui: &Weak<SearchBar>, folder: &Path) -> VelocityResult<()> {
+    let theme_ok = on_ui(ui, |ui| {
+        let theme = ui.global::<crate::Theme>();
+        theme.get_high_contrast() && theme.get_reduce_motion() && theme.get_text_scale() == 1.5
+            && ui.window().scale_factor() == 2.0
+    }).await?;
+    if !theme_ok { return Err(failure("Accessibility acceptance settings were not applied")); }
+    search(ui, "report-同名").await?;
+    ui_wait(ui, "an accessible scope and completed query", |ui| {
+        ui.get_result_summary() == "2 results" && ui.get_scope_announcement().contains("ready")
+    }).await?;
+    press(ui, Key::DownArrow).await?;
+    ui_wait(ui, "the announced keyboard selection", |ui| {
+        ui.get_selection_announcement().contains("Result 2 of 2") && ui.get_selection_announcement().contains("beta")
+    }).await?;
+    on_ui(ui, |ui| {
+        key(&ui, Key::Control);
+        key(&ui, "l");
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    }).await?;
+    let path = folder.join("beta/report-同名.txt");
+    let revealed = on_ui(ui, |ui| ui.get_revealed_path().to_string()).await?;
+    if Path::new(&revealed) != path {
+        return Err(failure(&format!("Expected the full selected path at 200% scaling, got {revealed:?}")));
+    }
+    on_ui(ui, |ui| key(&ui, Key::Escape)).await?;
+    ui_wait(ui, "keyboard focus returning from the path field", |ui| ui.get_query_focused()).await?;
+    take_opened();
+    press(ui, Key::Return).await?;
+    expect_opened(&path).await?;
+    println!("Keyboard search, scope, selection and full path passed with high contrast, reduced motion, large text and 200% scaling");
     Ok(())
 }
 

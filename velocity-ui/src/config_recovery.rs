@@ -3,7 +3,7 @@ use std::{ffi::OsStr, path::PathBuf, process::Command, time::Duration};
 use slint::ComponentHandle;
 use velocity_core::{config::Config, VelocityError, VelocityResult};
 
-use crate::{folder_setup, ConfigRecovery};
+use crate::{desktop_appearance, folder_setup, ConfigRecovery, Theme};
 
 const TEMPORARY_FOLDER: &str = "--temporary-folder";
 
@@ -19,6 +19,10 @@ pub fn show(error: VelocityError) -> VelocityResult<()> {
     let exe = std::env::current_exe()?;
     let settings = exe.with_file_name("config.toml");
     let ui = ConfigRecovery::new()?;
+    let weak = ui.as_weak();
+    let _appearance = desktop_appearance::watch(move |appearance| {
+        if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+    });
     ui.set_config_path(settings.to_string_lossy().into_owned().into());
     ui.set_diagnostic(error.to_string().into());
 

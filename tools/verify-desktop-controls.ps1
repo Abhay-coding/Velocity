@@ -1,4 +1,4 @@
-param([switch]$DefaultHotkey, [switch]$PhysicalHotkey, [string]$SavedShortcut)
+param([switch]$DefaultHotkey, [switch]$PhysicalHotkey, [string]$SavedShortcut, [switch]$Accessibility)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -63,6 +63,10 @@ try {
         $launch.RedirectStandardError = $true
         $launch.EnvironmentVariables['VELOCITY_CONTROLS_ACCEPTANCE'] = $stage
         if ($PhysicalHotkey) { $launch.EnvironmentVariables['VELOCITY_CONTROLS_PHYSICAL_HOTKEY'] = '1' }
+        if ($Accessibility) {
+            $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'
+            $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = '2'
+        }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
         $process = [Diagnostics.Process]::Start($launch)

@@ -45,9 +45,10 @@ component FolderLayer inherits Path {
 
 export component UiverseFolderCard inherits Rectangle {
     in property <color> caption-color;
+    in property <bool> reduce-motion;
     property <float> scale: min(1, self.height / 224px);
-    property <float> opening: group.has-hover ? 1 : 0;
-    animate opening { duration: 300ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+    property <float> opening: group.has-hover && !reduce-motion ? 1 : 0;
+    animate opening { duration: root.reduce-motion ? 0ms : 300ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
 
     width: 272px;
     height: 224px;

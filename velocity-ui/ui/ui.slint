@@ -1,22 +1,30 @@
-import { LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseWaveInput } from "uiverse-wave-input.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
-global Theme {
+export global Theme {
     in property <bool> dark: true;
-    out property <color> canvas: dark ? #151f29 : #f1f5f8;
-    out property <color> surface: dark ? #1e2b37 : #fbfdff;
-    out property <color> hover: dark ? #283a49 : #e6eff7;
-    out property <color> line: dark ? #384959 : #d0dde7;
-    out property <color> ink: dark ? #edf5fb : #192d3d;
-    out property <color> muted: dark ? #b2c6d8 : #485f73;
-    out property <color> accent: dark ? #88bdf2 : #285b87;
-    out property <color> action-hover: dark ? #bdddfc : #204c72;
-    out property <color> action-ink: dark ? #151f29 : #ffffff;
-    out property <color> selection: dark ? #384959 : #dcecfb;
-    out property <color> mark: dark ? #bdddfc : #285b87;
-    out property <color> icon: dark ? #a6bfd6 : #526d85;
-    out property <color> danger: dark ? #ffb7b2 : #a02432;
+    in property <bool> high-contrast;
+    in property <bool> reduce-motion;
+    in property <float> text-scale: 1;
+    in property <color> system-canvas: black;
+    in property <color> system-ink: white;
+    in property <color> system-highlight: yellow;
+    in property <color> system-highlight-ink: black;
+    out property <color> canvas: high-contrast ? system-canvas : dark ? #151f29 : #f1f5f8;
+    out property <color> surface: high-contrast ? system-canvas : dark ? #1e2b37 : #fbfdff;
+    out property <color> hover: high-contrast ? system-canvas : dark ? #283a49 : #e6eff7;
+    out property <color> line: high-contrast ? system-ink : dark ? #384959 : #d0dde7;
+    out property <color> ink: high-contrast ? system-ink : dark ? #edf5fb : #192d3d;
+    out property <color> muted: high-contrast ? system-ink : dark ? #b2c6d8 : #485f73;
+    out property <color> accent: high-contrast ? system-highlight : dark ? #88bdf2 : #285b87;
+    out property <color> action-hover: high-contrast ? system-highlight : dark ? #bdddfc : #204c72;
+    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #151f29 : #ffffff;
+    out property <color> selection: high-contrast ? system-highlight : dark ? #384959 : #dcecfb;
+    out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
+    out property <color> mark: high-contrast ? system-ink : dark ? #bdddfc : #285b87;
+    out property <color> icon: high-contrast ? system-ink : dark ? #a6bfd6 : #526d85;
+    out property <color> danger: high-contrast ? system-ink : dark ? #ffb7b2 : #a02432;
 }
 
 component Button inherits Rectangle {
@@ -30,12 +38,12 @@ component Button inherits Rectangle {
     callback clicked();
 
     min-width: caption.preferred-width + 20px;
-    min-height: 30px;
+    min-height: max(30px, caption.preferred-height + 10px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 4px;
-    border-width: 1px;
-    border-color: focus.has-focus ? Theme.accent : primary || filter || quiet ? transparent : Theme.line;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? (primary ? Theme.ink : Theme.accent) : primary || ((filter || quiet) && !Theme.high-contrast) ? transparent : Theme.line;
     background: !enabled ? transparent : primary ?
         (touch.has-hover || touch.pressed ? Theme.action-hover : Theme.accent) :
         touch.has-hover || touch.pressed ? Theme.hover : transparent;
@@ -51,7 +59,7 @@ component Button inherits Rectangle {
         text: root.text;
         color: !root.enabled ? Theme.muted : root.primary ? Theme.action-ink :
             root.active ? Theme.accent : Theme.ink;
-        font-size: 13px;
+        font-size: 13px * Theme.text-scale;
         font-weight: root.primary || root.active ? 650 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -103,19 +111,20 @@ export component ConfigRecovery inherits Window {
     VerticalLayout {
         padding: 20px;
         spacing: 14px;
-        Text { text: "Velocity could not load its configuration"; color: Theme.ink; font-size: 21px; wrap: word-wrap; }
-        Text { text: config-path; color: Theme.muted; font-size: 13px; wrap: char-wrap; }
+        Text { text: "Velocity could not load its configuration"; color: Theme.ink; font-size: 21px * Theme.text-scale; wrap: word-wrap; }
+        Text { text: config-path; color: Theme.muted; font-size: 13px * Theme.text-scale; wrap: char-wrap; }
         ScrollView {
             vertical-stretch: 1;
-            Text { text: diagnostic; color: Theme.danger; font-size: 14px; wrap: char-wrap; }
+            Text { text: diagnostic; color: Theme.danger; font-size: 14px * Theme.text-scale; wrap: char-wrap; }
         }
-        if action-error != "": Text { text: action-error; color: Theme.danger; font-size: 13px; wrap: word-wrap; }
+        if action-error != "": Text { text: action-error; color: Theme.danger; font-size: 13px * Theme.text-scale; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
             Button { text: "Edit config"; primary: true; clicked => { edit-config(); } }
             Button { text: "Retry"; clicked => { retry-config(); } }
-            Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
+            if Theme.text-scale < 1.5: Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
         }
+        if Theme.text-scale >= 1.5: Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
     }
 }
 
@@ -194,13 +203,14 @@ export component SearchBar inherits Window {
     in property <int> result-filter;
     property <string> query;
     property <int> selected: -1;
-    property <length> row-height: wide ? 36px : 40px;
+    property <length> row-height: (wide ? 36px : 40px) * Theme.text-scale;
     property <bool> index-controls-expanded;
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
     changed width => { wide = self.width >= 780px; }
     changed height => { show-shortcuts = self.height >= 470px; }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
+    property <bool> split-toolbar: !wide && Theme.text-scale >= 1.5;
     property <bool> empty-query: query != "" && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
     out property <string> empty-action: !native-backend && search-retry && !searching ? "Retry" : !empty-query ? "" :
         result-filter != 0 && (!failed || !search-retry) ? "Clear type filter" :
@@ -213,6 +223,9 @@ export component SearchBar inherits Window {
     changed has-selection => { if !has-selection && path-open { close-path(); } }
     out property <string> result-position: has-selection && position-total != "" ?
         "Result " + (selected + 1) + " of " + position-total : "";
+    out property <string> selection-announcement: has-selection ?
+        (result-position != "" ? result-position : "Selected result") + ", " + detail.name + ", " + detail.location : "";
+    in property <string> scope-announcement;
 
     callback search-requested(string, bool);
     callback change-folder(int);
@@ -305,9 +318,11 @@ export component SearchBar inherits Window {
                     text <=> query;
                     text-color: Theme.ink;
                     label-color: Theme.muted;
-                    line-color: dark ? #6a89a7 : #7e91a4;
-                    focus-color: dark ? Theme.accent : #5264ae;
+                    line-color: Theme.high-contrast ? Theme.ink : dark ? #6a89a7 : #7e91a4;
+                    focus-color: Theme.high-contrast || dark ? Theme.accent : #5264ae;
                     selection-foreground: Theme.action-ink;
+                    text-scale: Theme.text-scale;
+                    reduce-motion: Theme.reduce-motion;
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
                         if event.text == Key.Escape { escape-pressed(); return accept; }
@@ -371,19 +386,25 @@ export component SearchBar inherits Window {
                     active: result-filter == index;
                     clicked => { filter-requested(index); input.focus-input(); }
                 }
-                if has-selection: Button {
+                if has-selection && !split-toolbar: Button {
                     text: "Full path";
                     clicked => { open-path(); }
                 }
-                if native-backend && !needs-folder: Button {
+                if native-backend && !needs-folder && !split-toolbar: Button {
                     text: "Manage folders";
                     clicked => { folders-open = !folders-open; }
                 }
                 Text {
                     text: searching ? "Searching…" : result-summary;
-                    color: Theme.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+                    color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
                     horizontal-stretch: 1; overflow: elide;
+                    accessible-live-region: polite;
                 }
+            }
+            if split-toolbar && (has-selection || (native-backend && !needs-folder)): HorizontalLayout {
+                spacing: 5px;
+                if has-selection: Button { text: "Full path"; clicked => { open-path(); } }
+                if native-backend && !needs-folder: Button { text: "Manage folders"; clicked => { folders-open = !folders-open; } }
             }
 
             HorizontalLayout {
@@ -392,26 +413,29 @@ export component SearchBar inherits Window {
                 min-height: 0px;
                 table := Rectangle {
                     property <length> name-column: self.width * 0.48 - 38px;
-                    property <length> header-height: wide ? 30px : 0px;
+                    property <length> header-height: wide ? 30px * Theme.text-scale : 0px;
                     background: Theme.surface;
                     horizontal-stretch: 1;
                     clip: true;
                     if wide: Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: table.header-height;
                         background: Theme.canvas;
-                        Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-                        Text { x: 50px + table.name-column; text: "Location"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                        Text { x: 50px + table.name-column; text: "Location"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
                     results := ListView {
                         y: table.header-height;
                         width: parent.width;
                         height: max(0px, parent.height - table.header-height);
+                        accessible-role: list;
+                        accessible-label: "Search results";
                         for item[index] in search-results: Rectangle {
                             height: row-height;
                             background: selected == index ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path;
+                            accessible-item-selected: selected == index;
                             Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: selected == index ? Theme.accent : transparent; }
                             HorizontalLayout {
                                 padding-left: 10px; padding-right: 12px; spacing: 10px;
@@ -424,18 +448,18 @@ export component SearchBar inherits Window {
                                     Text {
                                         x: 0px;
                                         width: wide ? table.name-column : parent.width;
-                                        height: wide ? parent.height : 20px;
+                                        height: wide ? parent.height : 20px * Theme.text-scale;
                                         y: wide ? 0px : 2px;
-                                        text: item.name; color: Theme.ink; font-weight: selected == index ? 650 : 500;
-                                        font-size: 14px; vertical-alignment: center; overflow: elide;
+                                        text: item.name; color: selected == index ? Theme.selection-ink : Theme.ink; font-weight: selected == index ? 650 : 500;
+                                        font-size: 14px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
                                     Text {
                                         x: wide ? table.name-column + 12px : 0px;
-                                        y: wide ? 0px : 20px;
+                                        y: wide ? 0px : 20px * Theme.text-scale;
                                         width: max(0px, parent.width - self.x);
-                                        height: wide ? parent.height : 18px;
-                                        text: item.location; color: Theme.muted;
-                                        font-size: 12px; vertical-alignment: center; overflow: elide;
+                                        height: wide ? parent.height : 18px * Theme.text-scale;
+                                        text: item.location; color: selected == index ? Theme.selection-ink : Theme.muted;
+                                        font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
                                 }
                             }
@@ -448,11 +472,12 @@ export component SearchBar inherits Window {
                     }
                     if search-results.length == 0: VerticalLayout {
                         alignment: center; padding: 14px; spacing: 8px;
-                        if query == "" && !searching && !failed: HorizontalLayout {
+                        if query == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
                             alignment: center;
                             UiverseFolderCard {
                                 height: min(224px, max(0px, table.height - table.header-height - (needs-folder ? 130px : 66px)));
                                 caption-color: Theme.ink;
+                                reduce-motion: Theme.reduce-motion;
                             }
                         }
                         Text {
@@ -463,7 +488,8 @@ export component SearchBar inherits Window {
                                 empty-skipped-root ? "No matches. Some configured folders were skipped." :
                                 "No matching files or folders.";
                             color: failed ? Theme.danger : Theme.muted;
-                            font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
+                            accessible-live-region: polite;
+                            font-size: 13px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if needs-folder: HorizontalLayout {
                             alignment: center;
@@ -476,11 +502,11 @@ export component SearchBar inherits Window {
                         }
                         if empty-query: Text {
                             text: result-filter == 1 ? "Type filter · Files" : result-filter == 2 ? "Type filter · Folders" : "Type filter · All";
-                            color: Theme.muted; font-size: 12px; horizontal-alignment: center;
+                            color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center;
                         }
                         if empty-query && empty-scope != "": ScrollView {
                             height: min(86px, max(28px, table.height - 130px));
-                            Text { text: empty-scope; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
+                            Text { text: empty-scope; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: char-wrap; }
                         }
                         if empty-action != "": HorizontalLayout {
                             alignment: center;
@@ -500,20 +526,20 @@ export component SearchBar inherits Window {
                     Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.line; }
                     VerticalLayout {
                         padding: 14px; spacing: 8px; alignment: start;
-                        Text { text: detail.name; font-size: 16px; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
+                        Text { text: detail.name; font-size: 16px * Theme.text-scale; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
                         Text {
                             text: detail.is_directory ? "Folder" : detail.size != "" && detail.size != "Unknown size" ? "File  ·  " + detail.size : "File";
-                            font-size: 13px; color: Theme.muted;
+                            font-size: 13px * Theme.text-scale; color: Theme.muted;
                         }
                         if detail.modified != "Unknown": Text {
-                            text: "Modified " + detail.modified; font-size: 13px; color: Theme.muted; overflow: elide;
+                            text: "Modified " + detail.modified; font-size: 13px * Theme.text-scale; color: Theme.muted; overflow: elide;
                         }
                         if native-backend && detail.modified == "Unknown": Button {
                             text: "Load metadata";
                             clicked => { details-requested(detail.id); input.focus-input(); }
                         }
                         Text {
-                            text: detail.path; font-size: 13px; color: Theme.muted; wrap: char-wrap; overflow: elide; max-height: 80px;
+                            text: detail.path; font-size: 13px * Theme.text-scale; color: Theme.muted; wrap: char-wrap; overflow: elide; max-height: 80px;
                         }
                     }
                 }
@@ -532,7 +558,7 @@ export component SearchBar inherits Window {
                 spacing: 8px;
                 Text {
                     text: "The selected item is no longer available in these results.";
-                    color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
                 }
                 Button {
                     text: search-results.length > 0 ? "Select first result" : "Search again";
@@ -548,7 +574,7 @@ export component SearchBar inherits Window {
                 visible: revealed-path != "";
                 spacing: 8px;
                 Rectangle {
-                    height: 30px;
+                    height: 30px * Theme.text-scale;
                     horizontal-stretch: 1;
                     background: Theme.surface;
                     border-color: path-value.has-focus ? Theme.accent : Theme.line;
@@ -557,7 +583,7 @@ export component SearchBar inherits Window {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: revealed-path;
                         single-line: true; read-only: true; enabled: revealed-path != "";
-                        color: Theme.ink; font-size: 13px; vertical-alignment: center;
+                        color: Theme.ink; font-size: 13px * Theme.text-scale; vertical-alignment: center;
                         accessible-role: text-input;
                         accessible-label: "Full path";
                         accessible-read-only: true;
@@ -580,41 +606,59 @@ export component SearchBar inherits Window {
                         result-position != "" ? result-position + (wide && show-shortcuts ? "     ↑ ↓  Select     Enter  Open" : "") :
                         wide && show-shortcuts ? hotkey-hint + "  Show search     ↑ ↓  Select     Enter  Open" : "";
                     color: failed ? Theme.danger : Theme.muted;
-                    font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
+                    accessible-live-region: polite;
+                    accessible-label: selection-announcement != "" && status-text == "" ? selection-announcement : self.text;
+                    font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
                 Button { text: "Open containing folder"; enabled: has-selection; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
                 Button { text: "Open"; primary: true; enabled: has-selection; clicked => { result-opened(detail.id); input.focus-input(); } }
             }
 
             if coverage != "": Rectangle { height: 1px; background: Theme.line; }
-            if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
             HorizontalLayout {
                 visible: shortcut-open;
                 spacing: 8px;
-                shortcut-edit := LineEdit {
-                    enabled: shortcut-open;
-                    text <=> shortcut-value;
-                    placeholder-text: "Ctrl+Shift+F9";
-                    accessible-label: "Global shortcut";
-                    accepted => { save-shortcut(shortcut-value); }
+                Rectangle {
+                    height: 30px * Theme.text-scale;
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    border-color: shortcut-edit.has-focus ? Theme.accent : Theme.line;
+                    border-width: shortcut-edit.has-focus ? 2px : 1px;
+                    shortcut-edit := TextInput {
+                        x: 8px; width: parent.width - 16px; height: parent.height;
+                        enabled: shortcut-open;
+                        single-line: true; vertical-alignment: center;
+                        text <=> shortcut-value;
+                        color: Theme.ink; font-size: 13px * Theme.text-scale;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: Theme.action-ink;
+                        accessible-role: text-input;
+                        accessible-label: "Global shortcut";
+                        key-pressed(event) => {
+                            if event.text == Key.Return { save-shortcut(shortcut-value); return accept; }
+                            if event.text == Key.Escape { shortcut-open = false; input.focus-input(); return accept; }
+                            return reject;
+                        }
+                    }
                 }
                 Button { text: "Save shortcut"; enabled: shortcut-open; clicked => { save-shortcut(shortcut-value); } }
             }
             if shortcut-open && shortcut-status != "": Text {
                 text: shortcut-status; color: shortcut-failed ? Theme.danger : Theme.muted;
-                font-size: 12px; wrap: word-wrap;
+                font-size: 12px * Theme.text-scale; wrap: word-wrap;
             }
-            if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
             if folders-open && !needs-folder: VerticalLayout {
                 spacing: 4px;
                 ListView {
-                    height: min(132px, folder-roots.length * 44px);
+                    height: min(132px, folder-roots.length * 44px * Theme.text-scale);
                     for folder[index] in folder-roots: HorizontalLayout {
-                        height: 44px;
+                        height: 44px * Theme.text-scale;
                         spacing: 4px;
                         VerticalLayout {
-                            Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px; }
-                            Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px; }
+                            Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
+                            Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
                         }
                         Button {
                             text: folder.paused ? "Resume" : "Pause";
@@ -637,7 +681,11 @@ export component SearchBar inherits Window {
             }
             if coverage != "": HorizontalLayout {
                 spacing: 8px;
-                Text { text: coverage; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                Text {
+                    text: coverage; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    accessible-live-region: polite;
+                    accessible-label: scope-announcement == "" ? coverage : scope-announcement;
+                }
                 if native-backend && !wide: Button {
                     text: index-controls-expanded ? "Hide actions" : "Index actions";
                     filter: true;

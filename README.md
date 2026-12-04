@@ -59,6 +59,8 @@ The status area shows the indexed count and which locations are ready, scanning,
 
 If you can't find an expected file, check the Files/Folders filter, the root status, and your exclusions. The native index skips junctions and supports exclusion globs such as `**/node_modules/**`.
 
+The empty-results view shows the active type filter and the status of each folder in scope. It offers a task-specific action such as **Clear type filter**, **Retry unavailable folder**, or **Manage folders**.
+
 If `config.toml` has an error, Velocity opens a recovery window with the file path and diagnostic. Choose **Edit config**, save your correction, then select **Retry**. Choose **Search a folder for now** to use a temporary session while keeping the original file intact.
 
 ## Optional settings
@@ -75,6 +77,8 @@ These settings belong in `config.toml`.
 | `search.ntfs_snapshots` | Whether to use NTFS snapshots when searching a whole local drive |
 
 Use **Shortcut** in the window or **Change shortcut** from the tray. Enter a combination such as `Ctrl+Shift+F9` and select **Save shortcut**. Velocity asks Windows to register it before saving it. Use **Show search** in the tray if the shortcut is unavailable. **Quit Velocity Search** closes the app and stops indexing.
+
+Velocity follows Windows contrast themes, animation preferences, and text size. Windows accessibility tools can read the query, folder scope, result count, and current selection. **Ctrl+L** brings the selected item's full path into a read-only field.
 
 ### NTFS snapshots
 
@@ -103,6 +107,7 @@ cargo run --locked -p velocity-ui
 cargo test --locked --workspace --all-features
 cargo clippy --locked -p velocity-everything --all-targets -- -D warnings
 pwsh -NoProfile -File tools/verify-desktop-controls.ps1
+pwsh -NoProfile -File tools/verify-desktop-controls.ps1 -Accessibility
 ```
 
 | Crate | Role |
@@ -114,3 +119,4 @@ pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 | [velocity-mft](velocity-mft) | Experimental NTFS record parser |
 
 See the [Windows release checks](docs/standalone-search-verification.md), [portable baseline](docs/benchmarks/2026-12-03-portable-baseline.md), [typing timing report](docs/benchmarks/2026-12-03-typing-debounce.md), and [Windows setup checks](docs/benchmarks/2026-12-04-phase-3-setup.md) for test procedures and results.
+The [desktop verification report](docs/benchmarks/2026-12-04-phase-3-desktop.md) covers empty results, Everything diagnostics, monitor placement, and accessibility.

@@ -22,6 +22,7 @@ use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
 mod config_recovery;
+mod desktop_appearance;
 mod folder_setup;
 mod hotkey;
 mod locations;
@@ -372,6 +373,10 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
+    let weak = ui.as_weak();
+    let _appearance = desktop_appearance::watch(move |appearance| {
+        if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+    });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
     ui.set_dark(config.ui.theme != "light");
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
@@ -731,6 +736,14 @@ fn main() -> VelocityResult<()> {
                 ui.set_index_scanning(status.scanning);
                 let scope = empty_search_scope(&status);
                 if ui.get_empty_scope() != scope.as_str() { ui.set_empty_scope(scope.into()); }
+                let mut announcement = String::from("Search scope.");
+                for root in &status.roots {
+                    let state = if root.paused { "paused" } else { match root.state {
+                        RootState::Ready => "ready", RootState::Scanning => "indexing", RootState::Skipped => "skipped", RootState::Unavailable => "unavailable", RootState::AccessDenied => "access denied",
+                    }};
+                    announcement.push_str(&format!(" {}. {state}.", root.root.display()));
+                }
+                if ui.get_scope_announcement() != announcement.as_str() { ui.set_scope_announcement(announcement.into()); }
                 ui.set_empty_retry_root(status.roots.iter().position(|root| {
                     !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
                 }).map_or(-1, |index| index as i32));
@@ -1020,6 +1033,7 @@ fn main() -> VelocityResult<()> {
 
     info!("Starting Velocity Search");
     ui.show()?;
+    window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
         .map(|run| run.start(&ui, &runtime))
