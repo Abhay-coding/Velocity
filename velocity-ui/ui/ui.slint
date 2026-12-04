@@ -1,4 +1,4 @@
-import { ListView, Palette } from "std-widgets.slint";
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseWaveInput } from "uiverse-wave-input.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
@@ -80,6 +80,40 @@ component Button inherits Rectangle {
                 return accept;
             }
             return reject;
+        }
+    }
+}
+
+export component ConfigRecovery inherits Window {
+    title: "Velocity Search · Configuration recovery";
+    preferred-width: 680px;
+    preferred-height: 390px;
+    min-width: 475px;
+    min-height: 350px;
+    background: Theme.canvas;
+    in property <string> config-path;
+    in property <string> diagnostic;
+    in property <string> action-error;
+    in-out property <bool> choosing-folder;
+    callback edit-config();
+    callback retry-config();
+    callback temporary-search();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        Text { text: "Velocity could not load its configuration"; color: Theme.ink; font-size: 21px; wrap: word-wrap; }
+        Text { text: config-path; color: Theme.muted; font-size: 13px; wrap: char-wrap; }
+        ScrollView {
+            vertical-stretch: 1;
+            Text { text: diagnostic; color: Theme.danger; font-size: 14px; wrap: char-wrap; }
+        }
+        if action-error != "": Text { text: action-error; color: Theme.danger; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Edit config"; primary: true; clicked => { edit-config(); } }
+            Button { text: "Retry"; clicked => { retry-config(); } }
+            Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
         }
     }
 }

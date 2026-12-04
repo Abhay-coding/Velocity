@@ -1,0 +1,88 @@
+use std::{ffi::OsStr, path::PathBuf, process::Command, time::Duration};
+
+use slint::ComponentHandle;
+use velocity_core::{config::Config, VelocityError, VelocityResult};
+
+use crate::{folder_setup, ConfigRecovery};
+
+const TEMPORARY_FOLDER: &str = "--temporary-folder";
+
+pub fn temporary_folder() -> Option<PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    (args.next().as_deref() == Some(OsStr::new(TEMPORARY_FOLDER)))
+        .then(|| args.next().map(PathBuf::from))
+        .flatten()
+        .filter(|folder| folder.is_absolute())
+}
+
+pub fn show(error: VelocityError) -> VelocityResult<()> {
+    let exe = std::env::current_exe()?;
+    let settings = exe.with_file_name("config.toml");
+    let ui = ConfigRecovery::new()?;
+    ui.set_config_path(settings.to_string_lossy().into_owned().into());
+    ui.set_diagnostic(error.to_string().into());
+
+    let weak = ui.as_weak();
+    ui.on_edit_config(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let result = std::env::var_os("SystemRoot")
+            .ok_or_else(|| std::io::Error::other("Windows system directory is unavailable"))
+            .and_then(|root| {
+                Command::new(PathBuf::from(root).join("System32/notepad.exe"))
+                    .arg(&settings)
+                    .spawn()
+            });
+        if let Err(err) = result {
+            ui.set_action_error(format!("Could not open config.toml for editing: {err}").into());
+        }
+    });
+
+    let weak = ui.as_weak();
+    let application = exe.clone();
+    ui.on_retry_config(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        match Config::load() {
+            Ok(_) => relaunch(&ui, &mut Command::new(&application)),
+            Err(err) => {
+                ui.set_action_error("".into());
+                ui.set_diagnostic(err.to_string().into());
+            }
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_temporary_search(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_choosing_folder() {
+            return;
+        }
+        ui.set_choosing_folder(true);
+        let (weak, application) = (weak.clone(), exe.clone());
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let selected = folder_setup::choose(ui.window());
+            ui.set_choosing_folder(false);
+            match selected {
+                Ok(Some(folder)) => relaunch(
+                    &ui,
+                    Command::new(&application).arg(TEMPORARY_FOLDER).arg(folder),
+                ),
+                Ok(None) => {}
+                Err(err) => {
+                    ui.set_action_error(format!("Could not open the folder picker: {err}").into())
+                }
+            }
+        });
+    });
+    ui.run()?;
+    Ok(())
+}
+
+fn relaunch(ui: &ConfigRecovery, command: &mut Command) {
+    match command.spawn() {
+        Ok(_) => {
+            let _ = ui.hide();
+        }
+        Err(err) => ui.set_action_error(format!("Could not start Velocity: {err}").into()),
+    }
+}

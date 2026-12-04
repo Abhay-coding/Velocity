@@ -21,6 +21,7 @@ use velocity_core::{
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootState};
 
+mod config_recovery;
 mod folder_setup;
 mod hotkey;
 mod locations;
@@ -271,7 +272,18 @@ fn main() -> VelocityResult<()> {
         )
         .init();
 
-    let config = Config::load()?;
+    let temporary_folder = config_recovery::temporary_folder();
+    let temporary = temporary_folder.is_some();
+    let config = if let Some(folder) = temporary_folder {
+        let mut config = Config::default();
+        config.search.roots.push(folder);
+        config
+    } else {
+        match Config::load() {
+            Ok(config) => config,
+            Err(err) => return config_recovery::show(err),
+        }
+    };
     let max_results = config.ui.max_results;
     let folder_settings;
     let mut setup_message = String::new();
@@ -303,12 +315,12 @@ fn main() -> VelocityResult<()> {
                         .map(|drive| PathBuf::from(format!("{drive}\\"))),
                 );
             }
-            let settings = folder_setup::settings_path()?;
-            let saved = folder_setup::load(&settings).unwrap_or_else(|err| {
+            let settings = (!temporary).then(folder_setup::settings_path).transpose()?;
+            let saved = settings.as_deref().map(folder_setup::load).transpose().unwrap_or_else(|err| {
                 tracing::warn!(%err, "Could not load the saved search folders");
                 setup_message = "The saved folders could not be read. Add the folders you want to search.".into();
                 Default::default()
-            });
+            }).unwrap_or_default();
             let effective = saved.roots(&roots);
             folder_settings = Some((settings, roots, saved));
             let native = FolderProvider::new(
@@ -343,6 +355,9 @@ fn main() -> VelocityResult<()> {
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
+    if temporary {
+        ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
+    }
     ui.set_next_page_label(format!("Show next {max_results}").into());
     let needs_folder = native.as_ref().is_some_and(|native| native.status().roots.is_empty());
     ui.set_needs_folder(needs_folder);
@@ -428,7 +443,7 @@ fn main() -> VelocityResult<()> {
                     if let Err(err) = result {
                         ui.set_setup_message(err.into());
                     } else {
-                        let persisted = folder_setup::save(&settings, &next);
+                        let persisted = settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
                         *saved.borrow_mut() = next;
                         if persisted.is_err() {
                             ui.set_setup_message("The change applies to this session. Velocity could not save the folder settings.".into());

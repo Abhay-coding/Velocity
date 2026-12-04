@@ -58,6 +58,8 @@ The status area shows the indexed count and which locations are ready, scanning,
 
 If you can't find an expected file, check the Files/Folders filter, the root status, and your exclusions. The native index skips junctions and supports exclusion globs such as `**/node_modules/**`.
 
+If `config.toml` has an error, Velocity opens a recovery window with the file path and diagnostic. Choose **Edit config**, save your correction, then select **Retry**. Choose **Search a folder for now** to use a temporary session while keeping the original file intact.
+
 ## Optional settings
 
 These settings belong in `config.toml`.
