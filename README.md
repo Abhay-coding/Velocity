@@ -17,7 +17,7 @@ Velocity remembers your choice beside the app in `search-folder.toml`. Settings 
 
 | Shortcut | Action |
 | --- | --- |
-| Alt+Space | Show Velocity from any app |
+| Alt+Space | Show or hide Velocity |
 | Up / Down | Move the selection one row |
 | Page Up / Page Down | Move by a screenful. Page Down at the last loaded row loads the next page when available |
 | Enter or double-click | Open the selected file or folder |
@@ -66,13 +66,13 @@ These settings belong in `config.toml`.
 
 | Setting | What it controls |
 | --- | --- |
-| `hotkey.key` | The global shortcut. The default is `Alt+Space`. Try `Ctrl+Shift+F9` if another app uses it |
+| `hotkey.key` | Initial global shortcut. The default is `Alt+Space`, and a shortcut saved in the app takes precedence |
 | `ui.theme` | Appearance at startup. Use `"light"` or `"dark"` to choose explicitly. Changes in the app apply to the current session |
 | `ui.max_results` | Number of results per page |
 | `excludes.patterns` | Exclusion globs when `excludes.enabled` is true |
 | `search.ntfs_snapshots` | Whether to use NTFS snapshots when searching a whole local drive |
 
-Use **Show search** in the tray if the shortcut is unavailable. **Quit Velocity Search** closes the app and stops indexing.
+Use **Shortcut** in the window or **Change shortcut** from the tray. Enter a combination such as `Ctrl+Shift+F9` and select **Save shortcut**. Velocity asks Windows to register it before saving it. Use **Show search** in the tray if the shortcut is unavailable. **Quit Velocity Search** closes the app and stops indexing.
 
 ### NTFS snapshots
 

@@ -1,4 +1,7 @@
-use std::{io, ptr::null_mut, sync::mpsc, thread};
+use std::{io, path::Path, ptr::null_mut, sync::mpsc, thread};
+
+use serde::{Deserialize, Serialize};
+use velocity_core::{VelocityError, VelocityResult};
 
 use windows_sys::Win32::{
     System::Threading::GetCurrentThreadId,
@@ -13,6 +16,22 @@ use windows_sys::Win32::{
 
 const HOTKEY_ID: i32 = 1;
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedShortcut {
+    pub key: String,
+}
+
+pub(crate) fn load_saved(path: &Path) -> VelocityResult<Option<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let saved: SavedShortcut = toml::from_str(&text)
+        .map_err(|err| VelocityError::Config(format!("Cannot read the saved shortcut: {err}")))?;
+    Ok(Some(saved.key))
+}
+
 pub(crate) struct Registration {
     thread_id: u32,
     worker: Option<thread::JoinHandle<()>>,
@@ -20,7 +39,7 @@ pub(crate) struct Registration {
 
 impl Registration {
     #[cfg(feature = "desktop-acceptance")]
-    pub(crate) fn post_test_event(&self) -> impl FnOnce() -> io::Result<()> + Send + 'static {
+    pub(crate) fn post_test_event(&self) -> impl Fn() -> io::Result<()> + Send + 'static {
         let thread_id = self.thread_id;
         move || {
             if unsafe { PostThreadMessageW(thread_id, WM_HOTKEY, HOTKEY_ID as usize, 0) } == 0 {

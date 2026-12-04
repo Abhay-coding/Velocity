@@ -315,7 +315,7 @@ fn main() -> VelocityResult<()> {
                         .map(|drive| PathBuf::from(format!("{drive}\\"))),
                 );
             }
-            let settings = (!temporary).then(folder_setup::settings_path).transpose()?;
+            let settings = (!temporary).then(|| folder_setup::settings_path("search-folder.toml")).transpose()?;
             let saved = settings.as_deref().map(folder_setup::load).transpose().unwrap_or_else(|err| {
                 tracing::warn!(%err, "Could not load the saved search folders");
                 setup_message = "The saved folders could not be read. Add the folders you want to search.".into();
@@ -890,7 +890,8 @@ fn main() -> VelocityResult<()> {
     let show = MenuItem::new("Show search", true, None);
     let theme = MenuItem::new("Toggle light / dark", true, None);
     let quit = MenuItem::new("Quit Velocity Search", true, None);
-    for item in [&show, &theme, &quit] {
+    let shortcut = MenuItem::new("Change shortcut", true, None);
+    for item in [&show, &theme, &quit, &shortcut] {
         menu.append(item)
             .map_err(|err| VelocityError::Config(err.to_string()))?;
     }
@@ -918,6 +919,7 @@ fn main() -> VelocityResult<()> {
 
     let weak = ui.as_weak();
     let (show_id, theme_id, quit_id) = (show.id().clone(), theme.id().clone(), quit.id().clone());
+    let shortcut_id = shortcut.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
             let _ = slint::invoke_from_event_loop(|| {
@@ -927,6 +929,11 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(show_window);
         } else if event.id == theme_id {
             let _ = weak.upgrade_in_event_loop(|ui| ui.set_dark(!ui.get_dark()));
+        } else if event.id == shortcut_id {
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                show_window(ui.clone_strong());
+                ui.invoke_open_shortcut_settings();
+            });
         }
     }));
     let weak = ui.as_weak();
@@ -935,14 +942,7 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(show_window);
         }
     }));
-    let weak = ui.as_weak();
-    let hotkey = hotkey::Registration::register(config.hotkey.hotkey_hint(), move || {
-        let _ = weak.upgrade_in_event_loop(show_window);
-    });
-    if let Err(error) = &hotkey {
-        error!(%error, "Global hotkey unavailable");
-        ui.set_hotkey_hint("Shortcut unavailable".into());
-    }
+    let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary)?;
 
     info!("Starting Velocity Search");
     ui.show()?;
@@ -958,12 +958,12 @@ fn main() -> VelocityResult<()> {
             &runtime,
             native.as_ref(),
             &menu,
-            hotkey.as_ref().ok(),
+            hotkey.borrow().as_ref(),
         )?,
     };
     slint::run_event_loop_until_quit()?;
     runtime.block_on(provider.shutdown())?;
-    drop(hotkey);
+    hotkey.take();
     if let Some(mut monitor) = monitor.take() {
         runtime.block_on(async {
             if tokio::time::timeout(Duration::from_millis(750), &mut monitor)
@@ -982,6 +982,86 @@ fn main() -> VelocityResult<()> {
     }
     runtime.shutdown_background();
     Ok(())
+}
+
+fn configure_shortcut(
+    ui: &SearchBar,
+    configured: &str,
+    temporary: bool,
+) -> VelocityResult<Rc<RefCell<Option<hotkey::Registration>>>> {
+    let settings = (!temporary).then(|| folder_setup::settings_path("shortcut.toml")).transpose()?;
+    let chosen = match settings.as_deref().map(hotkey::load_saved).transpose() {
+        Ok(saved) => saved.flatten().unwrap_or_else(|| configured.to_owned()),
+        Err(err) => {
+            tracing::warn!(%err, "Cannot load the saved shortcut");
+            configured.to_owned()
+        }
+    };
+    ui.set_shortcut_value(chosen.clone().into());
+    let registration = match register_shortcut(ui, &chosen) {
+        Ok(registration) => {
+            ui.set_hotkey_hint(chosen.into());
+            Some(registration)
+        }
+        Err(err) => {
+            ui.set_hotkey_hint("Shortcut unavailable".into());
+            ui.set_shortcut_status(shortcut_error(&err).into());
+            ui.set_shortcut_failed(true);
+            ui.invoke_open_shortcut_settings();
+            None
+        }
+    };
+    let active = Rc::new(RefCell::new(registration));
+    let stored = active.clone();
+    let weak = ui.as_weak();
+    ui.on_save_shortcut(move |value| {
+        let Some(ui) = weak.upgrade() else { return };
+        let key = value.trim().to_owned();
+        let same = stored.borrow().is_some()
+            && hotkey::parse(&key).ok() == hotkey::parse(&ui.get_hotkey_hint()).ok();
+        let result = (|| -> Result<(), String> {
+            let replacement = if same {
+                None
+            } else {
+                Some(register_shortcut(&ui, &key).map_err(|err| shortcut_error(&err))?)
+            };
+            if let Some(path) = &settings {
+                folder_setup::save(path, &hotkey::SavedShortcut { key: key.clone() })
+                    .map_err(|err| format!("Could not save the shortcut: {err}"))?;
+            }
+            if replacement.is_some() {
+                *stored.borrow_mut() = replacement;
+            }
+            ui.set_shortcut_value(key.clone().into());
+            ui.set_hotkey_hint(key.into());
+            Ok(())
+        })();
+        ui.set_shortcut_failed(result.is_err());
+        ui.set_shortcut_status(result.err().unwrap_or_else(|| {
+            if temporary { "Shortcut accepted for this session" } else { "Shortcut accepted and saved" }.into()
+        }).into());
+    });
+    Ok(active)
+}
+
+fn shortcut_error(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(1409) => "That shortcut is already in use. Choose another combination.".into(),
+        _ => format!("Windows could not register the shortcut. {err}"),
+    }
+}
+
+fn register_shortcut(ui: &SearchBar, key: &str) -> std::io::Result<hotkey::Registration> {
+    let weak = ui.as_weak();
+    hotkey::Registration::register(key, move || {
+        let _ = weak.upgrade_in_event_loop(|ui| {
+            if ui.window().is_visible() {
+                ui.invoke_escape_pressed();
+            } else {
+                show_window(ui);
+            }
+        });
+    })
 }
 
 fn show_window(ui: SearchBar) {

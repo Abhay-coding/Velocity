@@ -86,12 +86,12 @@ mod tests {
     }
 }
 
-pub fn settings_path() -> VelocityResult<PathBuf> {
+pub fn settings_path(filename: &str) -> VelocityResult<PathBuf> {
     let exe = std::env::current_exe()?;
     let directory = exe
         .parent()
         .ok_or_else(|| VelocityError::Config("Cannot locate the app folder".into()))?;
-    Ok(directory.join("search-folder.toml"))
+    Ok(directory.join(filename))
 }
 
 pub fn load(path: &Path) -> VelocityResult<FolderSettings> {

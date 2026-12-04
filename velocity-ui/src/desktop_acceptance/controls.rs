@@ -24,11 +24,11 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT,
+            GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT,
             MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
         },
         WindowsAndMessaging::{
-            EnumThreadWindows, GetClassNameW, GetMenuItemID, PostMessageW, WM_CLOSE, WM_COMMAND,
+            EnumThreadWindows, GetClassNameW, GetMenuItemID, PostMessageW, WM_CLOSE, WM_COMMAND, WM_INPUTLANGCHANGEREQUEST,
         },
     },
 };
@@ -85,7 +85,7 @@ async fn verify(
     native: &Arc<FolderProvider>,
     stage: &Path,
     tray: TrayCommands,
-    trigger: impl FnOnce() -> io::Result<()>,
+    trigger: impl Fn() -> io::Result<()>,
 ) -> VelocityResult<()> {
     ui_wait(ui, "a ready folder and an unavailable root", |ui| {
         ui.get_index_needs_retry()
@@ -280,6 +280,13 @@ async fn verify(
         ui.window().is_visible()
     })
     .await?;
+    let physical = std::env::var_os("VELOCITY_CONTROLS_PHYSICAL_HOTKEY").is_some();
+    for visible in [false, true] {
+        sleep(Duration::from_millis(200)).await;
+        if physical { trigger_hotkey(&shortcut)?; } else { trigger()?; }
+        ui_wait(ui, "the registered Windows hotkey toggling search", move |ui| ui.window().is_visible() == visible).await?;
+    }
+    verify_hotkey_layout_change(ui, || if physical { trigger_hotkey(&shortcut) } else { trigger() }).await?;
     on_ui(ui, |ui| {
         let handle = ui.window().window_handle();
         let Ok(handle) = handle.window_handle() else {
@@ -329,6 +336,38 @@ async fn verify(
     println!("Quitting from the tray while the provider is indexing");
     tray.post(2)?;
     Ok(())
+}
+
+async fn verify_hotkey_layout_change(ui: &Weak<SearchBar>, trigger: impl Fn() -> io::Result<()>) -> VelocityResult<()> {
+    let change = on_ui(ui, |ui| {
+        let original = unsafe { GetKeyboardLayout(0) };
+        let count = unsafe { GetKeyboardLayoutList(0, null_mut()) };
+        if count < 2 { return None; }
+        let mut layouts = vec![null_mut(); count as usize];
+        let count = unsafe { GetKeyboardLayoutList(count, layouts.as_mut_ptr()) };
+        let alternate = layouts[..count as usize].iter().find(|&&layout| layout != original).copied()?;
+        let window = ui.window().window_handle();
+        let RawWindowHandle::Win32(window) = window.window_handle().ok()?.as_raw() else { return None };
+        let hwnd = window.hwnd.get() as HWND;
+        (unsafe { PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, alternate as isize) } != 0)
+            .then_some((hwnd as usize, original as usize, alternate as usize))
+    }).await?;
+    let Some((hwnd, original, alternate)) = change else {
+        println!("A second keyboard layout was unavailable for the shortcut test");
+        return Ok(());
+    };
+    let result = async {
+        ui_wait(ui, "the alternate keyboard layout", move |_| unsafe { GetKeyboardLayout(0) as usize == alternate }).await?;
+        trigger()?;
+        ui_wait(ui, "the shortcut hiding search on the alternate layout", |ui| !ui.window().is_visible()).await?;
+        sleep(Duration::from_millis(200)).await;
+        trigger()?;
+        ui_wait(ui, "the shortcut showing search on the alternate layout", |ui| ui.window().is_visible()).await?;
+        println!("Shortcut hide and show passed after changing the test window keyboard layout");
+        Ok(())
+    }.await;
+    unsafe { PostMessageW(hwnd as HWND, WM_INPUTLANGCHANGEREQUEST, 0, original as LPARAM) };
+    result
 }
 
 async fn verify_distinct_locations(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {

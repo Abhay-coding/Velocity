@@ -1,4 +1,4 @@
-import { ListView, Palette, ScrollView } from "std-widgets.slint";
+import { LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseWaveInput } from "uiverse-wave-input.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
@@ -151,6 +151,11 @@ export component SearchBar inherits Window {
 
     in-out property <bool> dark: true;
     in property <string> hotkey-hint: "Alt+Space";
+    in-out property <string> shortcut-value;
+    in property <string> shortcut-status;
+    in property <bool> shortcut-failed;
+    property <bool> shortcut-open;
+    callback save-shortcut(string);
     in property <[SearchResultItem]> search-results: [];
     in property <bool> searching;
     in property <bool> refreshing;
@@ -209,6 +214,7 @@ export component SearchBar inherits Window {
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
+    public function open-shortcut-settings() { shortcut-open = true; shortcut-edit.focus(); }
     public function refresh-search() { if query != "" { search-requested(query, false); } }
     public function refresh-live-results() { if query != "" { search-requested(query, true); } }
     public function clear-selection() { selected = -1; selection-lost = true; }
@@ -321,6 +327,16 @@ export component SearchBar inherits Window {
                 VerticalLayout {
                     alignment: center;
                     Button { text: dark ? "Light mode" : "Dark mode"; quiet: true; clicked => { dark = !dark; input.focus-input(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Shortcut"; quiet: true;
+                        clicked => {
+                            if shortcut-open { shortcut-open = false; input.focus-input(); }
+                            else { open-shortcut-settings(); }
+                        }
+                    }
                 }
             }
 
@@ -534,6 +550,22 @@ export component SearchBar inherits Window {
 
             if coverage != "": Rectangle { height: 1px; background: Theme.line; }
             if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            HorizontalLayout {
+                visible: shortcut-open;
+                spacing: 8px;
+                shortcut-edit := LineEdit {
+                    enabled: shortcut-open;
+                    text <=> shortcut-value;
+                    placeholder-text: "Ctrl+Shift+F9";
+                    accessible-label: "Global shortcut";
+                    accepted => { save-shortcut(shortcut-value); }
+                }
+                Button { text: "Save shortcut"; enabled: shortcut-open; clicked => { save-shortcut(shortcut-value); } }
+            }
+            if shortcut-open && shortcut-status != "": Text {
+                text: shortcut-status; color: shortcut-failed ? Theme.danger : Theme.muted;
+                font-size: 12px; wrap: word-wrap;
+            }
             if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
             if folders-open && !needs-folder: VerticalLayout {
                 spacing: 4px;

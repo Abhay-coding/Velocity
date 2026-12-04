@@ -1,4 +1,4 @@
-param([switch]$DefaultHotkey, [switch]$PhysicalHotkey)
+param([switch]$DefaultHotkey, [switch]$PhysicalHotkey, [string]$SavedShortcut)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -48,6 +48,10 @@ try {
         $config = @('[search]', "roots = $roots")
         if (!$DefaultHotkey) { $config += @('[hotkey]', 'key = "Ctrl+Shift+F9"') }
         [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config, [Text.UTF8Encoding]::new($false))
+        if ($SavedShortcut) {
+            $value = ConvertTo-Json -InputObject $SavedShortcut -Compress
+            [IO.File]::WriteAllText((Join-Path $stage 'shortcut.toml'), "key = $value")
+        }
 
         $launch = [Diagnostics.ProcessStartInfo]::new((Join-Path $stage 'velocity-ui.exe'))
         $launch.WorkingDirectory = $stage
