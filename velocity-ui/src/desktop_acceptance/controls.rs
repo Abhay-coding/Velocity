@@ -108,6 +108,20 @@ async fn verify(
     .await?;
     println!("Retry recovered an unavailable root");
 
+    let target = missing.to_string_lossy().into_owned();
+    let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
+        .ok_or_else(|| failure("The recovered folder did not appear in Manage folders"))? as i32;
+    on_ui(ui, move |ui| ui.invoke_root_action(folder, true)).await?;
+    ui_wait(ui, "the selected root paused with a last update", move |ui| {
+        ui.get_folder_roots().row_data(folder as usize).is_some_and(|row| row.paused && !row.status.contains("Never indexed"))
+    }).await?;
+    fs::write(missing.join("after-folder-resume.txt"), "Per-root resume fixture")?;
+    search(ui, "after-folder-resume").await?;
+    ui_wait(ui, "the paused root excluding later changes", |ui| ui.get_result_summary() == "0 results").await?;
+    on_ui(ui, move |ui| ui.invoke_root_action(folder, true)).await?;
+    ui_wait(ui, "the selected root catching up", |ui| ui.get_result_summary() == "1 result").await?;
+    println!("Per-folder pause and resume updated only the chosen root");
+
     search(ui, "report-同名").await?;
     ui_wait(ui, "the two Unicode rows", |ui| {
         !ui.get_searching() && ui.get_search_results().row_count() == 2

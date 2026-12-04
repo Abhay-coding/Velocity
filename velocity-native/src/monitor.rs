@@ -33,6 +33,7 @@ pub(crate) enum Notice {
 }
 
 struct Signals {
+    provider: Arc<FolderProvider>,
     changed: Notify,
     dirty: Vec<Mutex<Pending>>,
     stop: AtomicBool,
@@ -86,6 +87,7 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
         return;
     }
     let signals = Arc::new(Signals {
+        provider: provider.clone(),
         changed: Notify::new(),
         dirty: roots.iter().map(|_| Mutex::default()).collect(),
         stop: AtomicBool::new(false),
@@ -145,24 +147,39 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
                 }
             },
         }
-        let dirty: Vec<_> = signals
+        let status = provider.status();
+        let mut dirty: Vec<_> = signals
             .dirty
             .iter()
-            .map(|dirty| std::mem::take(&mut *dirty.lock().unwrap()))
+            .zip(&status.roots)
+            .map(|(dirty, root)| {
+                let pending = std::mem::take(&mut *dirty.lock().unwrap());
+                if root.paused { Pending::Clean } else { pending }
+            })
             .collect();
         #[cfg(windows)]
-        let mut dirty = dirty;
-        #[cfg(windows)]
         if provider.ntfs_batch_bytes.is_some() {
-            for (pending, root) in dirty.iter_mut().zip(provider.status().roots) {
-                if root.ntfs.is_some() && matches!(pending, Pending::Clean) {
+            for (pending, root) in dirty.iter_mut().zip(&status.roots) {
+                if !root.paused && root.ntfs.is_some() && matches!(pending, Pending::Clean) {
                     *pending = Pending::Journal;
                 }
             }
         }
         if dirty.iter().any(|dirty| !matches!(dirty, Pending::Clean)) {
+            let epoch = provider.pause_epoch.load(Ordering::Acquire);
+            let affected = dirty.iter().enumerate().filter_map(|(index, pending)| {
+                (!matches!(pending, Pending::Clean)).then_some(index)
+            }).collect::<Vec<_>>();
             if let Err(error) = provider.rebuild_roots(Some(dirty), false).await {
                 warn!(%error, "Could not reconcile changed folders");
+            }
+            if provider.pause_epoch.load(Ordering::Acquire) != epoch {
+                for index in affected {
+                    let root = &status.roots[index].root;
+                    if !provider.root_paused(root) {
+                        signals.flag(index, root, "index operation interrupted");
+                    }
+                }
             }
         }
     }
@@ -275,15 +292,24 @@ fn watch(
     let mut ready = Some(ready);
     let mut reopen = false;
     while !signals.stop.load(Ordering::Acquire) {
+        if signals.provider.root_paused(&root) {
+            if let Some(ready) = ready.take() { let _ = ready.send(()); }
+            std::thread::sleep(Duration::from_millis(250));
+            reopen = true;
+            continue;
+        }
         #[cfg(windows)]
         let result = {
             let mut registered = false;
             watcher(&root, &signals.stop, &mut |notice| {
                 let registered_late = ready.take().is_some_and(|ready| ready.send(()).is_err());
                 if !registered && (reopen || registered_late) {
-                    signals.flag(index, &root, "watch registered after the initial scan started");
+                    if !signals.provider.root_paused(&root) {
+                        signals.flag(index, &root, "watch registered after the initial scan started");
+                    }
                 }
                 registered = true;
+                if signals.provider.root_paused(&root) { return; }
                 match notice {
                     Notice::Registered => {}
                     Notice::Paths(paths) => signals.paths(index, paths),

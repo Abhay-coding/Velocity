@@ -135,6 +135,38 @@ async fn live_changes_and_reconnect_converge_independently() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn paused_unavailable_root_waits_for_resume_while_healthy_root_updates() {
+    let fixture = Fixture::new();
+    fixture.file("healthy/initial.txt");
+    fixture.file("remote/old-name.txt");
+    let remote = fixture.0.join("remote");
+    let offline = fixture.0.join("offline");
+    let provider = Arc::new(FolderProvider::new(vec![fixture.0.join("healthy"), remote.clone()], &[]).unwrap());
+    let monitor = provider.start_monitor();
+    let remote_status = || provider.status().roots.into_iter().find(|root| root.root == remote).unwrap();
+    wait_for(async || remote_status().state == RootState::Ready).await;
+    fs::rename(&remote, &offline).unwrap();
+    wait_for(async || remote_status().state == RootState::Unavailable).await;
+    let updated = remote_status().last_successful_update;
+    assert!(updated.is_some());
+    provider.set_root_paused(&remote, true).unwrap();
+    fs::rename(offline.join("old-name.txt"), offline.join("new-name.txt")).unwrap();
+    fs::rename(&offline, &remote).unwrap();
+    fixture.file("healthy/new-local.txt");
+    wait_for(async || provider.search(query("new-local", 0, 10)).await.unwrap().total_count == Some(1)).await;
+    provider.retry_unavailable().await.unwrap();
+    assert_eq!(remote_status().last_successful_update, updated);
+    assert_eq!(provider.search(query("new-name", 0, 10)).await.unwrap().total_count, Some(0));
+    provider.set_root_paused(&remote, false).unwrap();
+    provider.retry_root(&remote).await.unwrap();
+    assert_eq!(provider.search(query("new-name", 0, 10)).await.unwrap().total_count, Some(1));
+    assert_eq!(provider.search(query("old-name", 0, 10)).await.unwrap().total_count, Some(0));
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn retry_keeps_an_independent_snapshot_searchable() {
     let fixture = Fixture::new();
     fixture.file("healthy/published-name.txt");
@@ -229,19 +261,29 @@ async fn network_root_reconnects_and_reconciles_downtime() {
     .await;
     assert!(matches_manifest(&provider, &[(healthy.clone(), false)]).await);
     assert!(fs::read_dir(&remote).is_err());
-    fs::remove_file(backing.join("before-disconnect.txt")).unwrap();
+    let previous_update = provider.status().roots.into_iter().find(|root| root.root == remote).unwrap().last_successful_update;
+    assert!(previous_update.is_some());
+    provider.set_root_paused(&remote, true).unwrap();
     fs::create_dir(backing.join("changed-offline")).unwrap();
-    fs::write(
-        backing.join("changed-offline/after-reconnect.txt"),
-        "offline edit",
-    )
-    .unwrap();
+    fs::rename(backing.join("before-disconnect.txt"), backing.join("changed-offline/after-reconnect.txt")).unwrap();
     fs::write(stage.join("offline-observed"), "").unwrap();
+    wait_for(async || fs::read_dir(&remote).is_ok()).await;
+    let local_edit = local.join("healthy-while-paused.txt");
+    fs::write(&local_edit, "healthy change").unwrap();
+    wait_for(async || provider.search(query("healthy-while-paused", 0, 10)).await.unwrap().total_count == Some(1)).await;
+    tokio::time::sleep(Duration::from_millis(2350)).await;
+    let paused = provider.status().roots.into_iter().find(|root| root.root == remote).unwrap();
+    assert!(paused.paused && paused.state == RootState::Unavailable);
+    assert_eq!(paused.last_successful_update, previous_update);
+    assert_eq!(provider.search(query("after-reconnect", 0, 10)).await.unwrap().total_count, Some(0));
+    provider.set_root_paused(&remote, false).unwrap();
+    provider.retry_root(&remote).await.unwrap();
 
     let updated = remote.join("changed-offline/after-reconnect.txt");
     let dir = remote.join("changed-offline");
     let recovered = [
         (healthy.clone(), false),
+        (local_edit.clone(), false),
         (dir.clone(), true),
         (updated, false),
     ];
@@ -258,6 +300,7 @@ async fn network_root_reconnects_and_reconciles_downtime() {
         state(&remote) == RootState::Ready && matches_manifest(&provider, &recovered).await
     })
     .await;
+    assert!(provider.status().roots.into_iter().find(|root| root.root == remote).unwrap().last_successful_update > previous_update);
     provider.shutdown().await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), monitor)
         .await
@@ -275,11 +318,11 @@ async fn network_root_reconnects_and_reconciles_downtime() {
     assert!(
         matches_manifest(
             &restarted,
-            &[(healthy, false), (remote.join("after-downtime.txt"), false)]
+            &[(healthy, false), (local_edit, false), (remote.join("after-downtime.txt"), false)]
         )
         .await
     );
-    println!("SMB root became unavailable, recovered offline changes, and reconciled app downtime; the independent root remained searchable");
+    println!("The SMB root stayed paused after reconnect, the local root kept updating, and resuming only the share caught up the offline rename and counts");
 }
 
 #[cfg(windows)]

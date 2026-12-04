@@ -54,6 +54,7 @@ The status area shows the indexed count and which locations are ready, scanning,
 - **Add or remove folders.** Open **Manage folders** to add another folder or remove one from the search scope. Velocity keeps your choices across restarts and preserves your hand-edited configuration. Files in ready locations remain searchable while new ones are scanned.
 - **Configure paths or drives manually.** Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable. Add absolute paths to `search.roots` or use `drives.drives` with drive letters such as `['D:']`. The folder controls save additions and removals separately. Quit from the tray and relaunch after editing the file.
 - **Recover an unavailable location.** Check its path, connection, and your Windows permissions, then select **Retry**. Other readable roots stay searchable.
+- **Pause, resume, or retry one folder.** Use the controls beside it in **Manage folders**. The row shows its last successful update. A paused folder keeps its last published search results while other locations continue updating.
 - **Pause or rebuild the index.** **Pause** keeps the current results searchable. **Resume** and **Reindex** scan the configured locations again. Velocity uses the last published snapshot during a rebuild.
 
 If you can't find an expected file, check the Files/Folders filter, the root status, and your exclusions. The native index skips junctions and supports exclusion globs such as `**/node_modules/**`.
@@ -108,4 +109,4 @@ pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 | [velocity-everything](velocity-everything) | Optional adapter for Everything's CLI |
 | [velocity-mft](velocity-mft) | Experimental NTFS record parser |
 
-See the [Windows release checks](docs/standalone-search-verification.md), [portable baseline](docs/benchmarks/2026-12-03-portable-baseline.md), and [typing timing report](docs/benchmarks/2026-12-03-typing-debounce.md) for test procedures and measured results.
+See the [Windows release checks](docs/standalone-search-verification.md), [portable baseline](docs/benchmarks/2026-12-03-portable-baseline.md), [typing timing report](docs/benchmarks/2026-12-03-typing-debounce.md), and [Windows setup checks](docs/benchmarks/2026-12-04-phase-3-setup.md) for test procedures and results.

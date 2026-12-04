@@ -19,7 +19,7 @@ use velocity_core::{
 };
 #[cfg(feature = "everything")]
 use velocity_everything::EverythingCliAdapter;
-use velocity_native::{FolderProvider, NativeStatus, RootState};
+use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
 mod config_recovery;
 mod folder_setup;
@@ -196,13 +196,7 @@ fn coverage_text(status: &NativeStatus) -> String {
         text.push_str(" · Updating · Showing last index");
     }
     for root in &status.roots {
-        let label = match root.state {
-            RootState::Scanning => format!("scanning ({} entries)", root.entries),
-            RootState::Ready => format!("ready ({} entries)", root.entries),
-            RootState::AccessDenied => "access denied".into(),
-            RootState::Unavailable => "unavailable".into(),
-            RootState::Skipped => "excluded, nested or a reparse point".into(),
-        };
+        let label = root_label(root);
         text.push_str(&format!("\n{} · {label}", root.root.display()));
         if root.ntfs.is_some() {
             text.push_str(" · NTFS snapshot");
@@ -221,6 +215,17 @@ fn coverage_text(status: &NativeStatus) -> String {
         }
     }
     text
+}
+
+fn root_label(root: &RootCoverage) -> String {
+    let status = match root.state {
+        RootState::Scanning => format!("scanning ({} entries)", root.entries),
+        RootState::Ready => format!("ready ({} entries)", root.entries),
+        RootState::AccessDenied => "access denied".into(),
+        RootState::Unavailable => "unavailable".into(),
+        RootState::Skipped => "excluded, nested or a reparse point".into(),
+    };
+    if root.paused { format!("Paused · {status}") } else { status }
 }
 
 enum OpenError {
@@ -682,8 +687,20 @@ fn main() -> VelocityResult<()> {
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
-                let roots = status.roots.iter().map(|root| root.root.to_string_lossy().into_owned().into()).collect::<Vec<_>>();
-                if !ui.get_folder_roots().iter().eq(roots.iter().cloned()) {
+                let roots = status.roots.iter().map(|root| {
+                    let last_update = root.last_successful_update.map(format_timestamp).unwrap_or_else(|| "Never indexed".into());
+                    FolderItem {
+                        path: root.root.to_string_lossy().into_owned().into(),
+                        status: format!("{}  ·  Last update {last_update}", root_label(root)).into(),
+                        paused: root.paused,
+                    }
+                }).collect::<Vec<_>>();
+                let rows = ui.get_folder_roots();
+                if rows.iter().map(|row| row.path).eq(roots.iter().map(|row| row.path.clone())) {
+                    for (index, (current, next)) in rows.iter().zip(roots).enumerate() {
+                        if current != next { rows.set_row_data(index, next); }
+                    }
+                } else {
                     ui.set_folder_roots(ModelRc::new(VecModel::from(roots)));
                 }
                 let coverage = coverage_text(&status);
@@ -696,7 +713,7 @@ fn main() -> VelocityResult<()> {
                 }
                 ui.set_index_scanning(status.scanning);
                 ui.set_index_needs_retry(status.roots.iter().any(|root| {
-                    matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
+                    !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
                 }));
                 // Give the user's query a chance to paint before refreshing it for a new snapshot.
                 let awaiting_paint = ui.window().is_visible()
@@ -720,6 +737,39 @@ fn main() -> VelocityResult<()> {
         );
         timer
     });
+    if let Some(native) = native.as_ref() {
+        let native = native.clone();
+        let weak = ui.as_weak();
+        let handle = runtime.handle().clone();
+        ui.on_root_action(move |index, toggle_pause| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_choosing_folder() { return; }
+            let Some(root) = native.status().roots.into_iter().nth(index as usize) else { return };
+            if toggle_pause && !root.paused {
+                if let Err(err) = native.set_root_paused(&root.root, true) {
+                    ui.set_index_message(err.to_string().into());
+                }
+                return;
+            }
+            if ui.get_index_paused() || ui.get_index_command_pending() { return; }
+            if toggle_pause {
+                if let Err(err) = native.set_root_paused(&root.root, false) {
+                    ui.set_index_message(err.to_string().into());
+                    return;
+                }
+            }
+            ui.set_index_command_pending(true);
+            ui.set_index_message("".into());
+            let (native, weak) = (native.clone(), weak.clone());
+            handle.spawn(async move {
+                let result = native.retry_root(&root.root).await;
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_index_command_pending(false);
+                    if let Err(err) = result { ui.set_index_message(err.to_string().into()); }
+                });
+            });
+        });
+    }
     let weak = ui.as_weak();
     let handle = runtime.handle().clone();
     let retry_provider = provider.clone();

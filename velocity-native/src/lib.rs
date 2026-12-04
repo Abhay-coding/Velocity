@@ -71,6 +71,8 @@ pub struct RootCoverage {
     pub root: PathBuf,
     pub state: RootState,
     pub entries: u64,
+    pub paused: bool,
+    pub last_successful_update: Option<u64>,
     pub skipped: u64,
     pub examples: Vec<(PathBuf, String)>,
     pub detail: Option<String>,
@@ -96,6 +98,8 @@ impl RootCoverage {
             root,
             state,
             entries: 0,
+            paused: false,
+            last_successful_update: None,
             skipped: 0,
             examples: Vec::new(),
             detail: None,
@@ -117,6 +121,9 @@ impl RootCoverage {
     }
 
     fn same_coverage(&self, other: &Self) -> bool {
+        if self.last_successful_update != other.last_successful_update {
+            return Self { last_successful_update: other.last_successful_update, ..self.clone() }.same_coverage(other);
+        }
         #[cfg(windows)]
         if let (Some(current), Some(previous)) = (&self.ntfs, &other.ntfs) {
             if !current.same_projection(previous) {
@@ -173,7 +180,9 @@ impl FolderProvider {
             ));
         }
         roots.sort_unstable_by(|a, b| {
-            let remote = |path: &Path| path.to_string_lossy().starts_with(r"\\") && !path.to_string_lossy().starts_with(r"\\?\");
+            let remote = |path: &Path| matches!(path.components().next(),
+                Some(std::path::Component::Prefix(prefix))
+                    if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)));
             remote(a).cmp(&remote(b)).then_with(|| a.components()
                 .count()
                 .cmp(&b.components().count())
@@ -259,6 +268,34 @@ impl FolderProvider {
         self.state.read().unwrap().published_roots.iter().map(|root| root.root.clone()).collect()
     }
 
+    fn root_paused(&self, path: &Path) -> bool {
+        self.state.read().unwrap().published_roots.iter().any(|root| root.root == path && root.paused)
+    }
+
+    /// Hold this root's last published state without stopping searches or other roots.
+    pub fn set_root_paused(&self, path: &Path, paused: bool) -> VelocityResult<()> {
+        let mut state = self.state.write().unwrap();
+        let Some(index) = state.published_roots.iter().position(|root| root.root == path) else {
+            return Err(VelocityError::Config("This search folder is no longer configured".into()));
+        };
+        if state.published_roots[index].paused != paused {
+            self.pause_epoch.fetch_add(1, Ordering::AcqRel);
+            state.published_roots[index].paused = paused;
+            state.status.roots[index].paused = paused;
+        }
+        Ok(())
+    }
+
+    pub async fn retry_root(&self, path: &Path) -> VelocityResult<()> {
+        let pending = self.state.read().unwrap().published_roots.iter().map(|root| {
+            if root.root == path && !root.paused { Pending::Scan } else { Pending::Clean }
+        }).collect::<Vec<_>>();
+        if pending.iter().any(|root| matches!(root, Pending::Scan)) {
+            self.rebuild_roots(Some(pending), false).await?;
+        }
+        Ok(())
+    }
+
     /// Recheck unavailable roots and their overlapping scope.
     pub async fn retry_unavailable(&self) -> VelocityResult<()> {
         let pending = self
@@ -268,6 +305,7 @@ impl FolderProvider {
             .published_roots
             .iter()
             .map(|root| match root.state {
+                _ if root.paused => Pending::Clean,
                 RootState::AccessDenied | RootState::Unavailable => Pending::Scan,
                 _ => Pending::Clean,
             })
@@ -328,8 +366,10 @@ impl FolderProvider {
                 if coverage.iter().all(|root| root.state == RootState::Scanning) {
                     for (index, root) in roots.iter().enumerate() {
                         if cancelled() { break; }
+                        if coverage[index].paused { continue; }
                         match ntfs::disk::restore(&cache.directory, root, &exclusions, batch_bytes, &restored, cancelled) {
-                            Ok(Some((projected, needs_save))) => {
+                            Ok(Some((mut projected, needs_save))) => {
+                                projected.last_successful_update = now_unix();
                                 let found: Vec<_> = projected.ntfs.as_ref().unwrap().entries().collect();
                                 by_root[index] = Arc::new(found);
                                 restored.extend(projected.canonical.iter().cloned());
@@ -351,6 +391,10 @@ impl FolderProvider {
             for (index, root) in roots.iter().enumerate() {
                 if cancelled() {
                     break;
+                }
+                if coverage[index].paused {
+                    visited.extend(coverage[index].canonical.iter().cloned());
+                    continue;
                 }
                 #[cfg(windows)]
                 if restored_indices.contains(&index) {
@@ -389,6 +433,7 @@ impl FolderProvider {
                                         }
                                     }
                                     projected.ntfs = Some(Arc::new(next));
+                                    projected.last_successful_update = now_unix();
                                     coverage[index] = projected;
                                 }
                                 if let Some(path) = &coverage[index].canonical {
@@ -416,6 +461,7 @@ impl FolderProvider {
                             if let Some(found) = folder::reconcile_files(root, &exclusions, &by_root[index], paths, cancelled) {
                                 if let Some(path) = &coverage[index].canonical { visited.insert(path.clone()); }
                                 coverage[index].entries = found.len() as u64;
+                                coverage[index].last_successful_update = now_unix();
                                 if *by_root[index] != found {
                                     debug!(root = %root.display(), paths = paths.len(), "Updated changed files in the folder snapshot");
                                     by_root[index] = Arc::new(found);
@@ -428,10 +474,13 @@ impl FolderProvider {
                 }
                 {
                     let mut state = state.write().unwrap();
+                    if cancelled() { break; }
                     state.status.scanning = true;
                     state.status.roots[index] = RootCoverage::new(root.clone(), RootState::Scanning);
+                    state.status.roots[index].last_successful_update = coverage[index].last_successful_update;
                 }
                 let mut found = Vec::new();
+                let previous_update = coverage[index].last_successful_update;
                 coverage[index] = folder::scan(
                     root.clone(),
                     &exclusions,
@@ -446,6 +495,11 @@ impl FolderProvider {
                 if cancelled() {
                     break;
                 }
+                coverage[index].last_successful_update = if coverage[index].state == RootState::Ready {
+                    now_unix()
+                } else {
+                    previous_update
+                };
                 #[cfg(windows)]
                 if coverage[index].ntfs.is_some() { save.insert(index); }
                 #[cfg(windows)]
@@ -484,6 +538,10 @@ impl FolderProvider {
     }
 }
 
+fn now_unix() -> Option<u64> {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs())
+}
+
 fn publish(
     state: &RwLock<State>,
     coverage: Vec<RootCoverage>,
@@ -508,7 +566,7 @@ fn publish(
     let mut state = state.write().unwrap();
     let scanning = coverage
         .iter()
-        .any(|root| root.state == RootState::Scanning);
+        .any(|root| !root.paused && root.state == RootState::Scanning);
     state.status.scanning = scanning && !cancelled();
     if cancelled() {
         state.status.roots = state.published_roots.clone();

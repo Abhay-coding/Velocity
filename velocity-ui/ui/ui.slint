@@ -21,6 +21,7 @@ global Theme {
 
 component Button inherits Rectangle {
     in property <string> text;
+    in property <string> accessible-name: text;
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <bool> filter;
@@ -40,7 +41,7 @@ component Button inherits Rectangle {
         touch.has-hover || touch.pressed ? Theme.hover : transparent;
 
     accessible-role: button;
-    accessible-label: text;
+    accessible-label: accessible-name;
     accessible-enabled: enabled;
     accessible-checkable: filter;
     accessible-checked: active;
@@ -128,6 +129,8 @@ struct SearchResultItem {
     is_directory: bool,
 }
 
+struct FolderItem { path: string, status: string, paused: bool }
+
 component EntryIcon inherits Path {
     in property <bool> folder;
     in property <color> tint;
@@ -169,7 +172,7 @@ export component SearchBar inherits Window {
     in property <bool> needs-folder;
     in property <bool> choosing-folder;
     in property <string> setup-message;
-    in property <[string]> folder-roots;
+    in property <[FolderItem]> folder-roots;
     property <bool> folders-open;
     in property <string> backend-name;
     in property <bool> index-paused;
@@ -203,6 +206,7 @@ export component SearchBar inherits Window {
 
     callback search-requested(string, bool);
     callback change-folder(int);
+    callback root-action(int, bool);
     callback filter-requested(int);
     callback result-opened(int);
     callback result-opened-folder(int);
@@ -570,11 +574,26 @@ export component SearchBar inherits Window {
             if folders-open && !needs-folder: VerticalLayout {
                 spacing: 4px;
                 ListView {
-                    height: min(120px, folder-roots.length * 34px);
+                    height: min(132px, folder-roots.length * 44px);
                     for folder[index] in folder-roots: HorizontalLayout {
-                        height: 34px;
-                        Text { text: folder; color: Theme.ink; overflow: elide; vertical-alignment: center; }
-                        Button { text: "Remove"; enabled: !choosing-folder; clicked => { change-folder(index); } }
+                        height: 44px;
+                        spacing: 4px;
+                        VerticalLayout {
+                            Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px; }
+                            Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px; }
+                        }
+                        Button {
+                            text: folder.paused ? "Resume" : "Pause";
+                            accessible-name: self.text + " " + folder.path;
+                            enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
+                            clicked => { root-action(index, true); }
+                        }
+                        Button {
+                            text: "Retry"; accessible-name: self.text + " " + folder.path;
+                            enabled: !choosing-folder && !folder.paused && !index-paused && !index-command-pending;
+                            clicked => { root-action(index, false); }
+                        }
+                        Button { text: "Remove"; accessible-name: self.text + " " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
                     }
                 }
                 HorizontalLayout {
