@@ -70,6 +70,7 @@ These settings belong in `config.toml`.
 | `hotkey.key` | Initial global shortcut. The default is `Alt+Space`, and a shortcut saved in the app takes precedence |
 | `ui.theme` | Appearance at startup. Use `"light"` or `"dark"` to choose explicitly. Changes in the app apply to the current session |
 | `ui.max_results` | Number of results per page |
+| `ui.placement` | Set `"active_monitor"` to open Velocity on the monitor of the active window when the shortcut is pressed. The default `"last_position"` keeps its last position |
 | `excludes.patterns` | Exclusion globs when `excludes.enabled` is true |
 | `search.ntfs_snapshots` | Whether to use NTFS snapshots when searching a whole local drive |
 

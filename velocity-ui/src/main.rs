@@ -13,7 +13,7 @@ use tray_icon::{
     ClickType, TrayIconBuilder, TrayIconEvent,
 };
 use velocity_core::{
-    config::{Config, SearchBackend},
+    config::{Config, SearchBackend, SearchPlacement},
     error::{VelocityError, VelocityResult},
     index_provider::{IndexProvider, SearchKind, SearchQuery, SearchResults},
 };
@@ -25,6 +25,7 @@ mod config_recovery;
 mod folder_setup;
 mod hotkey;
 mod locations;
+mod window_placement;
 
 #[cfg(feature = "desktop-acceptance")]
 mod desktop_acceptance;
@@ -1015,7 +1016,7 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(show_window);
         }
     }));
-    let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary)?;
+    let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary, config.ui.placement)?;
 
     info!("Starting Velocity Search");
     ui.show()?;
@@ -1061,6 +1062,7 @@ fn configure_shortcut(
     ui: &SearchBar,
     configured: &str,
     temporary: bool,
+    placement: SearchPlacement,
 ) -> VelocityResult<Rc<RefCell<Option<hotkey::Registration>>>> {
     let settings = (!temporary).then(|| folder_setup::settings_path("shortcut.toml")).transpose()?;
     let chosen = match settings.as_deref().map(hotkey::load_saved).transpose() {
@@ -1071,7 +1073,7 @@ fn configure_shortcut(
         }
     };
     ui.set_shortcut_value(chosen.clone().into());
-    let registration = match register_shortcut(ui, &chosen) {
+    let registration = match register_shortcut(ui, &chosen, placement) {
         Ok(registration) => {
             ui.set_hotkey_hint(chosen.into());
             Some(registration)
@@ -1096,7 +1098,7 @@ fn configure_shortcut(
             let replacement = if same {
                 None
             } else {
-                Some(register_shortcut(&ui, &key).map_err(|err| shortcut_error(&err))?)
+                Some(register_shortcut(&ui, &key, placement).map_err(|err| shortcut_error(&err))?)
             };
             if let Some(path) = &settings {
                 folder_setup::save(path, &hotkey::SavedShortcut { key: key.clone() })
@@ -1124,38 +1126,45 @@ fn shortcut_error(err: &std::io::Error) -> String {
     }
 }
 
-fn register_shortcut(ui: &SearchBar, key: &str) -> std::io::Result<hotkey::Registration> {
+fn register_shortcut(ui: &SearchBar, key: &str, placement: SearchPlacement) -> std::io::Result<hotkey::Registration> {
     let weak = ui.as_weak();
     hotkey::Registration::register(key, move || {
-        let _ = weak.upgrade_in_event_loop(|ui| {
-            if ui.window().is_visible() {
+        let foreground = window_placement::foreground_window();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let own_window = window_placement::window_handle(ui.window()).is_some_and(|window| window as usize == foreground);
+            if ui.window().is_visible() && (placement == SearchPlacement::LastPosition || own_window) {
                 ui.invoke_escape_pressed();
             } else {
-                show_window(ui);
+                show_window_at(ui, foreground, placement);
             }
         });
     })
 }
 
 fn show_window(ui: SearchBar) {
+    show_window_at(ui, window_placement::foreground_window(), SearchPlacement::LastPosition);
+}
+
+fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) {
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
-    if let Ok(handle) = ui.window().window_handle().window_handle() {
-        if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-            let hwnd = handle.hwnd.get() as _;
-            // Windows applies its normal foreground policy to this request.
-            unsafe {
-                if IsIconic(hwnd) != 0 {
-                    ShowWindow(hwnd, SW_RESTORE);
-                }
-                SetForegroundWindow(hwnd);
-            }
+    if let Some(hwnd) = window_placement::window_handle(ui.window()) {
+        unsafe {
+            if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
         }
+        window_placement::position(ui.window(), foreground, placement);
+        unsafe { SetForegroundWindow(hwnd); }
+        // The destination monitor can change the physical window size after the move.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(75), move || {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
+                window_placement::position(ui.window(), foreground, placement);
+            }
+        });
     }
     ui.invoke_focus_search();
 }

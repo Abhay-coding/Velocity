@@ -87,6 +87,7 @@ async fn verify(
     tray: TrayCommands,
     trigger: impl Fn() -> io::Result<()>,
 ) -> VelocityResult<()> {
+    verify_monitor_placement(ui).await?;
     ui_wait(ui, "a ready folder and an unavailable root", |ui| {
         ui.get_index_needs_retry()
             && ui.get_coverage().contains("Folder index")
@@ -370,6 +371,54 @@ async fn verify(
     .map_err(|_| failure("The rebuild did not start before the quit command"))?;
     println!("Quitting from the tray while the provider is indexing");
     tray.post(2)?;
+    Ok(())
+}
+
+async fn verify_monitor_placement(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    use velocity_core::config::SearchPlacement;
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL},
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WS_POPUP},
+    };
+    unsafe extern "system" fn record(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        unsafe { (*(data as *mut Vec<HMONITOR>)).push(monitor) };
+        1
+    }
+    let outcome = on_ui(ui, |ui| {
+        let hwnd = crate::window_placement::window_handle(ui.window()).ok_or_else(|| failure("No native search window"))?;
+        let mut monitors = Vec::<HMONITOR>::new();
+        unsafe { EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(record), (&mut monitors as *mut Vec<HMONITOR>) as LPARAM) };
+        let original = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+        let Some(destination) = monitors.into_iter().find(|monitor| *monitor != original) else { return Ok(None) };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(destination, &mut info) } == 0 { return Err(failure("Could not read the alternate monitor")); }
+        let target = unsafe {
+            CreateWindowExW(0, windows_sys::w!("STATIC"), windows_sys::w!("Velocity placement fixture"), WS_POPUP,
+                info.rcWork.left + 24, info.rcWork.top + 24, 100, 100, null_mut(), null_mut(), null_mut(), std::ptr::null())
+        };
+        if target.is_null() { return Err(failure("Could not create the placement fixture")); }
+        crate::show_window_at(ui.clone_strong(), target as usize, SearchPlacement::ActiveMonitor);
+        let moved = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == destination };
+        unsafe { SetWindowPos(hwnd, null_mut(), -30000, -30000, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
+        crate::show_window_at(ui.clone_strong(), target as usize, SearchPlacement::LastPosition);
+        let recovered = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == destination };
+        if !moved || !recovered || !ui.get_query_focused() {
+            unsafe { DestroyWindow(target) };
+            return Err(failure("Monitor placement did not recover the search window and focus"));
+        }
+        Ok(Some((hwnd as usize, target as usize, destination as usize)))
+    }).await??;
+    if let Some((hwnd, target, monitor)) = outcome {
+        sleep(Duration::from_millis(200)).await;
+        let correct = on_ui(ui, move |ui| {
+            unsafe { DestroyWindow(target as HWND) };
+            let actual = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) };
+            actual as usize == monitor && ui.get_query_focused()
+        }).await?;
+        if !correct { return Err(failure("Placement or focus changed after the window settled")); }
+        println!("Active-monitor placement, off-screen recovery and query focus passed on two displays");
+    } else { println!("A second display was unavailable for the window placement check"); }
     Ok(())
 }
 

@@ -8,6 +8,7 @@ export component UiverseWaveInput inherits Rectangle {
     in property <color> line-color;
     in property <color> focus-color;
     in property <color> selection-foreground;
+    out property <bool> input-focused: field.has-focus;
     callback edited();
     callback key-pressed(KeyEvent) -> EventResult;
 

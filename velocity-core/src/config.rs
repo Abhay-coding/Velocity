@@ -159,6 +159,16 @@ pub struct UiConfig {
     pub preview_enabled: bool,
     pub preview_max_size_mb: u64,
     pub hover_delay_ms: u64,
+    #[serde(default)]
+    pub placement: SearchPlacement,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchPlacement {
+    #[default]
+    LastPosition,
+    ActiveMonitor,
 }
 
 impl UiConfig {
@@ -234,6 +244,7 @@ impl Default for Config {
                 preview_enabled: true,
                 preview_max_size_mb: 50,
                 hover_delay_ms: 300,
+                placement: SearchPlacement::default(),
             },
         }
     }

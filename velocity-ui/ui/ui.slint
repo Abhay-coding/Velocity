@@ -228,6 +228,7 @@ export component SearchBar inherits Window {
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
+    out property <bool> query-focused: input.input-focused;
     public function recover-empty() {
         if empty-action == "Clear type filter" { filter-requested(0); }
         else if empty-action == "Retry unavailable folder" && !index-command-pending { root-action(empty-retry-root, false); }

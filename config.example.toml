@@ -8,3 +8,5 @@ roots = ['C:\Users\you\Documents']
 # Use "light" or "dark" to choose a startup appearance.
 theme = "dark"
 max_results = 100
+# Restore on the monitor with the active window when the global shortcut is pressed.
+# placement = "active_monitor"
