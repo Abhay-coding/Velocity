@@ -44,8 +44,11 @@ try {
             [IO.File]::Create((Join-Path $group "shutdown-$index.txt")).Dispose()
         }
         Copy-Item -LiteralPath target/debug/velocity-ui.exe -Destination $stage
-        $roots = ConvertTo-Json -InputObject @($healthy, (Join-Path $stage 'missing')) -Compress
-        $config = @('[search]', "roots = $roots")
+        $excluded = Join-Path $stage 'phase-three-excluded'
+        $null = New-Item -ItemType Directory -Path $excluded
+        [IO.File]::WriteAllText((Join-Path $excluded 'excluded-empty-proof.txt'), 'Excluded fixture')
+        $roots = ConvertTo-Json -InputObject @($healthy, (Join-Path $stage 'missing'), $excluded) -Compress
+        $config = @('[search]', "roots = $roots", '[excludes]', 'patterns = ["**/phase-three-excluded/**"]')
         if (!$DefaultHotkey) { $config += @('[hotkey]', 'key = "Ctrl+Shift+F9"') }
         [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config, [Text.UTF8Encoding]::new($false))
         if ($SavedShortcut) {

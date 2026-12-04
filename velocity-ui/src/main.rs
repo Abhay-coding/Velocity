@@ -228,6 +228,16 @@ fn root_label(root: &RootCoverage) -> String {
     if root.paused { format!("Paused · {status}") } else { status }
 }
 
+fn empty_search_scope(status: &NativeStatus) -> String {
+    use std::fmt::Write;
+    let mut scope = String::new();
+    for root in &status.roots {
+        if !scope.is_empty() { scope.push('\n'); }
+        let _ = write!(scope, "{} · {}", root.root.display(), root_label(root));
+    }
+    scope
+}
+
 enum OpenError {
     Missing,
     Other(String),
@@ -712,6 +722,13 @@ fn main() -> VelocityResult<()> {
                     ui.set_pause_command_pending(false);
                 }
                 ui.set_index_scanning(status.scanning);
+                let scope = empty_search_scope(&status);
+                if ui.get_empty_scope() != scope.as_str() { ui.set_empty_scope(scope.into()); }
+                ui.set_empty_retry_root(status.roots.iter().position(|root| {
+                    !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
+                }).map_or(-1, |index| index as i32));
+                ui.set_empty_skipped_root(status.roots.iter().any(|root| root.state == RootState::Skipped));
+                ui.set_empty_paused_root(status.paused || status.roots.iter().any(|root| root.paused));
                 ui.set_index_needs_retry(status.roots.iter().any(|root| {
                     !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
                 }));

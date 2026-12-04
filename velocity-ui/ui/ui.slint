@@ -170,6 +170,10 @@ export component SearchBar inherits Window {
     in property <string> coverage;
     in property <bool> native-backend;
     in property <bool> needs-folder;
+    in property <string> empty-scope;
+    in property <int> empty-retry-root: -1;
+    in property <bool> empty-skipped-root;
+    in property <bool> empty-paused-root;
     in property <bool> choosing-folder;
     in property <string> setup-message;
     in property <[FolderItem]> folder-roots;
@@ -197,6 +201,12 @@ export component SearchBar inherits Window {
     changed width => { wide = self.width >= 780px; }
     changed height => { show-shortcuts = self.height >= 470px; }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
+    property <bool> empty-query: query != "" && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
+    out property <string> empty-action: !native-backend && search-retry && !searching ? "Retry" : !empty-query ? "" :
+        result-filter != 0 && (!failed || !search-retry) ? "Clear type filter" :
+        native-backend && empty-retry-root >= 0 && !index-paused && (!failed || search-retry) ? "Retry unavailable folder" :
+        native-backend && (empty-skipped-root || empty-paused-root) && !failed ? "Manage folders" :
+        !failed ? "Edit search" : "";
     out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", path: "", location: "", size: "", modified: "", is_directory: false};
     property <bool> path-open;
     out property <string> revealed-path: path-open && has-selection ? detail.path : "";
@@ -218,6 +228,14 @@ export component SearchBar inherits Window {
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
+    public function recover-empty() {
+        if empty-action == "Clear type filter" { filter-requested(0); }
+        else if empty-action == "Retry unavailable folder" && !index-command-pending { root-action(empty-retry-root, false); }
+        else if empty-action == "Retry" && !index-command-pending { retry-requested(); }
+        else if empty-action == "Manage folders" { folders-open = true; }
+        else if empty-action == "Edit search" { input.select-all(); }
+        input.focus-input();
+    }
     public function open-shortcut-settings() { shortcut-open = true; shortcut-edit.focus(); }
     public function refresh-search() { if query != "" { search-requested(query, false); } }
     public function refresh-live-results() { if query != "" { search-requested(query, true); } }
@@ -314,7 +332,7 @@ export component SearchBar inherits Window {
                                 else { result-opened(detail.id); }
                             } else if searching {
                                 open-when-ready(event.modifiers.control);
-                            } else if search-retry && !index-paused && !index-scanning && !index-command-pending { retry-requested(); }
+                            } else if empty-action != "" { recover-empty(); }
                             return accept;
                         }
                         return reject;
@@ -439,7 +457,10 @@ export component SearchBar inherits Window {
                         Text {
                             text: needs-folder ? "Choose the folder you want to search." : searching ? "" : failed ? status-text :
                                 result-summary == "" ? "Type at least two characters to search." :
-                                result-filter != 0 ? "No results in this filter. Try All." : "No matching files or folders.";
+                                index-scanning ? "No matches in the folders ready so far." :
+                                empty-retry-root >= 0 ? "No matches in the available folders." :
+                                empty-skipped-root ? "No matches. Some configured folders were skipped." :
+                                "No matching files or folders.";
                             color: failed ? Theme.danger : Theme.muted;
                             font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
                         }
@@ -452,9 +473,21 @@ export component SearchBar inherits Window {
                                 clicked => { change-folder(-1); }
                             }
                         }
-                        if search-retry: HorizontalLayout {
+                        if empty-query: Text {
+                            text: result-filter == 1 ? "Type filter · Files" : result-filter == 2 ? "Type filter · Folders" : "Type filter · All";
+                            color: Theme.muted; font-size: 12px; horizontal-alignment: center;
+                        }
+                        if empty-query && empty-scope != "": ScrollView {
+                            height: min(86px, max(28px, table.height - 130px));
+                            Text { text: empty-scope; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
+                        }
+                        if empty-action != "": HorizontalLayout {
                             alignment: center;
-                            Button { text: "Retry"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
+                            Button {
+                                text: empty-action;
+                                enabled: (empty-action != "Retry" && empty-action != "Retry unavailable folder") || !index-command-pending;
+                                clicked => { recover-empty(); }
+                            }
                         }
                     }
                 }

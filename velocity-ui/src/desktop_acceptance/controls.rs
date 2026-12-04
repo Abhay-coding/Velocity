@@ -93,10 +93,14 @@ async fn verify(
             && ui.get_coverage().contains("unavailable")
     })
     .await?;
+    search(ui, "recovered-root").await?;
+    ui_wait(ui, "a targeted retry for an offline folder", |ui| {
+        ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")
+    }).await?;
     let missing = stage.join("missing");
     fs::create_dir(&missing)?;
     fs::write(missing.join("recovered-root.txt"), "Retry fixture")?;
-    on_ui(ui, |ui| ui.invoke_retry_requested()).await?;
+    press(ui, Key::Return).await?;
     ui_wait(ui, "the root to recover through Retry", |ui| {
         !ui.get_index_needs_retry() && !ui.get_index_command_pending()
     })
@@ -107,6 +111,23 @@ async fn verify(
     })
     .await?;
     println!("Retry recovered an unavailable root");
+
+    search(ui, "excluded-empty-proof").await?;
+    ui_wait(ui, "the excluded folder explanation", |ui| {
+        ui.get_empty_action() == "Manage folders" && ui.get_empty_scope().contains("phase-three-excluded")
+    }).await?;
+    let excluded = on_ui(ui, |ui| ui.get_folder_roots().iter().position(|root| root.path.ends_with("phase-three-excluded")))
+        .await?.ok_or_else(|| failure("The excluded folder was missing from the folder list"))?;
+    on_ui(ui, move |ui| ui.invoke_change_folder(excluded as i32)).await?;
+    ui_wait(ui, "a genuine miss after removing the excluded root", |ui| {
+        ui.get_empty_action() == "Edit search" && !ui.get_empty_scope().contains("phase-three-excluded")
+    }).await?;
+    search(ui, "report-needle").await?;
+    on_ui(ui, |ui| ui.invoke_filter_requested(2)).await?;
+    ui_wait(ui, "the clear type-filter action", |ui| ui.get_empty_action() == "Clear type filter").await?;
+    press(ui, Key::Return).await?;
+    ui_wait(ui, "the result after clearing a filter", |ui| ui.get_result_summary() == "1 result").await?;
+    println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
