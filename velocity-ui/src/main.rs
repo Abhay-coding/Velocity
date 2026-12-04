@@ -79,6 +79,10 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
         _ => format!("{shown} results"),
     };
     ui.set_result_summary(summary.into());
+    if !ui.get_native_backend() {
+        let state = if state.total.is_some() { "Connected" } else { "Connected · Result count unavailable" };
+        ui.set_coverage(format!("{} · {state}", ui.get_backend_name()).into());
+    }
     ui.set_position_total(
         state.total.map(|total| total.to_string()).unwrap_or_default().into(),
     );
@@ -301,16 +305,17 @@ fn main() -> VelocityResult<()> {
     };
     let max_results = config.ui.max_results;
     let folder_settings;
+    let client_label;
     let mut setup_message = String::new();
     let (provider, native): (Arc<dyn IndexProvider>, _) = match config.search.backend {
         SearchBackend::Everything => {
             #[cfg(feature = "everything")]
             {
                 folder_settings = None;
+                let adapter = EverythingCliAdapter::new(std::env::var_os("VELOCITY_ES_PATH").map(PathBuf::from));
+                client_label = Some(format!("Everything CLI · {}", adapter.client_path().display()));
                 (
-                    Arc::new(EverythingCliAdapter::new(
-                        std::env::var_os("VELOCITY_ES_PATH").map(PathBuf::from),
-                    )),
+                    Arc::new(adapter),
                     None,
                 )
             }
@@ -320,6 +325,7 @@ fn main() -> VelocityResult<()> {
             ));
         }
         SearchBackend::Native => {
+            client_label = None;
             let mut roots = config.search.roots;
             if config.drives.enabled {
                 roots.extend(
@@ -365,7 +371,7 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
-    let backend = provider.capabilities().name;
+    let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
     ui.set_dark(config.ui.theme != "light");
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
@@ -394,13 +400,13 @@ fn main() -> VelocityResult<()> {
         runtime.spawn(async move {
             let result = init_provider.initialize().await;
             let _ = weak.upgrade_in_event_loop(move |ui| match result {
-                Ok(()) => ui.set_coverage("Everything CLI · Connected".into()),
+                Ok(()) => ui.set_coverage(format!("{} · Connected", ui.get_backend_name()).into()),
                 Err(err) => {
                     error!("Search initialization failed: {err}");
                     ui.set_failed(true);
                     ui.set_search_retry(true);
-                    ui.set_coverage("Everything CLI · Unavailable".into());
-                    ui.set_status_text(format!("Everything CLI · {err}").into());
+                    ui.set_coverage(format!("{} · Unavailable", ui.get_backend_name()).into());
+                    ui.set_status_text(err.to_string().into());
                 }
             });
         });
@@ -814,7 +820,7 @@ fn main() -> VelocityResult<()> {
                         ui.set_index_message(format!("{} · {error}", ui.get_backend_name()).into());
                     }
                     Ok(()) if native.is_none() => {
-                        ui.set_coverage("Everything CLI · Connected".into());
+                        ui.set_coverage(format!("{} · Connected", ui.get_backend_name()).into());
                         ui.set_failed(false);
                         ui.set_search_retry(false);
                         ui.set_status_text("".into());

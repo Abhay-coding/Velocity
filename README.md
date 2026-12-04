@@ -83,6 +83,8 @@ The default folder index scans your chosen locations at startup. On a whole loca
 
 To compare against Everything, build with `cargo build --release --locked -p velocity-ui --features everything` and set `search.backend = 'everything'` in `config.toml`. Start Everything and put a compatible `es.exe` next to Velocity or on `PATH`. You can also set `VELOCITY_ES_PATH` to its full path. The standard portable build uses the native backend.
 
+The status shows the exact ES executable. An unsupported command points to an incompatible ES client. An unavailable IPC connection points to the Everything desktop process or its connection. **Result count unavailable** means the search succeeded and the returned rows are usable.
+
 ## Build the portable ZIP
 
 From a clean checkout on Windows x64, install the Rust MSVC toolchain, Visual Studio C++ Build Tools, and PowerShell 7. Run this command from the repository root.
@@ -98,6 +100,7 @@ The script creates `target/velocity-standalone-windows-x64-<revision>.zip` and p
 ```powershell
 cargo run --locked -p velocity-ui
 cargo test --locked --workspace --all-features
+cargo clippy --locked -p velocity-everything --all-targets -- -D warnings
 pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 ```
 
