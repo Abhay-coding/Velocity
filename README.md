@@ -51,8 +51,8 @@ Native search covers filenames and paths. For an Everything query such as `*budg
 
 The status area shows the indexed count and which locations are ready, scanning, unavailable, or skipped. In a compact window, use **Index actions** to reveal the indexing controls.
 
-- **Change the folder you picked on first launch.** Use **Quit Velocity Search** from the tray, rename `search-folder.toml` beside the app, and relaunch. **Choose folder** will appear if you have no roots or drives configured.
-- **Search several folders or drives.** Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable. Add absolute paths to `search.roots` or use `drives.drives` with drive letters such as `['D:']`. These settings take precedence over the folder chosen at first launch. Quit from the tray and relaunch after editing the file.
+- **Add or remove folders.** Open **Manage folders** to add another folder or remove one from the search scope. Velocity keeps your choices across restarts and preserves your hand-edited configuration. Files in ready locations remain searchable while new ones are scanned.
+- **Configure paths or drives manually.** Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable. Add absolute paths to `search.roots` or use `drives.drives` with drive letters such as `['D:']`. The folder controls save additions and removals separately. Quit from the tray and relaunch after editing the file.
 - **Recover an unavailable location.** Check its path, connection, and your Windows permissions, then select **Retry**. Other readable roots stay searchable.
 - **Pause or rebuild the index.** **Pause** keeps the current results searchable. **Resume** and **Reindex** scan the configured locations again. Velocity uses the last published snapshot during a rebuild.
 

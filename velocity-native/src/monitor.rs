@@ -81,18 +81,19 @@ pub(crate) async fn monitor(provider: Arc<FolderProvider>) {
 type Watch = dyn Fn(&Path, &AtomicBool, &mut dyn FnMut(Notice)) -> io::Result<()> + Send + Sync;
 
 async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Arc<Watch>) {
-    if provider.roots().is_empty() {
+    let roots = provider.roots();
+    if roots.is_empty() {
         return;
     }
     let signals = Arc::new(Signals {
         changed: Notify::new(),
-        dirty: provider.roots().iter().map(|_| Mutex::default()).collect(),
+        dirty: roots.iter().map(|_| Mutex::default()).collect(),
         stop: AtomicBool::new(false),
     });
     let _stop = StopOnDrop(signals.clone());
     let mut started = Vec::new();
     let mut polling = Vec::new();
-    for (index, root) in provider.roots().iter().cloned().enumerate() {
+    for (index, root) in roots.into_iter().enumerate() {
         let (ready, signal) = oneshot::channel();
         let signals = signals.clone();
         #[cfg(windows)]
@@ -118,9 +119,11 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
     }
     // Start the watches before scanning. Changes that arrive during the walk
     // remain dirty and trigger another reconciliation after publication.
-    for signal in started {
-        let _ = signal.await;
-    }
+    let _ = tokio::time::timeout(Duration::from_millis(250), async {
+        for signal in started {
+            let _ = signal.await;
+        }
+    }).await;
     if let Err(error) = provider.initialize().await {
         warn!(%error, "Could not initialize the folder index");
     }
@@ -276,11 +279,9 @@ fn watch(
         let result = {
             let mut registered = false;
             watcher(&root, &signals.stop, &mut |notice| {
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(());
-                }
-                if !registered && reopen {
-                    signals.flag(index, &root, "watch reconnected");
+                let registered_late = ready.take().is_some_and(|ready| ready.send(()).is_err());
+                if !registered && (reopen || registered_late) {
+                    signals.flag(index, &root, "watch registered after the initial scan started");
                 }
                 registered = true;
                 match notice {

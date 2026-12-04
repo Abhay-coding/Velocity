@@ -130,6 +130,8 @@ export component SearchBar inherits Window {
     in property <bool> needs-folder;
     in property <bool> choosing-folder;
     in property <string> setup-message;
+    in property <[string]> folder-roots;
+    property <bool> folders-open;
     in property <string> backend-name;
     in property <bool> index-paused;
     in property <bool> index-needs-retry;
@@ -161,7 +163,7 @@ export component SearchBar inherits Window {
         "Result " + (selected + 1) + " of " + position-total : "";
 
     callback search-requested(string, bool);
-    callback choose-folder();
+    callback change-folder(int);
     callback filter-requested(int);
     callback result-opened(int);
     callback result-opened-folder(int);
@@ -262,7 +264,7 @@ export component SearchBar inherits Window {
                         if event.text == Key.PageUp { choose(selected - max(1, floor(results.visible-height / row-height))); return accept; }
                         if event.text == Key.Return {
                             if needs-folder {
-                                choose-folder();
+                                change-folder(-1);
                             } else if has-selection {
                                 if event.modifiers.control { result-opened-folder(detail.id); }
                                 else { result-opened(detail.id); }
@@ -299,6 +301,10 @@ export component SearchBar inherits Window {
                 if has-selection: Button {
                     text: "Full path";
                     clicked => { open-path(); }
+                }
+                if native-backend && !needs-folder: Button {
+                    text: "Manage folders";
+                    clicked => { folders-open = !folders-open; }
                 }
                 Text {
                     text: searching ? "Searching…" : result-summary;
@@ -389,12 +395,8 @@ export component SearchBar inherits Window {
                                 text: "Choose folder";
                                 primary: true;
                                 enabled: !choosing-folder;
-                                clicked => { choose-folder(); }
+                                clicked => { change-folder(-1); }
                             }
-                        }
-                        if needs-folder && setup-message != "": Text {
-                            text: setup-message; color: Theme.danger;
-                            font-size: 13px; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if search-retry: HorizontalLayout {
                             alignment: center;
@@ -498,6 +500,22 @@ export component SearchBar inherits Window {
 
             if coverage != "": Rectangle { height: 1px; background: Theme.line; }
             if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if folders-open && !needs-folder: VerticalLayout {
+                spacing: 4px;
+                ListView {
+                    height: min(120px, folder-roots.length * 34px);
+                    for folder[index] in folder-roots: HorizontalLayout {
+                        height: 34px;
+                        Text { text: folder; color: Theme.ink; overflow: elide; vertical-alignment: center; }
+                        Button { text: "Remove"; enabled: !choosing-folder; clicked => { change-folder(index); } }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { text: "Add folder"; enabled: !choosing-folder; clicked => { change-folder(-1); } }
+                }
+            }
             if coverage != "": HorizontalLayout {
                 spacing: 8px;
                 Text { text: coverage; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }

@@ -25,9 +25,65 @@ use windows::{
     },
 };
 
-#[derive(Serialize, Deserialize)]
-struct SavedFolder {
-    folder: PathBuf,
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
+    added: Vec<PathBuf>,
+    removed: Vec<PathBuf>,
+}
+
+impl FolderSettings {
+    pub fn roots(&self, configured: &[PathBuf]) -> Vec<PathBuf> {
+        let mut roots = if configured.is_empty() {
+            self.folder.iter().cloned().collect::<Vec<_>>()
+        } else {
+            configured.to_vec()
+        };
+        roots.extend(self.added.iter().cloned());
+        roots.retain(|path| !self.removed.contains(path));
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
+    pub fn edit(&mut self, folder: PathBuf, add: bool) {
+        if add {
+            self.removed.retain(|path| path != &folder);
+            if !self.added.contains(&folder) {
+                self.added.push(folder);
+            }
+        } else {
+            self.added.retain(|path| path != &folder);
+            if !self.removed.contains(&folder) {
+                self.removed.push(folder);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_edits_preserve_legacy_and_configured_folders() {
+        let old = PathBuf::from(r"C:\Old");
+        let configured = PathBuf::from(r"C:\Configured");
+        let added = PathBuf::from(r"C:\Added");
+        let mut settings: FolderSettings = toml::from_str(r"folder = 'C:\Old'").unwrap();
+        assert_eq!(settings.roots(&[]), [old]);
+        assert_eq!(
+            settings.roots(std::slice::from_ref(&configured)),
+            [configured.clone()]
+        );
+        settings.edit(added.clone(), true);
+        settings.edit(configured.clone(), false);
+        let persisted: FolderSettings =
+            toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(persisted.roots(&[configured]), [added]);
+    }
 }
 
 pub fn settings_path() -> VelocityResult<PathBuf> {
@@ -38,24 +94,32 @@ pub fn settings_path() -> VelocityResult<PathBuf> {
     Ok(directory.join("search-folder.toml"))
 }
 
-pub fn load(path: &Path) -> VelocityResult<Option<PathBuf>> {
+pub fn load(path: &Path) -> VelocityResult<FolderSettings> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FolderSettings::default())
+        }
         Err(err) => return Err(err.into()),
     };
-    let saved: SavedFolder = toml::from_str(&content)
+    let saved: FolderSettings = toml::from_str(&content)
         .map_err(|err| VelocityError::Config(format!("Cannot read the saved folder: {err}")))?;
-    if !saved.folder.is_absolute() {
+    if saved
+        .folder
+        .iter()
+        .chain(&saved.added)
+        .chain(&saved.removed)
+        .any(|folder| !folder.is_absolute())
+    {
         return Err(VelocityError::Config(
             "The saved search folder must be an absolute path".into(),
         ));
     }
-    Ok(Some(saved.folder))
+    Ok(saved)
 }
 
-pub fn save(path: &Path, folder: PathBuf) -> VelocityResult<()> {
-    let content = toml::to_string(&SavedFolder { folder })
+pub fn save(path: &Path, settings: &impl Serialize) -> VelocityResult<()> {
+    let content = toml::to_string(settings)
         .map_err(|err| VelocityError::Config(format!("Cannot save the selected folder: {err}")))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

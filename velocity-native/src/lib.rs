@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, OnceLock, RwLock,
+        Arc, RwLock,
     },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -153,7 +153,6 @@ struct State {
 }
 
 pub struct FolderProvider {
-    roots: OnceLock<Arc<Vec<PathBuf>>>,
     exclusions: Arc<Exclusions>,
     state: Arc<RwLock<State>>,
     stop: Arc<AtomicBool>,
@@ -167,19 +166,25 @@ pub struct FolderProvider {
 }
 
 impl FolderProvider {
-    pub fn new(mut roots: Vec<PathBuf>, exclusions: &[String]) -> VelocityResult<Self> {
+    fn normalize_roots(mut roots: Vec<PathBuf>) -> VelocityResult<Vec<PathBuf>> {
         if roots.iter().any(|path| !path.is_absolute()) {
             return Err(VelocityError::Config(
                 "Search roots must be absolute paths".into(),
             ));
         }
         roots.sort_unstable_by(|a, b| {
-            a.components()
+            let remote = |path: &Path| path.to_string_lossy().starts_with(r"\\") && !path.to_string_lossy().starts_with(r"\\?\");
+            remote(a).cmp(&remote(b)).then_with(|| a.components()
                 .count()
                 .cmp(&b.components().count())
-                .then_with(|| a.cmp(b))
+                .then_with(|| a.cmp(b)))
         });
         roots.dedup();
+        Ok(roots)
+    }
+
+    pub fn new(roots: Vec<PathBuf>, exclusions: &[String]) -> VelocityResult<Self> {
+        let roots = Self::normalize_roots(roots)?;
         let exclusions =
             Exclusions::new(exclusions).map_err(|err| VelocityError::Config(err.to_string()))?;
         let coverage: Vec<_> = roots
@@ -196,7 +201,6 @@ impl FolderProvider {
             ..State::default()
         };
         Ok(Self {
-            roots: if roots.is_empty() { OnceLock::new() } else { OnceLock::from(Arc::new(roots)) },
             exclusions: Arc::new(exclusions),
             state: Arc::new(RwLock::new(state)),
             stop: Arc::default(),
@@ -232,27 +236,27 @@ impl FolderProvider {
         self.state.read().unwrap().status.clone()
     }
 
-    /// Configure an empty provider before starting its folder monitor.
-    pub fn set_initial_folder(&self, folder: PathBuf) -> VelocityResult<()> {
-        if !folder.is_absolute() {
-            return Err(VelocityError::Config("Search folder must be an absolute path".into()));
-        }
-        let _rebuild = self.rebuild.try_lock().map_err(|_| {
-            VelocityError::IndexProvider("Wait for indexing to finish before choosing a folder".into())
-        })?;
-        let mut state = self.state.write().unwrap();
-        let coverage = RootCoverage::new(folder.clone(), RootState::Scanning);
-        self.roots.set(Arc::new(vec![folder])).map_err(|_| {
-            VelocityError::Config("A search folder is already configured".into())
-        })?;
-        state.status.roots = vec![coverage.clone()];
-        state.published_roots = vec![coverage];
-        state.by_root = vec![Arc::default()];
+    /// Replace the configured scope between monitor runs, retaining readable snapshots.
+    pub async fn replace_roots(&self, roots: Vec<PathBuf>) -> VelocityResult<()> {
+        let roots = Self::normalize_roots(roots)?;
+        self.pause_epoch.fetch_add(1, Ordering::AcqRel);
+        let _rebuild = self.rebuild.lock().await;
+        let (coverage, entries) = {
+            let state = self.state.read().unwrap();
+            roots.into_iter().map(|root| {
+                if let Some(index) = state.published_roots.iter().position(|known| known.root == root) {
+                    (state.published_roots[index].clone(), state.by_root[index].clone())
+                } else {
+                    (RootCoverage::new(root, RootState::Scanning), Arc::default())
+                }
+            }).unzip()
+        };
+        publish(&self.state, coverage, entries, true, true, || false, Instant::now());
         Ok(())
     }
 
-    fn roots(&self) -> &[PathBuf] {
-        self.roots.get().map_or(&[], |roots| roots.as_slice())
+    fn roots(&self) -> Vec<PathBuf> {
+        self.state.read().unwrap().published_roots.iter().map(|root| root.root.clone()).collect()
     }
 
     /// Recheck unavailable roots and their overlapping scope.
@@ -288,12 +292,15 @@ impl FolderProvider {
             return Ok(());
         }
         let (roots, exclusions, state, stop, epoch) = (
-            self.roots.get().cloned().unwrap_or_default(),
+            self.roots(),
             self.exclusions.clone(),
             self.state.clone(),
             self.stop.clone(),
             self.pause_epoch.clone(),
         );
+        if dirty.as_ref().is_some_and(|dirty| dirty.len() != roots.len()) {
+            return Ok(());
+        }
         let starting_epoch = epoch.load(Ordering::Acquire);
         let ntfs_batch_bytes = self.ntfs_batch_bytes;
         #[cfg(windows)]
@@ -449,6 +456,11 @@ impl FolderProvider {
                 if *by_root[index] != found {
                     by_root[index] = Arc::new(found);
                     changed = true;
+                }
+                if startup && index + 1 < roots.len() && coverage[index].state == RootState::Ready {
+                    let published = changed;
+                    publish(&state, coverage.clone(), by_root.clone(), published, false, cancelled, started);
+                    changed = false;
                 }
             }
             #[cfg(windows)]

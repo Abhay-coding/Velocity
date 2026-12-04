@@ -41,6 +41,23 @@ async fn wait_for(mut predicate: impl AsyncFnMut() -> bool) {
     .expect("folder monitor should settle");
 }
 
+#[tokio::test]
+async fn changing_scope_keeps_ready_roots_and_removes_old_matches_immediately() {
+    let fixture = Fixture::new();
+    fixture.file("first/scope-a.txt");
+    fixture.file("second/scope-b.txt");
+    let first = fixture.0.join("first");
+    let second = fixture.0.join("second");
+    let provider = FolderProvider::new(vec![first.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    provider.replace_roots(vec![first, second.clone()]).await.unwrap();
+    assert_eq!(provider.search(query("scope-a", 0, 10)).await.unwrap().total_count, Some(1));
+    provider.initialize().await.unwrap();
+    provider.replace_roots(vec![second]).await.unwrap();
+    assert_eq!(provider.search(query("scope-a", 0, 10)).await.unwrap().total_count, Some(0));
+    assert_eq!(provider.search(query("scope-b", 0, 10)).await.unwrap().total_count, Some(1));
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn live_changes_and_reconnect_converge_independently() {

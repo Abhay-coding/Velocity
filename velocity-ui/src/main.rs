@@ -273,12 +273,13 @@ fn main() -> VelocityResult<()> {
 
     let config = Config::load()?;
     let max_results = config.ui.max_results;
-    let mut folder_settings = None;
+    let folder_settings;
     let mut setup_message = String::new();
     let (provider, native): (Arc<dyn IndexProvider>, _) = match config.search.backend {
         SearchBackend::Everything => {
             #[cfg(feature = "everything")]
             {
+                folder_settings = None;
                 (
                     Arc::new(EverythingCliAdapter::new(
                         std::env::var_os("VELOCITY_ES_PATH").map(PathBuf::from),
@@ -302,20 +303,16 @@ fn main() -> VelocityResult<()> {
                         .map(|drive| PathBuf::from(format!("{drive}\\"))),
                 );
             }
-            if roots.is_empty() {
-                let settings = folder_setup::settings_path()?;
-                match folder_setup::load(&settings) {
-                    Ok(Some(folder)) => roots.push(folder),
-                    Ok(None) => {}
-                    Err(err) => {
-                        tracing::warn!(%err, "Could not load the saved search folder");
-                        setup_message = "The saved folder could not be read. Choose a folder again.".into();
-                    }
-                }
-                folder_settings = Some(settings);
-            }
+            let settings = folder_setup::settings_path()?;
+            let saved = folder_setup::load(&settings).unwrap_or_else(|err| {
+                tracing::warn!(%err, "Could not load the saved search folders");
+                setup_message = "The saved folders could not be read. Add the folders you want to search.".into();
+                Default::default()
+            });
+            let effective = saved.roots(&roots);
+            folder_settings = Some((settings, roots, saved));
             let native = FolderProvider::new(
-                roots,
+                effective,
                 if config.excludes.enabled {
                     &config.excludes.patterns
                 } else {
@@ -378,43 +375,72 @@ fn main() -> VelocityResult<()> {
             });
         });
     }
-    if let (Some(native), Some(settings)) = (native.as_ref(), folder_settings) {
+    if let (Some(native), Some((settings, configured, saved))) = (native.as_ref(), folder_settings) {
         let weak = ui.as_weak();
         let native = native.clone();
         let monitor = monitor.clone();
         let handle = runtime.handle().clone();
-        ui.on_choose_folder(move || {
+        let saved = Rc::new(RefCell::new(saved));
+        ui.on_change_folder(move |index| {
             let Some(ui) = weak.upgrade() else { return };
-            if !ui.get_needs_folder() || ui.get_choosing_folder() {
+            if ui.get_choosing_folder() || ui.get_index_command_pending() || ui.get_pause_command_pending() {
                 return;
             }
             ui.set_choosing_folder(true);
             let (weak, native, monitor, handle, settings) = (
                 weak.clone(), native.clone(), monitor.clone(), handle.clone(), settings.clone(),
             );
+            let configured = configured.clone();
+            let saved = saved.clone();
+            let removed = if index < 0 { None } else {
+                native.status().roots.get(index as usize).map(|root| root.root.clone())
+            };
             slint::Timer::single_shot(Duration::ZERO, move || {
                 let Some(ui) = weak.upgrade() else { return };
-                let outcome = folder_setup::choose(ui.window());
-                ui.set_choosing_folder(false);
-                match outcome {
-                    Ok(Some(folder)) => {
-                        if let Err(err) = native.set_initial_folder(folder.clone()) {
-                            ui.set_setup_message(err.to_string().into());
-                            return;
-                        }
-                        ui.set_needs_folder(false);
-                        ui.set_coverage(coverage_text(&native.status()).into());
-                        let _runtime = handle.enter();
-                        *monitor.borrow_mut() = Some(native.start_monitor());
-                        if let Err(err) = folder_setup::save(&settings, folder) {
-                            tracing::warn!(%err, "Could not save the selected search folder");
-                            ui.set_index_message("This folder is available for this session. Velocity could not save it beside the app.".into());
-                        }
+                let outcome = if index < 0 { folder_setup::choose(ui.window()) } else { Ok(removed) };
+                let selected = match outcome {
+                    Ok(selected) => selected,
+                    Err(err) => {
+                        ui.set_setup_message(format!("Could not open the folder picker: {err}").into());
+                        None
                     }
-                    Ok(None) => {}
-                    Err(err) => ui.set_setup_message(format!("Could not open the folder picker: {err}").into()),
+                };
+                let Some(folder) = selected else {
+                    ui.set_choosing_folder(false);
+                    ui.invoke_focus_search();
+                    return;
+                };
+                let mut next = saved.borrow().clone();
+                next.edit(folder, index < 0);
+                let roots = next.roots(&configured);
+                if let Some(previous) = monitor.take() {
+                    previous.abort();
                 }
-                ui.invoke_focus_search();
+                // The provider serializes this change with an in-progress index publication.
+                let task = {
+                    let native = native.clone();
+                    handle.spawn(async move { native.replace_roots(roots).await })
+                };
+                let _ = slint::spawn_local(async move {
+                    let result = task.await.map_err(|err| err.to_string()).and_then(|result| result.map_err(|err| err.to_string()));
+                    ui.set_choosing_folder(false);
+                    ui.set_setup_message("".into());
+                    if let Err(err) = result {
+                        ui.set_setup_message(err.into());
+                    } else {
+                        let persisted = folder_setup::save(&settings, &next);
+                        *saved.borrow_mut() = next;
+                        if persisted.is_err() {
+                            ui.set_setup_message("The change applies to this session. Velocity could not save the folder settings.".into());
+                        }
+                        ui.set_needs_folder(native.status().roots.is_empty());
+                        ui.invoke_refresh_search();
+                    }
+                    ui.set_coverage(coverage_text(&native.status()).into());
+                    let _runtime = handle.enter();
+                    *monitor.borrow_mut() = Some(native.start_monitor());
+                    ui.invoke_focus_search();
+                });
             });
         });
     }
@@ -641,6 +667,10 @@ fn main() -> VelocityResult<()> {
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
+                let roots = status.roots.iter().map(|root| root.root.to_string_lossy().into_owned().into()).collect::<Vec<_>>();
+                if !ui.get_folder_roots().iter().eq(roots.iter().cloned()) {
+                    ui.set_folder_roots(ModelRc::new(VecModel::from(roots)));
+                }
                 let coverage = coverage_text(&status);
                 if ui.get_coverage() != coverage.as_str() {
                     ui.set_coverage(coverage.into());
@@ -681,7 +711,7 @@ fn main() -> VelocityResult<()> {
     let retry_native = native.clone();
     ui.on_retry_requested(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if ui.get_index_paused() || ui.get_index_scanning() || ui.get_index_command_pending() {
+        if ui.get_index_paused() || ui.get_index_scanning() || ui.get_index_command_pending() || ui.get_choosing_folder() {
             return;
         }
         let retry = ui.get_index_needs_retry();
@@ -718,7 +748,7 @@ fn main() -> VelocityResult<()> {
     let pause_provider = provider.clone();
     ui.on_pause_requested(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if ui.get_pause_command_pending() {
+        if ui.get_pause_command_pending() || ui.get_choosing_folder() {
             return;
         }
         let was_paused = ui.get_index_paused();
