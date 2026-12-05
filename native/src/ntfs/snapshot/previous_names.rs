@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use velocity_core::index_provider::FileEventKind;
 use windows_sys::Win32::{
     Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
@@ -18,6 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
+use super::activity::ObservedFile;
 use super::{open_directory, Exclusions, Record, ScopedLink};
 use crate::{query::Term, Entry};
 
@@ -31,7 +33,7 @@ const NAME_REASONS: u32 = USN_REASON_FILE_CREATE
 #[derive(Default)]
 pub(super) struct RenameEvents {
     records: Vec<Record>,
-    overflow: bool,
+    pub(super) overflow: bool,
 }
 
 impl RenameEvents {
@@ -67,21 +69,20 @@ impl PreviousNames {
         after: &[ScopedLink],
         events: RenameEvents,
         exclusions: &Exclusions,
-    ) {
+    ) -> Vec<ObservedFile> {
         if events.overflow {
             *self = Self::default();
-            return;
-        }
-        if events.records.is_empty() {
-            return;
+            return Vec::new();
         }
         if self.is_empty()
-            && !events
-                .records
-                .iter()
-                .any(|record| record.reason & USN_REASON_RENAME_OLD_NAME != 0)
+            && !events.records.iter().any(|record| {
+                record.reason & (USN_REASON_RENAME_OLD_NAME | USN_REASON_FILE_CREATE) != 0
+            })
         {
-            return;
+            return Vec::new();
+        }
+        if events.records.is_empty() {
+            return Vec::new();
         }
         let mut ids: HashSet<_> = events.records.iter().map(|record| record.id).collect();
         ids.extend(self.0.iter().map(|name| name.id));
@@ -93,6 +94,7 @@ impl PreviousNames {
             .filter_map(|(&id, link)| Some((id, link.as_ref()?.entry.name.clone())))
             .collect();
         let mut pending = HashMap::new();
+        let mut observed = Vec::new();
         for record in events.records {
             let reason = record.reason & NAME_REASONS;
             if reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME) != 0 {
@@ -110,16 +112,49 @@ impl PreviousNames {
                 continue;
             }
             let target = after_by_id.get(&record.id).and_then(|link| *link);
+            if reason == USN_REASON_FILE_CREATE && !before.contains_key(&record.id) {
+                if let Some(target) = target.filter(|link| {
+                    link.parent_id == record.parent_id && link.entry.name == record.name
+                }) {
+                    observed.extend(ObservedFile::new(
+                        target,
+                        FileEventKind::Appeared,
+                        record.timestamp,
+                    ));
+                }
+            }
             if let (Some((old_parent, old_name)), Some(target)) = (previous, target) {
                 let old_key = old_name.to_string_lossy().to_lowercase();
                 if reason & USN_REASON_RENAME_NEW_NAME != 0
                     && reason & (USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE) == 0
-                    && old_parent == record.parent_id
                     && target.parent_id == record.parent_id
                     && Path::new(&record.name).file_name() == Some(record.name.as_os_str())
-                    && !exclusions.matches(&target.entry.parent.join(&old_name), false)
                     && !exclusions.matches(&target.entry.parent.join(&record.name), false)
                 {
+                    if old_parent != record.parent_id {
+                        if target.entry.name == record.name {
+                            observed.extend(ObservedFile::new(
+                                target,
+                                FileEventKind::Appeared,
+                                record.timestamp,
+                            ));
+                        }
+                        positions.remove(&record.id);
+                        names.retain(|name| name.id != record.id);
+                        continue;
+                    }
+                    if exclusions.matches(&target.entry.parent.join(&old_name), false) {
+                        positions.remove(&record.id);
+                        names.retain(|name| name.id != record.id);
+                        continue;
+                    }
+                    if old_name != record.name {
+                        observed.extend(ObservedFile::new(
+                            target,
+                            FileEventKind::Renamed,
+                            record.timestamp,
+                        ));
+                    }
                     if old_key != record.name.to_string_lossy().to_lowercase() {
                         names.push(PreviousName {
                             id: record.id,
@@ -168,6 +203,12 @@ impl PreviousNames {
         });
         names.drain(..names.len().saturating_sub(MAX_NAMES));
         self.0 = Arc::new(names);
+        observed.retain(|event| {
+            !pending.contains_key(&event.link.id)
+                && (event.kind() != FileEventKind::Renamed
+                    || positions.get(&event.link.id) == Some(&event.link.entry.name))
+        });
+        observed
     }
 
     pub(crate) fn matches(
@@ -205,7 +246,7 @@ impl PreviousNames {
     }
 }
 
-fn unique_links<'a>(
+pub(super) fn unique_links<'a>(
     links: &'a [ScopedLink],
     ids: &HashSet<u64>,
 ) -> HashMap<u64, Option<&'a ScopedLink>> {
@@ -221,41 +262,43 @@ fn unique_links<'a>(
 
 impl PreviousName {
     fn is_accessible(&self, root: &Path, serial: u32) -> bool {
-        for directory in self
-            .target
-            .parent
-            .ancestors()
-            .take_while(|path| path.starts_with(root))
-        {
-            let Ok((_, id)) = open_directory(directory, serial) else {
-                return false;
-            };
-            if directory == self.target.parent.as_ref() && id != self.parent {
-                return false;
-            }
-        }
-        if !matches!(
+        matches!(
             fs::symlink_metadata(self.target.parent.join(&self.old_name)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        ) {
-            return false;
-        }
-        let current = self.target.parent.join(&self.target.name);
-        let Ok(handle) = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(current)
-        else {
+        ) && live_file(root, serial, self.id, self.parent, &self.target)
+    }
+}
+
+pub(super) fn live_file(root: &Path, serial: u32, id: u64, parent: u64, entry: &Entry) -> bool {
+    if !entry.parent.starts_with(root) {
+        return false;
+    }
+    for directory in entry
+        .parent
+        .ancestors()
+        .take_while(|path| path.starts_with(root))
+    {
+        let Ok((_, directory_id)) = open_directory(directory, serial) else {
             return false;
         };
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // Recheck the identity under the search token. A recycled path cannot inherit a match.
-        (unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) }) != 0
-            && info.dwVolumeSerialNumber == serial
-            && info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                == 0
-            && (u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)) == self.id
+        if directory == entry.parent.as_ref() && directory_id != parent {
+            return false;
+        }
     }
+    let current = entry.parent.join(&entry.name);
+    let Ok(handle) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(current)
+    else {
+        return false;
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // Recheck the identity under the search token. A recycled path cannot inherit a match.
+    (unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) }) != 0
+        && info.dwVolumeSerialNumber == serial
+        && info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+        && (u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)) == id
 }
 
 #[cfg(test)]
@@ -278,6 +321,7 @@ mod tests {
             name: link.entry.name.clone(),
             reason,
             usn: 0,
+            timestamp: 0,
             attributes: 0,
         }
     }

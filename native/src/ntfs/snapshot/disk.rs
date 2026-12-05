@@ -239,6 +239,7 @@ impl SnapshotFile {
             hard_link_aliases: super::alias_count(&links),
             links: Arc::new(links),
             previous_names: Default::default(),
+            activity: Default::default(),
         })
     }
 }

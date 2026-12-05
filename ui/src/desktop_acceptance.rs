@@ -81,8 +81,14 @@ async fn verify_ntfs(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
     let revision = wait_for_row(ui, old_name.clone(), Some(revision), "").await?;
     let new_name = after.join("desktop-journal-new.txt");
     fs::rename(old_name, &new_name).map_err(|error| failure(&error.to_string()))?;
-    wait_for_row(ui, new_name, Some(revision), "desktop-journal-old.txt").await?;
+    let revision = wait_for_row(ui, new_name.clone(), Some(revision), "Previously named desktop-journal-old.txt").await?;
+    on_ui(ui, |ui| controls::enter_query(&ui, "renamed this session")).await?;
+    wait_for_row(ui, new_name, Some(revision), "Renamed · ").await?;
+    if !on_ui(ui, |ui| ui.get_event_coverage().contains(" observed ")).await? {
+        return Err(failure("The event query did not show its observation range"));
+    }
     println!("NTFS desktop query followed a directory move and showed the previous filename after a rename");
+    println!("NTFS desktop event search showed the rename and its observed time range");
     Ok(())
 }
 
@@ -90,7 +96,7 @@ async fn wait_for_row(
     ui: &Weak<SearchBar>,
     expected: PathBuf,
     previous: Option<i32>,
-    previous_name: &'static str,
+    match_note: &'static str,
 ) -> VelocityResult<i32> {
     let expected = Arc::new(expected);
     timeout(Duration::from_secs(20), async {
@@ -105,7 +111,11 @@ async fn wait_for_row(
                     && rows
                         .row_data(0)
                         .is_some_and(|row| Path::new(row.path.as_str()) == expected.as_path()
-                            && row.previous_name.as_str() == previous_name))
+                            && if match_note.is_empty() {
+                                row.match_note.is_empty()
+                            } else {
+                                row.match_note.starts_with(match_note)
+                            }))
                 .then_some(generation)
             })
             .await?;

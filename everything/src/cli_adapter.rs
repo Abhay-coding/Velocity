@@ -193,6 +193,7 @@ impl EverythingCliAdapter {
             results.push(SearchResult {
                 name,
                 previous_name: None,
+                event: None,
                 path,
                 size,
                 modified,
@@ -227,6 +228,7 @@ impl IndexProvider for EverythingCliAdapter {
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        velocity_core::index_provider::EventQuery::reject_if_unsupported(&query.text)?;
         let start = Instant::now();
         let count_only = query.max_results == 0;
         let mut search = query.clone();
@@ -272,6 +274,7 @@ impl IndexProvider for EverythingCliAdapter {
             query_time_ms,
             partial: total_count
                 .is_none_or(|count| query.offset.saturating_add(results_count) < count),
+            observed: Vec::new(),
         })
     }
     async fn stats(&self) -> VelocityResult<IndexStats> {

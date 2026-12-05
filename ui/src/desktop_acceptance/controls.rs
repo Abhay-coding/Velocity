@@ -721,7 +721,7 @@ async fn search(ui: &Weak<SearchBar>, text: &'static str) -> VelocityResult<()> 
     on_ui(ui, move |ui| enter_query(&ui, text)).await
 }
 
-fn enter_query(ui: &SearchBar, text: &str) {
+pub(super) fn enter_query(ui: &SearchBar, text: &str) {
     ui.invoke_focus_search();
     key(ui, Key::Control);
     key(ui, "a");

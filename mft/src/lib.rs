@@ -460,6 +460,7 @@ impl IndexProvider for MftProvider {
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        velocity_core::index_provider::EventQuery::reject_if_unsupported(&query.text)?;
         let start = std::time::Instant::now();
         let files = self.indexed_files.read().await;
         let text = query.text.to_lowercase();
@@ -476,6 +477,7 @@ impl IndexProvider for MftProvider {
             .map(|f| SearchResult {
                 name: f.name.clone(),
                 previous_name: None,
+                event: None,
                 path: f.path.clone(),
                 size: Some(f.size),
                 modified: Some(f.modified),
@@ -492,6 +494,7 @@ impl IndexProvider for MftProvider {
             snapshot_revision: None,
             total_count: Some(total_count),
             query_time_ms: start.elapsed().as_millis() as u64,
+            observed: Vec::new(),
         })
     }
 

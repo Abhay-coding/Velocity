@@ -104,6 +104,8 @@ The default index scans your chosen folders at startup and skips junctions. On a
 
 With NTFS journal indexing active, search can find a file by a previous filename after a verified rename within the same folder. The result shows the current filename and a **Previously named** label. Velocity keeps up to 256 previous names per drive for the current session and drops ambiguous names when they are reused or the journal can no longer verify them. Type, extension, and path filters apply to the current file.
 
+Try `appeared in Downloads today` or `renamed this session`. An arrival is a file creation or verified move into a folder. An in-place edit leaves its arrival unchanged. Each result shows the event and its local time, and the window shows the observed range for each active NTFS drive. Observation starts with the live index and restarts after a gap such as a disconnected drive. Each drive retains up to 512 recent file events for this session.
+
 </details>
 
 <details>

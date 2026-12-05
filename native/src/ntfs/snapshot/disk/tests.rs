@@ -31,6 +31,7 @@ fn an_explicit_snapshot_supersedes_older_queued_writes() {
             hard_link_aliases: 0,
             links: Arc::new(Vec::new()),
             previous_names: Default::default(),
+            activity: Default::default(),
         }));
         coverage
     };

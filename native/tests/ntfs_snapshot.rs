@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use velocity_core::{IndexProvider, SearchQuery};
+use velocity_core::{index_provider::FileEventKind, IndexProvider, SearchQuery};
 use velocity_native::{FolderProvider, RootState};
 
 fn walk(root: &Path) -> io::Result<BTreeSet<(PathBuf, bool)>> {
@@ -254,6 +254,119 @@ fn query(text: &str) -> SearchQuery {
         max_results: usize::MAX,
         offset: 0,
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the disposable NTFS volume and image created by the PowerShell runner"]
+async fn searches_live_events_and_restarts_observation_after_reconnect() {
+    let root = PathBuf::from(std::env::var_os("VELOCITY_NTFS_VOLUME_A").unwrap());
+    let downloads = root.join("fixture/Downloads");
+    fs::create_dir(&downloads).unwrap();
+    let source = root.join("fixture/alpha/old-report.pdf");
+    let edited = downloads.join("edited.pdf");
+    let copied = downloads.join("copied.pdf");
+    let renamed = downloads.join("renamed.pdf");
+    let old_time = std::time::UNIX_EPOCH + Duration::from_secs(946_684_800);
+    fs::write(&source, "old report").unwrap();
+    fs::File::options().write(true).open(&source).unwrap().set_modified(old_time).unwrap();
+    fs::write(&edited, "existing file").unwrap();
+    let exclusions = [
+        "**/System Volume Information/**".into(),
+        "**/$RECYCLE.BIN/**".into(),
+        "**/excluded/**".into(),
+    ];
+    let provider = Arc::new(FolderProvider::new(vec![root.clone()], &exclusions)
+        .unwrap().with_ntfs_snapshots(1024));
+    let monitor = provider.start_monitor();
+    let initial = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(snapshot) = provider.status().roots[0].ntfs.clone() {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let arrival_query = "appeared in Downloads today";
+    let rename_query = "renamed this session";
+    assert_eq!(provider.search(query(arrival_query)).await.unwrap().total_count, Some(0));
+    fs::copy(&source, &copied).unwrap();
+    assert_eq!(fs::metadata(&copied).unwrap().modified().unwrap(), old_time);
+    fs::write(&edited, "edited in place").unwrap();
+    let next = wait_for_walk(&provider, &root, &initial).await;
+    let arrivals = provider.search(query(arrival_query)).await.unwrap();
+    assert_eq!(arrivals.total_count, Some(1));
+    assert_eq!(arrivals.results[0].path, copied);
+    let event = arrivals.results[0].event.unwrap();
+    assert_eq!(event.kind, FileEventKind::Appeared);
+    assert_eq!(arrivals.observed[0].root, root);
+    assert!((arrivals.observed[0].from..=arrivals.observed[0].through).contains(&event.at));
+
+    fs::rename(&copied, &renamed).unwrap();
+    let next = wait_for_walk(&provider, &root, &next).await;
+    let renames = provider.search(query(rename_query)).await.unwrap();
+    assert_eq!(renames.total_count, Some(1));
+    assert_eq!(renames.results[0].path, renamed);
+    assert_eq!(renames.results[0].event.unwrap().kind, FileEventKind::Renamed);
+    let moved = downloads.join("moved.pdf");
+    fs::rename(&source, &moved).unwrap();
+    wait_for_walk(&provider, &root, &next).await;
+    let arrived = provider.search(query(arrival_query)).await.unwrap();
+    assert_eq!(arrived.total_count, Some(2));
+    assert!(arrived.results.iter().any(|row| row.path == moved));
+    assert!(arrived.results.iter().any(|row| row.path == renamed && row.event.unwrap() == event));
+    assert_eq!(provider.search(query(rename_query)).await.unwrap().total_count, Some(1));
+
+    change_fixture_mount(&root, false);
+    let offline = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if provider.status().roots[0].state == RootState::Unavailable { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await;
+    // Reattach before checking the wait result so the runner can clean up on failure.
+    change_fixture_mount(&root, true);
+    offline.expect("dismounted root must become unavailable");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while provider.status().roots[0].ntfs.is_none() {
+            provider.retry_unavailable().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("reattached root must resume NTFS observation");
+    assert_eq!(provider.search(query(arrival_query)).await.unwrap().total_count, Some(0));
+    assert_eq!(provider.search(query(rename_query)).await.unwrap().total_count, Some(0));
+    assert_eq!(provider.search(query("renamed.pdf")).await.unwrap().total_count, Some(1));
+    assert_eq!(provider.search(query(arrival_query)).await.unwrap().observed.len(), 1);
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
+    println!("event search passed old PDF copy, in-place edit, rename, move, and drive reconnect");
+}
+
+fn change_fixture_mount(root: &Path, attach: bool) {
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $image = (Resolve-Path -LiteralPath $env:VELOCITY_NTFS_IMAGE_A).Path
+        $dir = Get-Item -LiteralPath (Split-Path -Parent $image)
+        if ((Split-Path -Leaf $image) -ne 'scope-a.vhd' -or $dir.Name -notlike 'velocity-ntfs-*' -or $dir.Parent.Name -ne 'target') {
+            throw 'Expected the disposable test image'
+        }
+        $drive = $env:VELOCITY_ACTIVITY_DRIVE.Substring(0, 1)
+        if ($env:VELOCITY_ACTIVITY_ATTACH -eq '1') {
+            if (Get-Partition -DriveLetter $drive -ErrorAction SilentlyContinue) { throw 'Test drive letter is occupied' }
+            $disk = Mount-DiskImage -ImagePath $image -NoDriveLetter -PassThru | Get-Disk
+            Get-Partition -DiskNumber $disk.Number | Set-Partition -NewDriveLetter $drive
+        } else {
+            $volume = Get-Partition -DriveLetter $drive
+            $disk = Get-DiskImage -ImagePath $image | Get-Disk
+            if ($disk.Number -ne $volume.DiskNumber -or $disk.IsBoot -or $disk.IsSystem) { throw 'Expected the disposable test disk' }
+            Dismount-DiskImage -ImagePath $image | Out-Null
+        }
+    "#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("VELOCITY_ACTIVITY_DRIVE", root)
+        .env("VELOCITY_ACTIVITY_ATTACH", if attach { "1" } else { "0" })
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[tokio::test]

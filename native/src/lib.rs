@@ -20,7 +20,7 @@ use std::{
 use tracing::{debug, info};
 use velocity_core::{
     index_provider::{
-        async_trait, IndexProvider, IndexStats, IndexingProgress, ProviderCapabilities,
+        async_trait, EventQuery, IndexProvider, IndexStats, IndexingProgress, ProviderCapabilities,
         SearchQuery, SearchResult, SearchResults,
     },
     VelocityError, VelocityResult,
@@ -49,6 +49,7 @@ impl Entry {
         SearchResult {
             name: self.name.to_string_lossy().into_owned(),
             previous_name: None,
+            event: None,
             path,
             size: None,
             modified: None,
@@ -127,7 +128,9 @@ impl RootCoverage {
         }
         #[cfg(windows)]
         if let (Some(current), Some(previous)) = (&self.ntfs, &other.ntfs) {
-            if !current.same_projection(previous) || current.previous_names != previous.previous_names {
+            if !current.same_projection(previous) || current.previous_names != previous.previous_names
+                || current.activity != previous.activity
+            {
                 return false;
             }
             // The checkpoint can advance even when the searchable projection
@@ -283,6 +286,14 @@ impl FolderProvider {
             self.pause_epoch.fetch_add(1, Ordering::AcqRel);
             state.published_roots[index].paused = paused;
             state.status.roots[index].paused = paused;
+            #[cfg(windows)]
+            if let Some(snapshot) = state.published_roots[index].ntfs.as_mut() {
+                let current = Arc::make_mut(snapshot);
+                current.previous_names = Default::default();
+                current.activity.restart();
+                state.status.roots[index].ntfs = state.published_roots[index].ntfs.clone();
+                state.status.revision = state.status.revision.wrapping_add(1);
+            }
         }
         Ok(())
     }
@@ -424,10 +435,11 @@ impl FolderProvider {
                     if let (Some(batch_bytes), Some(snapshot)) = (ntfs_batch_bytes, &coverage[index].ntfs) {
                         match ntfs::tail(snapshot, &coverage[index], &exclusions, batch_bytes, cancelled) {
                             Ok(updated) => {
-                                let clear_names = matches!(&dirty[index], Pending::Scan);
+                                let observation_gap = matches!(&dirty[index], Pending::Scan);
                                 if let Some((mut next, mut projected)) = updated {
-                                    if clear_names {
+                                    if observation_gap {
                                         next.previous_names = Default::default();
+                                        next.activity.restart();
                                     }
                                     if !next.same_projection(snapshot) {
                                         save.insert(index);
@@ -440,9 +452,10 @@ impl FolderProvider {
                                     projected.ntfs = Some(Arc::new(next));
                                     projected.last_successful_update = now_unix();
                                     coverage[index] = projected;
-                                } else if clear_names {
+                                } else if observation_gap {
                                     let snapshot = Arc::make_mut(coverage[index].ntfs.as_mut().unwrap());
                                     snapshot.previous_names = Default::default();
+                                    snapshot.activity.restart();
                                 }
                                 if let Some(path) = &coverage[index].canonical {
                                     visited.insert(path.clone());
@@ -619,6 +632,52 @@ fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
+#[cfg(windows)]
+async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQuery) -> VelocityResult<SearchResults> {
+    let started = Instant::now();
+    let (revision, sources) = {
+        let state = state.read().unwrap();
+        let sources = state.published_roots.iter().filter_map(|root| {
+            let snapshot = root.ntfs.as_ref()?;
+            (root.state == RootState::Ready && !state.status.paused && !root.paused)
+                .then(|| (root.root.clone(), snapshot.clone()))
+        }).collect::<Vec<_>>();
+        (state.status.revision, sources)
+    };
+    if sources.is_empty() {
+        return Err(VelocityError::InvalidQuery(
+            "Event search requires an active NTFS journal on a whole local drive.".into(),
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut matches = Vec::new();
+        let mut observed = Vec::new();
+        for (root, snapshot) in sources {
+            observed.push(snapshot.activity.observation(&root));
+            if query.kind.directory() != Some(true) {
+                matches.extend(snapshot.activity.matches(&root, snapshot.checkpoint.volume_serial, &event));
+            }
+        }
+        matches.sort_by(|(left, _), (right, _)| compare_entries(left, right));
+        matches.dedup_by(|(left, _), (right, _)| left == right);
+        let total = matches.len();
+        let results: Vec<_> = matches.into_iter().skip(query.offset).take(query.max_results)
+            .map(|(entry, event)| {
+                let mut result = entry.result();
+                result.event = Some(event);
+                result
+            }).collect();
+        SearchResults {
+            partial: query.offset.saturating_add(results.len()) < total,
+            results,
+            snapshot_revision: Some(revision),
+            total_count: Some(total),
+            query_time_ms: started.elapsed().as_millis() as u64,
+            observed,
+        }
+    }).await.map_err(|error| VelocityError::IndexProvider(error.to_string()))
+}
+
 #[async_trait]
 impl IndexProvider for FolderProvider {
     async fn initialize(&self) -> VelocityResult<()> {
@@ -626,6 +685,12 @@ impl IndexProvider for FolderProvider {
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        #[cfg(windows)]
+        if let Some(event) = EventQuery::parse(&query.text)? {
+            return search_events(&self.state, query, event).await;
+        }
+        #[cfg(not(windows))]
+        EventQuery::reject_if_unsupported(&query.text)?;
         let started = Instant::now();
         let mut terms = Term::parse(&query.text)?;
         if let Some(directory) = query.kind.directory() {
@@ -719,6 +784,7 @@ impl IndexProvider for FolderProvider {
             snapshot_revision: Some(revision),
             total_count: Some(total_count),
             query_time_ms: started.elapsed().as_millis() as u64,
+            observed: Vec::new(),
         })
     }
 
@@ -762,7 +828,9 @@ impl IndexProvider for FolderProvider {
     async fn pause_indexing(&self) -> VelocityResult<()> {
         self.paused.store(true, Ordering::Release);
         self.pause_epoch.fetch_add(1, Ordering::AcqRel);
-        self.state.write().unwrap().status.paused = true;
+        let mut state = self.state.write().unwrap();
+        state.status.paused = true;
+        state.status.revision = state.status.revision.wrapping_add(1);
         Ok(())
     }
 

@@ -34,6 +34,8 @@ pub struct SearchResult {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<FileEvent>,
     pub path: PathBuf,
     pub size: Option<u64>,
     pub modified: Option<u64>, // Unix timestamp
@@ -51,6 +53,64 @@ pub struct SearchResults {
     pub total_count: Option<usize>,
     pub query_time_ms: u64,
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed: Vec<Observation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileEventKind {
+    Appeared,
+    Renamed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEvent {
+    pub kind: FileEventKind,
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Observation {
+    pub root: PathBuf,
+    pub from: u64,
+    pub through: u64,
+}
+
+pub enum EventQuery {
+    AppearedToday(String),
+    RenamedThisSession,
+}
+
+impl EventQuery {
+    pub fn parse(text: &str) -> VelocityResult<Option<Self>> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("renamed this session") {
+            return Ok(Some(Self::RenamedThisSession));
+        }
+        let prefix = "appeared in ";
+        if !text.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)) {
+            return Ok(None);
+        }
+        let text = text.to_lowercase();
+        let folder = &text[prefix.len()..];
+        let folder = folder.strip_suffix(" today").map(str::trim).unwrap_or_default();
+        let folder = folder.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(folder);
+        if folder.is_empty() || folder.contains(['/', '\\', '"', ':']) {
+            return Err(crate::VelocityError::InvalidQuery(
+                "Use appeared in <folder name> today, or renamed this session.".into(),
+            ));
+        }
+        Ok(Some(Self::AppearedToday(folder.to_owned())))
+    }
+
+    pub fn reject_if_unsupported(text: &str) -> VelocityResult<()> {
+        if Self::parse(text)?.is_some() {
+            return Err(crate::VelocityError::InvalidQuery(
+                "Event search requires an active NTFS journal on a whole local drive.".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

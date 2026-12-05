@@ -5521,6 +5521,7 @@ name = "velocity-native"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "chrono",
  "crc32fast",
  "glob",
  "memchr",

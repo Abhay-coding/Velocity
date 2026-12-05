@@ -32,8 +32,10 @@ use crate::{
 };
 
 pub(crate) mod disk;
+mod activity;
 mod previous_names;
 
+use activity::Activity;
 use previous_names::{PreviousNames, RenameEvents};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct ScopedSnapshot {
     pub hard_link_aliases: usize,
     links: Arc<Vec<ScopedLink>>,
     pub(crate) previous_names: PreviousNames,
+    pub(crate) activity: Activity,
 }
 
 impl ScopedSnapshot {
@@ -135,6 +138,7 @@ pub(crate) fn capture(
         hard_link_aliases: alias_count(&links),
         links,
         previous_names: PreviousNames::default(),
+        activity: Activity::default(),
     };
     if let Some((next, updated_coverage)) = advance(
         &reader,
@@ -149,6 +153,7 @@ pub(crate) fn capture(
         snapshot = next;
     }
     snapshot.previous_names = PreviousNames::default();
+    snapshot.activity.restart();
     Ok(snapshot)
 }
 
@@ -183,7 +188,9 @@ fn advance(
     let mut next = previous.clone();
     let mut coverage = coverage.clone();
     let mut journal_time = Duration::ZERO;
+    let mut checked_at = None;
     let mut read = |checkpoint: &mut Checkpoint| {
+        checked_at = crate::now_unix();
         let started = Instant::now();
         let changes = read_changes(reader, checkpoint, batch_bytes, &cancelled);
         journal_time += started.elapsed();
@@ -191,7 +198,7 @@ fn advance(
     };
     let mut changes = read(&mut next.checkpoint)?;
     if next.checkpoint == previous.checkpoint && !validate_scope {
-        return Ok(None);
+        return Ok(next.activity.advance(checked_at).then_some((next, coverage)));
     }
     // A new process must verify its current visibility even if the journal
     // was quiet. For example, group membership can change outside this volume.
@@ -231,10 +238,12 @@ fn advance(
             };
         coverage.entries = links.len() as u64;
         next.hard_link_aliases = aliases;
-        if validate_scope || changes.scope {
+        if validate_scope || changes.scope || changes.names.overflow {
             next.previous_names = PreviousNames::default();
+            next.activity.restart();
         } else {
-            next.previous_names.reconcile(&next.links, &links, changes.names, exclusions);
+            let observed = next.previous_names.reconcile(&next.links, &links, changes.names, exclusions);
+            next.activity.reconcile(&links, observed);
         }
         next.links = links;
         changes = read(&mut next.checkpoint)?;
@@ -247,6 +256,7 @@ fn advance(
     if validate_scope {
         tracing::info!(root = %coverage.root.display(), journal_ms = journal_time.as_millis(), "Read journal during snapshot restore");
     }
+    next.activity.advance(checked_at);
     Ok(Some((next, coverage)))
 }
 

@@ -101,6 +101,9 @@ fn update_page(
 ) {
     state.snapshot_revision = results.snapshot_revision;
     state.total = results.total_count;
+    ui.set_event_coverage(results.observed.iter().map(|window| {
+        format!("{} observed {} to {}", window.root.display(), format_timestamp(window.from), format_timestamp(window.through))
+    }).collect::<Vec<_>>().join("\n").into());
     ui.set_can_load_more(
         results.partial && results.snapshot_revision.is_some() && !results.results.is_empty(),
     );
@@ -112,7 +115,13 @@ fn update_page(
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
             name: result.name.into(),
-            previous_name: result.previous_name.unwrap_or_default().into(),
+            match_note: result.event.map(|event| {
+                let action = match event.kind {
+                    velocity_core::index_provider::FileEventKind::Appeared => "Appeared",
+                    velocity_core::index_provider::FileEventKind::Renamed => "Renamed",
+                };
+                format!("{action} · {}", format_timestamp(event.at))
+            }).or_else(|| result.previous_name.map(|name| format!("Previously named {name}"))).unwrap_or_default().into(),
             path: result.path.to_string_lossy().into_owned().into(),
             location: result
                 .path
@@ -165,11 +174,20 @@ fn receive_page(
             }
             update_page(ui, state, results, 0, selection);
         }
-        Err(err) if refresh_limit.is_some() && !state.page.is_empty() => {
+        Err(err) if refresh_limit.is_some() && !state.page.is_empty() && ui.get_event_coverage().is_empty() => {
             error!("Could not refresh search results: {err}");
             ui.set_status_text(format!("Could not refresh results: {err}").into());
         }
         Err(err) => {
+            if !ui.get_event_coverage().is_empty() {
+                ui.set_event_coverage("".into());
+                state.page.clear();
+                state.paths.clear();
+                state.total = None;
+                state.snapshot_revision = None;
+                ui.set_can_load_more(false);
+                show_page(ui, state, None);
+            }
             error!("Search failed: {err}");
             ui.set_failed(true);
             let invalid_query = matches!(err, VelocityError::InvalidQuery(_));
@@ -546,6 +564,7 @@ fn main() -> VelocityResult<()> {
             state.snapshot_revision = None;
             ui.set_search_results(ModelRc::default());
             ui.set_result_summary("".into());
+            ui.set_event_coverage("".into());
             ui.set_can_load_more(false);
             ui.set_loading_next_page(false);
             ui.set_selection_lost(false);
