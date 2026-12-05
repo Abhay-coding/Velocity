@@ -29,6 +29,7 @@ mod locations;
 mod plain_search;
 mod project_search;
 mod query_help;
+mod quick_access;
 mod window_placement;
 
 #[cfg(feature = "desktop-acceptance")]
@@ -441,6 +442,10 @@ fn main() -> VelocityResult<()> {
         state.clone(),
         (!temporary && native.is_some()).then(|| folder_setup::settings_path("saved-searches.toml")).transpose()?,
     );
+    let quick = native.as_ref().map(|provider| {
+        let path = (!temporary).then(|| folder_setup::settings_path("history.toml")).transpose()?;
+        Ok::<_, VelocityError>(quick_access::QuickAccess::wire(&ui, provider.clone(), state.clone(), runtime.handle().clone(), path))
+    }).transpose()?;
 
     let monitor = Rc::new(RefCell::new(None));
     if let Some(native) = &native {
@@ -648,6 +653,7 @@ fn main() -> VelocityResult<()> {
             );
             ui.set_searching(false);
             ui.set_refreshing(false);
+            if text.is_empty() { ui.invoke_refresh_quick(); }
             return;
         }
         ui.set_searching(!refresh);
@@ -963,9 +969,14 @@ fn main() -> VelocityResult<()> {
     for parent in [false, true] {
         let weak = ui.as_weak();
         let state = state.clone();
+        let quick = quick.clone();
         let open = move |id: i32| {
-            let path = state.lock().unwrap().paths.get(id as usize).cloned();
-            if let (Some(ui), Some(path)) = (weak.upgrade(), path) {
+            let result = {
+                let state = state.lock().unwrap();
+                state.paths.get(id as usize).zip(state.page.get(id as usize))
+                    .map(|(path, row)| (path.clone(), row.is_directory))
+            };
+            if let (Some(ui), Some((path, directory))) = (weak.upgrade(), result) {
                 if std::fs::symlink_metadata(&path)
                     .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
                 {
@@ -979,6 +990,9 @@ fn main() -> VelocityResult<()> {
                 };
                 match open_path(target) {
                     Ok(()) => {
+                        if let Some(quick) = quick.as_ref().filter(|_| !parent && !directory) {
+                            quick.record(&ui, target);
+                        }
                         debug!(path = %target.display(), "Opened search result");
                         #[cfg(feature = "desktop-acceptance")]
                         desktop_acceptance::record_open(target);
@@ -1243,6 +1257,7 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
+    ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };

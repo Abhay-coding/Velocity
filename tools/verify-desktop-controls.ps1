@@ -39,6 +39,8 @@ try {
             [IO.File]::Create((Join-Path $healthy $name)).Dispose()
         }
         $downloads = [IO.Directory]::CreateDirectory((Join-Path $healthy 'Downloads')).FullName
+        $notes = [IO.Directory]::CreateDirectory((Join-Path $healthy 'quick-notes')).FullName
+        [IO.File]::WriteAllText((Join-Path $notes 'frequent note.txt'), 'Quick access test file')
         $today = (Get-Date).Date
         $monday = $today.AddDays(-(([int]$today.DayOfWeek + 6) % 7))
         foreach ($name in 'last-week.pdf', 'outside-week.pdf') {
@@ -78,6 +80,7 @@ try {
         $launch.RedirectStandardOutput = $true
         $launch.RedirectStandardError = $true
         $launch.EnvironmentVariables['VELOCITY_CONTROLS_ACCEPTANCE'] = $stage
+        $launch.EnvironmentVariables['VELOCITY_FIXTURE_SID'] = $identity.User.Value
         if ($PhysicalHotkey) { $launch.EnvironmentVariables['VELOCITY_CONTROLS_PHYSICAL_HOTKEY'] = '1' }
         if ($Accessibility) {
             $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'

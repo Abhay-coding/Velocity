@@ -180,6 +180,14 @@ pub struct FolderProvider {
 }
 
 impl FolderProvider {
+    pub fn allows_quick_path(&self, path: &Path, is_directory: bool) -> bool {
+        let state = self.state.read().unwrap();
+        state.status.roots.iter().any(|root| {
+            root.state == RootState::Ready && path.starts_with(&root.root)
+                && !path.ancestors().take_while(|ancestor| ancestor.starts_with(&root.root))
+                    .any(|ancestor| self.exclusions.matches(ancestor, ancestor != path || is_directory))
+        })
+    }
     fn normalize_roots(mut roots: Vec<PathBuf>) -> VelocityResult<Vec<PathBuf>> {
         if roots.iter().any(|path| !path.is_absolute()) {
             return Err(VelocityError::Config(

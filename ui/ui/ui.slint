@@ -142,6 +142,12 @@ struct SavedSearchItem {
     scope_label: string,
 }
 
+struct QuickItem {
+    label: string,
+    path: string,
+    pinned: bool,
+}
+
 struct QueryAction {
     label: string,
     expression: string,
@@ -210,6 +216,14 @@ export component SearchBar inherits Window {
     in property <[SuggestionHighlights]> suggestion-highlights: [];
     in property <string> project-scope;
     in property <[SavedSearchItem]> saved-searches: [];
+    in property <[QuickItem]> quick-items: [];
+    in property <bool> recent-enabled;
+    in property <bool> history-writable;
+    in property <string> quick-message;
+    out property <bool> quick-view: native-backend && query == "" && project-scope == "" && !needs-folder;
+    property <int> quick-selected: -1;
+    changed quick-items => { quick-selected = -1; }
+    changed query => { quick-selected = -1; }
     in property <string> saved-message;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
@@ -281,6 +295,10 @@ export component SearchBar inherits Window {
     in property <string> scope-announcement;
 
     callback search-requested(string, bool);
+    callback refresh-quick();
+    callback quick-action(int, bool);
+    callback recent-action(bool);
+    callback pin-selected(int);
     callback scope-requested(int);
     callback save-search(string);
     callback load-search(int);
@@ -344,6 +362,15 @@ export component SearchBar inherits Window {
             results.content-y -= top + row-height - results.visible-height;
         }
     }
+    function choose-quick(index: int) {
+        if quick-items.length == 0 { return; }
+        quick-selected = clamp(index, 0, quick-items.length - 1);
+        let top = quick-selected * 34px * Theme.text-scale + quick-list.content-y;
+        if top < 0px { quick-list.content-y -= top; }
+        if top + 34px * Theme.text-scale > quick-list.visible-height {
+            quick-list.content-y -= top + 34px * Theme.text-scale - quick-list.visible-height;
+        }
+    }
 
     changed search-results => {
         selected = -1;
@@ -394,6 +421,11 @@ export component SearchBar inherits Window {
                         if event.text == Key.Escape { escape-pressed(); return accept; }
                         if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
                             scope-requested(-1); return accept;
+                        }
+                        if quick-view {
+                            if event.text == Key.DownArrow { choose-quick(quick-selected + 1); return accept; }
+                            if event.text == Key.UpArrow { choose-quick(quick-selected - 1); return accept; }
+                            if event.text == Key.Return && quick-selected >= 0 { quick-action(quick-selected, false); return accept; }
                         }
                         if event.modifiers.control && (event.text == "l" || event.text == "L") {
                             open-path(); return accept;
@@ -495,6 +527,13 @@ export component SearchBar inherits Window {
                 text: "In " + project-scope; color: Theme.muted;
                 font-size: 12px * Theme.text-scale; overflow: elide;
                 accessible-live-region: polite;
+            }
+            if native-backend && has-selection && history-writable: HorizontalLayout {
+                Button { text: "Pin folder"; clicked => { pin-selected(detail.id); input.focus-input(); } }
+            }
+            if quick-message != "" && (quick-view || has-selection): Text {
+                text: quick-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                wrap: word-wrap; accessible-live-region: polite;
             }
             if syntax-open || operator-suggestions.length > 0: QueryActions {
                 actions: operator-suggestions.length > 0 ? operator-suggestions : operator-menu;
@@ -661,7 +700,40 @@ export component SearchBar inherits Window {
                             }
                         }
                     }
-                    if search-results.length == 0: VerticalLayout {
+                    VerticalLayout {
+                        visible: quick-view;
+                        padding: 8px; spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; enabled: history-writable; clicked => { recent-action(true); } }
+                            if recent-enabled: Button { text: "Clear recents"; enabled: history-writable; clicked => { recent-action(false); } }
+                        }
+                        quick-list := ListView {
+                            accessible-role: list; accessible-label: "Pinned folders and recent files";
+                            for item[index] in quick-items: HorizontalLayout {
+                                height: 34px * Theme.text-scale;
+                                spacing: 5px;
+                                Button {
+                                    text: item.label; active: quick-selected == index;
+                                    accessible-name: (item.pinned ? "Pinned folder " : "Recent file ") + item.path;
+                                    clicked => { quick-action(index, false); }
+                                }
+                                Text {
+                                    text: item.path; horizontal-stretch: 1; overflow: elide;
+                                    vertical-alignment: center; font-size: 12px * Theme.text-scale; color: Theme.muted;
+                                }
+                                if item.pinned: Button {
+                                    text: "Unpin"; accessible-name: "Unpin " + item.label;
+                                    clicked => { quick-action(index, true); }
+                                }
+                            }
+                        }
+                        if quick-items.length == 0: Text {
+                            text: "Pin a folder from a search result for quick access.";
+                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                        }
+                    }
+                    if search-results.length == 0 && !quick-view: VerticalLayout {
                         alignment: center; padding: 14px; spacing: 8px;
                         if query == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
                             alignment: center;

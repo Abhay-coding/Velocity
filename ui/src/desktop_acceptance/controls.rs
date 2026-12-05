@@ -132,6 +132,7 @@ async fn verify(
     verify_suggestions(ui, &stage.join("healthy")).await?;
     verify_query_syntax(ui).await?;
     verify_plain_filters(ui).await?;
+    verify_quick_access(ui, stage, &trigger).await?;
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
@@ -764,6 +765,7 @@ pub(super) fn enter_query(ui: &SearchBar, text: &str) {
     key(ui, Key::Control);
     key(ui, "a");
     ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    if text.is_empty() { key(ui, Key::Backspace); }
     for ch in text.chars() {
         key(ui, ch);
     }
@@ -776,6 +778,64 @@ async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> V
         key(&ui, value);
     })
     .await
+}
+
+async fn verify_quick_access(ui: &Weak<SearchBar>, stage: &Path, trigger: &impl Fn() -> io::Result<()>) -> VelocityResult<()> {
+    let directory = stage.join("healthy/quick-notes");
+    let path = directory.join("frequent note.txt");
+    on_ui(ui, |ui| ui.invoke_recent_action(true)).await?;
+    on_ui(ui, |ui| { let _ = ui.hide(); }).await?;
+    take_opened();
+    let start = Instant::now();
+    trigger()?;
+    ui_wait(ui, "the window reopening for a recurring search", |ui| ui.window().is_visible()).await?;
+    search(ui, "frequent note").await?;
+    ui_wait(ui, "the recurring file", |ui| ui.get_detail().name == "frequent note.txt").await?;
+    on_ui(ui, |ui| ui.invoke_pin_selected(ui.get_detail().id)).await?;
+    press(ui, Key::Return).await?;
+    expect_opened(&path).await?;
+    let regular = start.elapsed().as_millis();
+    search(ui, "").await?;
+    ui_wait(ui, "the pinned folder and recent file", |ui| ui.get_quick_items().row_count() == 2).await?;
+    on_ui(ui, |ui| { let _ = ui.hide(); }).await?;
+    take_opened();
+    let start = Instant::now();
+    trigger()?;
+    ui_wait(ui, "the window reopening with recents", |ui| ui.window().is_visible() && ui.get_quick_items().row_count() == 2).await?;
+    press(ui, Key::DownArrow).await?;
+    press(ui, Key::DownArrow).await?;
+    press(ui, Key::Return).await?;
+    expect_opened(&path).await?;
+    println!("Recurring file opened in {regular} ms through search and {} ms through recents", start.elapsed().as_millis());
+
+    let trustee = format!("*{}", std::env::var("VELOCITY_FIXTURE_SID").map_err(|error| failure(&error.to_string()))?);
+    let permission = std::process::Command::new("icacls.exe").arg(&path).arg("/deny").arg(format!("{trustee}:(R)")).output()?;
+    if !permission.status.success() { return Err(failure("Could not deny read access on the fixture")); }
+    on_ui(ui, |ui| ui.invoke_refresh_quick()).await?;
+    let restricted = ui_wait(ui, "a restricted file leaving recents", |ui| {
+        ui.get_quick_items().row_count() == 1 && ui.get_quick_items().row_data(0).is_some_and(|row| row.pinned)
+    }).await;
+    let restore = std::process::Command::new("icacls.exe").arg(&path).arg("/remove:d").arg(&trustee).output()?;
+    if !restore.status.success() { return Err(failure("Could not restore fixture read access")); }
+    restricted?;
+    fs::remove_file(&path)?;
+    on_ui(ui, |ui| ui.invoke_refresh_quick()).await?;
+    ui_wait(ui, "a deleted file leaving recents", |ui| {
+        ui.get_quick_items().row_count() == 1 && ui.get_quick_items().row_data(0).is_some_and(|row| row.pinned)
+    }).await?;
+    let moved = stage.join("offline-quick-notes");
+    fs::rename(&directory, &moved)?;
+    ui_wait(ui, "a folder becoming unavailable", |ui| ui.get_quick_items().row_count() == 0).await?;
+    fs::rename(moved, directory)?;
+    ui_wait(ui, "the pin returning when its folder is available", |ui| ui.get_quick_items().row_count() == 1).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_quick_action(0, true);
+        ui.invoke_recent_action(false);
+        ui.invoke_recent_action(true);
+    }).await?;
+    ui_wait(ui, "recents cleared and disabled", |ui| !ui.get_recent_enabled() && ui.get_quick_items().row_count() == 0).await?;
+    println!("Quick access hid restricted, deleted, and unavailable entries");
+    Ok(())
 }
 
 async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {

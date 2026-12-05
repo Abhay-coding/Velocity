@@ -70,6 +70,8 @@ Open **Syntax** to insert an operator. Velocity suggests likely corrections as y
 
 Try `PDFs in Downloads modified last week`. Velocity previews the filters and their local dates. Press **Enter** or choose **Apply filters** to run and edit the resulting query. You can also enter `modified:2026-12-01..2026-12-05` directly. The dates are inclusive and use the file's actual last modification time.
 
+Choose **Pin folder** from a result to add its folder to the blank search screen. **Enable recents** adds files opened from Velocity. Turn recents off or clear them at any time. Pins and recent files are stored locally in `history.toml` beside the executable, and unavailable paths are hidden.
+
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
