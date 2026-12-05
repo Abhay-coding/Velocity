@@ -25,6 +25,8 @@ mod config_recovery;
 mod desktop_appearance;
 mod folder_setup;
 mod hotkey;
+mod launcher;
+mod launcher_catalog;
 mod locations;
 mod plain_search;
 mod project_search;
@@ -293,6 +295,13 @@ enum OpenError {
 }
 
 fn open_path(path: &Path) -> Result<(), OpenError> {
+    if !path.is_absolute() {
+        return Err(OpenError::Other("Result has no absolute path".into()));
+    }
+    shell_open(path.as_os_str())
+}
+
+fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
     extern "system" {
@@ -305,10 +314,7 @@ fn open_path(path: &Path) -> Result<(), OpenError> {
             show: i32,
         ) -> isize;
     }
-    if !path.is_absolute() {
-        return Err(OpenError::Other("Result has no absolute path".into()));
-    }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let wide: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
     let status = unsafe {
         ShellExecuteW(
             0,
@@ -446,6 +452,7 @@ fn main() -> VelocityResult<()> {
         let path = (!temporary).then(|| folder_setup::settings_path("history.toml")).transpose()?;
         Ok::<_, VelocityError>(quick_access::QuickAccess::wire(&ui, provider.clone(), state.clone(), runtime.handle().clone(), path))
     }).transpose()?;
+    let launcher = quick.as_ref().map(|quick| launcher::Launcher::wire(&ui, quick.clone(), runtime.handle().clone()));
 
     let monitor = Rc::new(RefCell::new(None));
     if let Some(native) = &native {
@@ -580,7 +587,8 @@ fn main() -> VelocityResult<()> {
     let typing_run = acceptance.clone();
     ui.on_search_requested(move |text, refresh| {
         let Some(ui) = weak.upgrade() else { return };
-        if !refresh { query_help::update(&ui, text.as_str()); }
+        let launcher_text = launcher.as_ref().and_then(|_| text.trim_start().strip_prefix('>'));
+        if !refresh { query_help::update(&ui, if launcher_text.is_some() { "" } else { text.as_str() }); }
         let edited = Instant::now();
         let generation = ui.get_search_generation().wrapping_add(1);
         ui.set_search_generation(generation);
@@ -610,6 +618,13 @@ fn main() -> VelocityResult<()> {
         ui.set_search_retry(false);
         ui.set_translated_query("".into());
         ui.set_translation_note("".into());
+        ui.set_launcher_view(launcher_text.is_some());
+        if let Some((launcher, query)) = launcher.as_ref().zip(launcher_text) {
+            ui.set_refreshing(false);
+            ui.set_status_text("".into());
+            launcher.search(&ui, query, generation);
+            return;
+        }
         if ui.get_needs_folder() {
             ui.set_searching(false);
             ui.set_refreshing(false);

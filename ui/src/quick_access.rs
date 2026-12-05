@@ -25,6 +25,8 @@ const LIMIT: usize = 12;
 #[serde(default)]
 pub(crate) struct History {
     pub(crate) recent_enabled: bool,
+    pub(crate) launcher_enabled: bool,
+    pub(crate) launch_usage: Vec<crate::launcher::Usage>,
     pins: Vec<PathBuf>,
     recent: Vec<PathBuf>,
 }
@@ -116,8 +118,18 @@ impl QuickAccess {
             if !toggle || !next.recent_enabled {
                 next.recent.clear();
             }
+            if !next.recent_enabled {
+                next.launch_usage.clear();
+            }
             if controls.persist(&ui, next) {
                 controls.refresh(&ui, true);
+            }
+        });
+        let weak_ui = ui.as_weak();
+        let recents = access.clone();
+        ui.on_recent_opened(move |path| {
+            if let Some(ui) = weak_ui.upgrade() {
+                recents.record(&ui, Path::new(path.as_str()));
             }
         });
         let weak_ui = ui.as_weak();
@@ -152,6 +164,11 @@ impl QuickAccess {
                     }
                     match open_path(&path) {
                         Ok(()) => {
+                            if !item.pinned {
+                                if let Some(text) = path.to_str() {
+                                    ui.invoke_recent_opened(text.into());
+                                }
+                            }
                             #[cfg(feature = "desktop-acceptance")]
                             crate::desktop_acceptance::record_open(&path);
                         }
@@ -270,7 +287,12 @@ fn load(path: &Path) -> VelocityResult<History> {
         toml::from_str(&text).map_err(|error| VelocityError::Config(error.to_string()))?;
     if !history.recent_enabled {
         history.recent.clear();
+        history.launch_usage.clear();
     }
+    if !history.launcher_enabled {
+        history.launch_usage.clear();
+    }
+    crate::launcher::prune(&mut history.launch_usage);
     for paths in [&mut history.pins, &mut history.recent] {
         paths.retain(|path| path.is_absolute());
         paths.truncate(LIMIT);
@@ -294,7 +316,8 @@ mod tests {
 
     #[test]
     fn pinned_paths_persist_with_recents_disabled() {
-        let path = std::env::temp_dir().join(format!("velocity-history-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("velocity-history-{}.toml", std::process::id()));
         let history = History {
             pins: vec![PathBuf::from(r"C:\Work")],
             recent: vec![PathBuf::from(r"C:\Work\Notes.txt")],

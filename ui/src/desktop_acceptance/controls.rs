@@ -37,6 +37,11 @@ use super::{failure, key, on_ui};
 use crate::SearchBar;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn record_launcher(title: &str) {
+    LAUNCHED.lock().unwrap().push(title.to_owned());
+}
 
 pub(crate) fn record_open(path: &Path) {
     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some()
@@ -133,6 +138,7 @@ async fn verify(
     verify_query_syntax(ui).await?;
     verify_plain_filters(ui).await?;
     verify_quick_access(ui, stage, &trigger).await?;
+    verify_launcher(ui).await?;
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
@@ -780,6 +786,68 @@ async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> V
     .await
 }
 
+async fn verify_launcher(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    search(ui, "> board").await?;
+    ui_wait(ui, "the launcher off by default", |ui| {
+        !ui.get_launcher_enabled() && ui.get_launcher_items().row_count() == 0
+    }).await?;
+    on_ui(ui, |ui| ui.invoke_launcher_setting(true)).await?;
+    ui_wait(ui, "the two fixture bookmarks", |ui| {
+        ui.get_launcher_items().row_count() == 2
+            && ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Board Alpha")
+    }).await?;
+    search(ui, "").await?;
+    on_ui(ui, |ui| ui.invoke_recent_action(true)).await?;
+    search(ui, "> board").await?;
+    ui_wait(ui, "the two bookmarks before learning", |ui| ui.get_launcher_items().row_count() == 2).await?;
+    press(ui, Key::Return).await?;
+    if !LAUNCHED.lock().unwrap().is_empty() {
+        return Err(failure("The launcher opened an item without a selection"));
+    }
+    press(ui, Key::DownArrow).await?;
+    press(ui, Key::DownArrow).await?;
+    press(ui, Key::Return).await?;
+    ui_wait(ui, "a repeated query ranking the selected bookmark first", |ui| {
+        ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Board Beta")
+    }).await?;
+    if std::mem::take(&mut *LAUNCHED.lock().unwrap()) != ["Board Beta"] {
+        return Err(failure("The launcher did not route the selected bookmark"));
+    }
+    search(ui, "> boa").await?;
+    ui_wait(ui, "launch frequency affecting another matching query", |ui| {
+        ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Board Beta")
+    }).await?;
+    on_ui(ui, |ui| ui.invoke_launcher_setting(false)).await?;
+    ui_wait(ui, "default launcher order returning after reset", |ui| {
+        ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Board Alpha")
+    }).await?;
+    search(ui, "> display").await?;
+    ui_wait(ui, "a Windows Settings entry", |ui| {
+        ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Display settings")
+    }).await?;
+    search(ui, "> fixture app").await?;
+    ui_wait(ui, "an installed shortcut entry", |ui| {
+        ui.get_launcher_items().row_data(0).is_some_and(|row| row.title == "Fixture App")
+    }).await?;
+    press(ui, Key::DownArrow).await?;
+    press(ui, Key::Return).await?;
+    if std::mem::take(&mut *LAUNCHED.lock().unwrap()) != ["Fixture App"] {
+        return Err(failure("Windows Shell did not open the fixture app shortcut"));
+    }
+    search(ui, "report-needle").await?;
+    on_ui(ui, |ui| ui.invoke_filter_requested(1)).await?;
+    ui_wait(ui, "the file-only search remaining separate from the launcher", |ui| {
+        !ui.get_launcher_view() && ui.get_result_summary() == "1 result" && ui.get_detail().name == "report-needle.txt"
+    }).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_filter_requested(0);
+        ui.invoke_recent_action(true);
+        ui.invoke_launcher_setting(true);
+    }).await?;
+    println!("Launcher found apps, Settings and web bookmarks, learned an explicit selection, and reset ranking");
+    Ok(())
+}
+
 async fn verify_quick_access(ui: &Weak<SearchBar>, stage: &Path, trigger: &impl Fn() -> io::Result<()>) -> VelocityResult<()> {
     let directory = stage.join("healthy/quick-notes");
     let path = directory.join("frequent note.txt");
@@ -886,10 +954,18 @@ async fn verify_query_syntax(ui: &Weak<SearchBar>) -> VelocityResult<()> {
         let action = ui.get_operator_suggestions().row_data(0).unwrap();
         ui.invoke_restore_search(action.expression, ui.get_result_filter());
     }).await?;
-    ui_wait(ui, "only the PDF in the project without drafts", |ui| {
+    let corrected = ui_wait(ui, "only the PDF in the project without drafts", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
             && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
-    }).await?;
+    }).await;
+    if corrected.is_err() {
+        let details = on_ui(ui, |ui| format!(
+            "summary = {}, selected = {}, filters = {}, focus = {}, status = {}",
+            ui.get_result_summary(), ui.get_detail().name, ui.get_query_filters().row_count(),
+            ui.get_query_focused(), ui.get_status_text()
+        )).await?;
+        return Err(failure(&format!("The corrected filter did not settle. {details}")));
+    }
     println!("Recovered from a mistyped search operator in {} ms", start.elapsed().as_millis());
     on_ui(ui, |ui| {
         let action = ui.get_query_filters().iter().find(|action| action.label == "Exclude draft").unwrap();

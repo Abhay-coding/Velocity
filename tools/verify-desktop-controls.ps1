@@ -41,6 +41,16 @@ try {
         $downloads = [IO.Directory]::CreateDirectory((Join-Path $healthy 'Downloads')).FullName
         $notes = [IO.Directory]::CreateDirectory((Join-Path $healthy 'quick-notes')).FullName
         [IO.File]::WriteAllText((Join-Path $notes 'frequent note.txt'), 'Quick access test file')
+        $launcherApps = [IO.Directory]::CreateDirectory((Join-Path $stage 'launcher/apps')).FullName
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut((Join-Path $launcherApps 'Fixture App.lnk'))
+        $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32/cmd.exe'
+        $shortcut.Arguments = '/d /c exit'
+        $shortcut.WorkingDirectory = $env:SystemRoot
+        $shortcut.WindowStyle = 7
+        $shortcut.Save()
+        $bookmarks = '{"roots":{"bookmark_bar":{"children":[{"name":"Board Alpha","type":"url","url":"https://example.com/alpha"},{"name":"Board Beta","type":"url","url":"https://example.com/beta"},{"name":"Board Unsafe","type":"url","url":"javascript:alert(1)"}]}}}'
+        [IO.File]::WriteAllText((Join-Path $stage 'launcher/Bookmarks'), $bookmarks)
         $today = (Get-Date).Date
         $monday = $today.AddDays(-(([int]$today.DayOfWeek + 6) % 7))
         foreach ($name in 'last-week.pdf', 'outside-week.pdf') {

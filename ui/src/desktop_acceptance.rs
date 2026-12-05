@@ -27,7 +27,7 @@ use crate::SearchBar;
 
 mod controls;
 mod typing_comparison;
-pub(crate) use controls::{record_open, start_controls};
+pub(crate) use controls::{record_launcher, record_open, start_controls};
 
 const PREFIX: &str = "report";
 const SUFFIX: &str = "-needle";

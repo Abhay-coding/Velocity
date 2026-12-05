@@ -148,6 +148,11 @@ struct QuickItem {
     pinned: bool,
 }
 
+struct LaunchItem {
+    title: string,
+    description: string,
+}
+
 struct QueryAction {
     label: string,
     expression: string,
@@ -217,6 +222,12 @@ export component SearchBar inherits Window {
     in property <string> project-scope;
     in property <[SavedSearchItem]> saved-searches: [];
     in property <[QuickItem]> quick-items: [];
+    in property <[LaunchItem]> launcher-items: [];
+    in property <bool> launcher-enabled;
+    in property <bool> launcher-view;
+    in property <string> launcher-message;
+    property <int> launcher-selected: -1;
+    changed launcher-items => { launcher-selected = -1; }
     in property <bool> recent-enabled;
     in property <bool> history-writable;
     in property <string> quick-message;
@@ -298,7 +309,10 @@ export component SearchBar inherits Window {
     callback refresh-quick();
     callback quick-action(int, bool);
     callback recent-action(bool);
+    callback recent-opened(string);
     callback pin-selected(int);
+    callback launcher-setting(bool);
+    callback launch-item(int);
     callback scope-requested(int);
     callback save-search(string);
     callback load-search(int);
@@ -371,6 +385,16 @@ export component SearchBar inherits Window {
             quick-list.content-y -= top + 34px * Theme.text-scale - quick-list.visible-height;
         }
     }
+    function choose-launcher(index: int) {
+        if launcher-items.length == 0 { return; }
+        launcher-selected = clamp(index, 0, launcher-items.length - 1);
+        let row-size = 34px * Theme.text-scale;
+        let top = launcher-selected * row-size + launcher-list.content-y;
+        if top < 0px { launcher-list.content-y -= top; }
+        if top + row-size > launcher-list.visible-height {
+            launcher-list.content-y -= top + row-size - launcher-list.visible-height;
+        }
+    }
 
     changed search-results => {
         selected = -1;
@@ -426,6 +450,14 @@ export component SearchBar inherits Window {
                             if event.text == Key.DownArrow { choose-quick(quick-selected + 1); return accept; }
                             if event.text == Key.UpArrow { choose-quick(quick-selected - 1); return accept; }
                             if event.text == Key.Return && quick-selected >= 0 { quick-action(quick-selected, false); return accept; }
+                        }
+                        if launcher-view {
+                            if event.text == Key.DownArrow { choose-launcher(launcher-selected + 1); return accept; }
+                            if event.text == Key.UpArrow { choose-launcher(launcher-selected - 1); return accept; }
+                            if event.text == Key.Return {
+                                if launcher-selected >= 0 { launch-item(launcher-selected); }
+                                return accept;
+                            }
                         }
                         if event.modifiers.control && (event.text == "l" || event.text == "L") {
                             open-path(); return accept;
@@ -484,6 +516,7 @@ export component SearchBar inherits Window {
             HorizontalLayout {
                 spacing: 5px;
                 for label[index] in ["All", "Files", "Folders"]: Button {
+                    visible: !launcher-view;
                     text: label;
                     filter: true;
                     active: result-filter == index;
@@ -510,7 +543,7 @@ export component SearchBar inherits Window {
                 if native-backend && !needs-folder: Button { text: "Manage folders"; clicked => { folders-open = !folders-open; } }
             }
 
-            if native-backend && !needs-folder: HorizontalLayout {
+            if native-backend && !needs-folder && !launcher-view: HorizontalLayout {
                 spacing: 5px;
                 if has-selection: Button { text: "Search here"; clicked => { scope-requested(detail.id); } }
                 Button { text: "Saved"; accessible-name: "Saved searches"; clicked => { saved-open = !saved-open; } }
@@ -523,7 +556,7 @@ export component SearchBar inherits Window {
                     accessible-live-region: polite;
                 }
             }
-            if !wide && project-scope != "": Text {
+            if !wide && project-scope != "" && !launcher-view: Text {
                 text: "In " + project-scope; color: Theme.muted;
                 font-size: 12px * Theme.text-scale; overflow: elide;
                 accessible-live-region: polite;
@@ -708,6 +741,16 @@ export component SearchBar inherits Window {
                             Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; enabled: history-writable; clicked => { recent-action(true); } }
                             if recent-enabled: Button { text: "Clear recents"; enabled: history-writable; clicked => { recent-action(false); } }
                         }
+                        HorizontalLayout {
+                            Button {
+                                text: launcher-enabled ? "Launcher" : "Enable launcher";
+                                enabled: history-writable;
+                                clicked => {
+                                    if launcher-enabled { restore-search(">", result-filter); }
+                                    else { launcher-setting(true); }
+                                }
+                            }
+                        }
                         quick-list := ListView {
                             accessible-role: list; accessible-label: "Pinned folders and recent files";
                             for item[index] in quick-items: HorizontalLayout {
@@ -733,7 +776,43 @@ export component SearchBar inherits Window {
                             color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
                         }
                     }
-                    if search-results.length == 0 && !quick-view: VerticalLayout {
+                    VerticalLayout {
+                        visible: launcher-view;
+                        padding: 8px; spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Button {
+                                text: launcher-enabled ? "Turn off launcher" : "Enable launcher";
+                                enabled: history-writable;
+                                clicked => { launcher-setting(true); }
+                            }
+                            if launcher-enabled && recent-enabled: Button {
+                                text: "Reset ranking"; enabled: history-writable;
+                                clicked => { launcher-setting(false); input.focus-input(); }
+                            }
+                        }
+                        if launcher-message != "": Text {
+                            text: launcher-message; color: Theme.muted; wrap: word-wrap;
+                            font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                        }
+                        launcher-list := ListView {
+                            accessible-role: list; accessible-label: "Launcher results";
+                            for item[index] in launcher-items: HorizontalLayout {
+                                height: 34px * Theme.text-scale;
+                                spacing: 5px;
+                                Button {
+                                    text: item.title; active: launcher-selected == index;
+                                    accessible-name: item.title + ", " + item.description;
+                                    clicked => { launch-item(index); }
+                                }
+                                Text {
+                                    text: item.description; horizontal-stretch: 1; overflow: elide;
+                                    vertical-alignment: center; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                }
+                            }
+                        }
+                    }
+                    if search-results.length == 0 && !quick-view && !launcher-view: VerticalLayout {
                         alignment: center; padding: 14px; spacing: 8px;
                         if query == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
                             alignment: center;
