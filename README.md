@@ -102,6 +102,8 @@ Folder choices made in the UI are stored separately. For an offline location, ch
 
 The default index scans your chosen folders at startup and skips junctions. On a whole local NTFS drive, `search.ntfs_snapshots = true` can reuse a saved snapshot in `%LOCALAPPDATA%\Velocity\index` and replay changes from the drive journal. Velocity checks current directory access before serving restored results and falls back to folder indexing if it can’t read the volume or journal.
 
+With NTFS journal indexing active, search can find a file by a previous filename after a verified rename within the same folder. The result shows the current filename and a **Previously named** label. Velocity keeps up to 256 previous names per drive for the current session and drops ambiguous names when they are reused or the journal can no longer verify them. Type, extension, and path filters apply to the current file.
+
 </details>
 
 <details>

@@ -475,6 +475,7 @@ impl IndexProvider for MftProvider {
             .take(query.max_results)
             .map(|f| SearchResult {
                 name: f.name.clone(),
+                previous_name: None,
                 path: f.path.clone(),
                 size: Some(f.size),
                 modified: Some(f.modified),

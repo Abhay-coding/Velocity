@@ -112,6 +112,7 @@ fn update_page(
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
             name: result.name.into(),
+            previous_name: result.previous_name.unwrap_or_default().into(),
             path: result.path.to_string_lossy().into_owned().into(),
             location: result
                 .path

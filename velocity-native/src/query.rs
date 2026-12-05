@@ -90,4 +90,10 @@ impl Term {
             Self::Kind { directory } => is_directory == *directory,
         }
     }
+
+    #[cfg(windows)]
+    pub(crate) fn matches_previous_name(&self, old_name: &str, current_name: &str, current_path: &str) -> bool {
+        let name = if matches!(self, Self::Name(_)) { old_name } else { current_name };
+        self.matches(name, current_path, false)
+    }
 }

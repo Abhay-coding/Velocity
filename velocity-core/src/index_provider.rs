@@ -32,6 +32,8 @@ impl SearchKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
     pub path: PathBuf,
     pub size: Option<u64>,
     pub modified: Option<u64>, // Unix timestamp

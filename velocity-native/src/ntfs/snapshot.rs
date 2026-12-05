@@ -24,7 +24,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{invalid, Checkpoint, Namespace, Reader};
+use super::{invalid, Checkpoint, Namespace, Reader, Record};
 use crate::{
     folder::{make_entry, Exclusions},
     windows::Handle,
@@ -32,6 +32,9 @@ use crate::{
 };
 
 pub(crate) mod disk;
+mod previous_names;
+
+use previous_names::{PreviousNames, RenameEvents};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedLink {
@@ -49,6 +52,7 @@ pub struct ScopedSnapshot {
     pub enumeration_batches: usize,
     pub hard_link_aliases: usize,
     links: Arc<Vec<ScopedLink>>,
+    pub(crate) previous_names: PreviousNames,
 }
 
 impl ScopedSnapshot {
@@ -130,6 +134,7 @@ pub(crate) fn capture(
         enumeration_batches,
         hard_link_aliases: alias_count(&links),
         links,
+        previous_names: PreviousNames::default(),
     };
     if let Some((next, updated_coverage)) = advance(
         &reader,
@@ -143,6 +148,7 @@ pub(crate) fn capture(
         *coverage = updated_coverage;
         snapshot = next;
     }
+    snapshot.previous_names = PreviousNames::default();
     Ok(snapshot)
 }
 
@@ -225,6 +231,11 @@ fn advance(
             };
         coverage.entries = links.len() as u64;
         next.hard_link_aliases = aliases;
+        if validate_scope || changes.scope {
+            next.previous_names = PreviousNames::default();
+        } else {
+            next.previous_names.reconcile(&next.links, &links, changes.names, exclusions);
+        }
         next.links = links;
         changes = read(&mut next.checkpoint)?;
     }
@@ -243,6 +254,7 @@ fn advance(
 struct Changes {
     scope: bool,
     parents: HashSet<u64>,
+    names: RenameEvents,
 }
 
 impl Changes {
@@ -280,6 +292,7 @@ fn read_changes(
             } else if name_changed && !changes.scope {
                 changes.parents.insert(record.parent_id);
                 changes.scope = changes.parents.len() > 32;
+                changes.names.record(record);
             }
         }
         let reached_end = next.next_usn >= end || next == *checkpoint;

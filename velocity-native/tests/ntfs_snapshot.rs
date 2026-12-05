@@ -177,6 +177,76 @@ async fn wait_for_walk(
     .expect("journal projection did not converge to the independent directory walk")
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires an elevated disposable NTFS volume and its fixture SID"]
+async fn finds_previous_names_only_while_the_current_file_is_accessible() {
+    let root = PathBuf::from(std::env::var_os("VELOCITY_NTFS_VOLUME_A").unwrap());
+    let trustee = std::env::var("VELOCITY_NTFS_TRUSTEE").unwrap();
+    let exclusions = [
+        "**/System Volume Information/**".into(),
+        "**/$RECYCLE.BIN/**".into(),
+        "**/excluded/**".into(),
+    ];
+    let directory = root.join("fixture/alpha");
+    let original = directory.join("previous-name-original.txt");
+    let intermediate = directory.join("previous-name-intermediate.txt");
+    let current = directory.join("previous-name-current.pdf");
+    fs::write(&original, "rename me").unwrap();
+    let provider = Arc::new(FolderProvider::new(vec![root.clone()], &exclusions)
+        .unwrap().with_ntfs_snapshots(1024));
+    let monitor = provider.start_monitor();
+    let initial = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(snapshot) = provider.status().roots[0].ntfs.clone() {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+
+    fs::rename(&original, &intermediate).unwrap();
+    let first = wait_for_walk(&provider, &root, &initial).await;
+    let rows = provider.search(query("previous-name-original")).await.unwrap().results;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, intermediate);
+    assert_eq!(rows[0].previous_name.as_deref(), Some("previous-name-original.txt"));
+    fs::rename(&intermediate, &current).unwrap();
+    let second = wait_for_walk(&provider, &root, &first).await;
+    for old in ["previous-name-original", "previous-name-intermediate"] {
+        let rows = provider.search(query(&format!("{old} ext:pdf"))).await.unwrap().results;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, current);
+    }
+    assert_eq!(provider.search(query("previous-name-original ext:txt")).await.unwrap().total_count, Some(0));
+
+    fs::write(&original, "a different file").unwrap();
+    let reused = wait_for_walk(&provider, &root, &second).await;
+    let rows = provider.search(query("previous-name-original")).await.unwrap().results;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, original);
+    assert!(rows[0].previous_name.is_none());
+    assert!(Command::new("icacls.exe").arg(&current).arg("/deny")
+        .arg(format!("{trustee}:(R)")).output().unwrap().status.success());
+    assert_eq!(provider.search(query("previous-name-intermediate")).await.unwrap().total_count, Some(0));
+    let denied = wait_for_walk(&provider, &root, &reused).await;
+    assert!(Command::new("icacls.exe").arg(&current).arg("/remove:d")
+        .arg(&trustee).output().unwrap().status.success());
+    let allowed = wait_for_walk(&provider, &root, &denied).await;
+    assert_eq!(provider.search(query("previous-name-intermediate")).await.unwrap().total_count, Some(0));
+
+    let latest = directory.join("previous-name-latest.pdf");
+    fs::rename(&current, &latest).unwrap();
+    let renamed = wait_for_walk(&provider, &root, &allowed).await;
+    assert_eq!(provider.search(query("previous-name-current")).await.unwrap().results[0].path, latest);
+    fs::rename(&latest, root.join("fixture/excluded/previous-name-latest.pdf")).unwrap();
+    wait_for_walk(&provider, &root, &renamed).await;
+    assert_eq!(provider.search(query("previous-name-current")).await.unwrap().total_count, Some(0));
+
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
+    println!("previous-name lookup passed two renames, reuse, revoked access, and a move out of scope");
+}
+
 fn query(text: &str) -> SearchQuery {
     SearchQuery {
         text: text.into(),

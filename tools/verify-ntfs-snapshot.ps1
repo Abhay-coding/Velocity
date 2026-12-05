@@ -124,6 +124,8 @@ try {
             $env:VELOCITY_NTFS_TRUSTEE = '*' + $identity.User.Value
             cargo test --locked -p velocity-native --test ntfs_snapshot tails_ntfs_journal_and_matches_a_fresh_walk -- --ignored --nocapture
             if ($LASTEXITCODE) { throw "NTFS journal acceptance exited with code $LASTEXITCODE." }
+            cargo test --locked -p velocity-native --test ntfs_snapshot finds_previous_names_only_while_the_current_file_is_accessible -- --ignored --nocapture
+            if ($LASTEXITCODE) { throw "NTFS previous-name acceptance exited with code $LASTEXITCODE." }
             cargo test --locked -p velocity-native --lib catches_changes_during_projection_and_replays_idempotently -- --ignored --nocapture
             if ($LASTEXITCODE) { throw "NTFS catch-up acceptance exited with code $LASTEXITCODE." }
         }

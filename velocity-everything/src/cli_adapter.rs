@@ -192,6 +192,7 @@ impl EverythingCliAdapter {
 
             results.push(SearchResult {
                 name,
+                previous_name: None,
                 path,
                 size,
                 modified,

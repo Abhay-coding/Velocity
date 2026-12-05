@@ -129,6 +129,7 @@ export component ConfigRecovery inherits Window {
 }
 
 struct SearchResultItem {
+    previous_name: string,
     id: int,
     name: string,
     path: string,
@@ -217,14 +218,15 @@ export component SearchBar inherits Window {
         native-backend && empty-retry-root >= 0 && !index-paused && (!failed || search-retry) ? "Retry unavailable folder" :
         native-backend && (empty-skipped-root || empty-paused-root) && !failed ? "Manage folders" :
         !failed ? "Edit search" : "";
-    out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", path: "", location: "", size: "", modified: "", is_directory: false};
+    out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", previous_name: "", path: "", location: "", size: "", modified: "", is_directory: false};
     property <bool> path-open;
     out property <string> revealed-path: path-open && has-selection ? detail.path : "";
     changed has-selection => { if !has-selection && path-open { close-path(); } }
     out property <string> result-position: has-selection && position-total != "" ?
         "Result " + (selected + 1) + " of " + position-total : "";
     out property <string> selection-announcement: has-selection ?
-        (result-position != "" ? result-position : "Selected result") + ", " + detail.name + ", " + detail.location : "";
+        (result-position != "" ? result-position : "Selected result") + ", " + detail.name + ", " + detail.location
+            + (detail.previous_name == "" ? "" : ", Previously named " + detail.previous_name) : "";
     in property <string> scope-announcement;
 
     callback search-requested(string, bool);
@@ -434,7 +436,8 @@ export component SearchBar inherits Window {
                             height: row-height;
                             background: selected == index ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
                             accessible-role: list-item;
-                            accessible-label: item.name + ", " + item.path;
+                            accessible-label: item.name + ", " + item.path
+                                + (item.previous_name == "" ? "" : ", Previously named " + item.previous_name);
                             accessible-item-selected: selected == index;
                             Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: selected == index ? Theme.accent : transparent; }
                             HorizontalLayout {
@@ -448,16 +451,26 @@ export component SearchBar inherits Window {
                                     Text {
                                         x: 0px;
                                         width: wide ? table.name-column : parent.width;
-                                        height: wide ? parent.height : 20px * Theme.text-scale;
+                                        height: wide && item.previous_name == "" ? parent.height : 20px * Theme.text-scale;
                                         y: wide ? 0px : 2px;
                                         text: item.name; color: selected == index ? Theme.selection-ink : Theme.ink; font-weight: selected == index ? 650 : 500;
                                         font-size: 14px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
                                     Text {
                                         x: wide ? table.name-column + 12px : 0px;
-                                        y: wide ? 0px : 20px * Theme.text-scale;
+                                        y: wide && item.previous_name == "" ? 0px : 20px * Theme.text-scale;
                                         width: max(0px, parent.width - self.x);
-                                        height: wide ? parent.height : 18px * Theme.text-scale;
+                                        height: wide && item.previous_name == "" ? parent.height : 16px * Theme.text-scale;
+                                        text: item.previous_name == "" ? item.location :
+                                            wide ? "Previously named " + item.previous_name :
+                                            "Previously named " + item.previous_name + "  ·  " + item.location;
+                                        color: selected == index ? Theme.selection-ink : Theme.muted;
+                                        font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide;
+                                    }
+                                    if wide && item.previous_name != "": Text {
+                                        x: table.name-column + 12px;
+                                        width: max(0px, parent.width - self.x);
+                                        height: 20px * Theme.text-scale;
                                         text: item.location; color: selected == index ? Theme.selection-ink : Theme.muted;
                                         font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
@@ -527,6 +540,10 @@ export component SearchBar inherits Window {
                     VerticalLayout {
                         padding: 14px; spacing: 8px; alignment: start;
                         Text { text: detail.name; font-size: 16px * Theme.text-scale; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
+                        if detail.previous_name != "": Text {
+                            text: "Previously named " + detail.previous_name;
+                            color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide;
+                        }
                         Text {
                             text: detail.is_directory ? "Folder" : detail.size != "" && detail.size != "Unknown size" ? "File  ·  " + detail.size : "File";
                             font-size: 13px * Theme.text-scale; color: Theme.muted;

@@ -67,7 +67,7 @@ async fn verify_ntfs(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
         }
         on_ui(ui, |ui| {
             ui.invoke_focus_search();
-            for ch in "desktop-journal".chars() {
+            for ch in "desktop-journal-old".chars() {
                 key(&ui, ch);
             }
         })
@@ -75,14 +75,14 @@ async fn verify_ntfs(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
     })
     .await
     .map_err(|_| failure("The desktop did not publish its NTFS snapshot"))??;
-    let revision = wait_for_row(ui, old, None).await?;
+    let revision = wait_for_row(ui, old, None, "").await?;
     fs::rename(before, &after).map_err(|error| failure(&error.to_string()))?;
     let old_name = after.join("desktop-journal-old.txt");
-    let revision = wait_for_row(ui, old_name.clone(), Some(revision)).await?;
+    let revision = wait_for_row(ui, old_name.clone(), Some(revision), "").await?;
     let new_name = after.join("desktop-journal-new.txt");
     fs::rename(old_name, &new_name).map_err(|error| failure(&error.to_string()))?;
-    wait_for_row(ui, new_name, Some(revision)).await?;
-    println!("NTFS desktop query refreshed after both directory and file renames");
+    wait_for_row(ui, new_name, Some(revision), "desktop-journal-old.txt").await?;
+    println!("NTFS desktop query followed a directory move and showed the previous filename after a rename");
     Ok(())
 }
 
@@ -90,6 +90,7 @@ async fn wait_for_row(
     ui: &Weak<SearchBar>,
     expected: PathBuf,
     previous: Option<i32>,
+    previous_name: &'static str,
 ) -> VelocityResult<i32> {
     let expected = Arc::new(expected);
     timeout(Duration::from_secs(20), async {
@@ -103,7 +104,8 @@ async fn wait_for_row(
                     && rows.row_count() == 1
                     && rows
                         .row_data(0)
-                        .is_some_and(|row| Path::new(row.path.as_str()) == expected.as_path()))
+                        .is_some_and(|row| Path::new(row.path.as_str()) == expected.as_path()
+                            && row.previous_name.as_str() == previous_name))
                 .then_some(generation)
             })
             .await?;

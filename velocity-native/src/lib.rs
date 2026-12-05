@@ -48,6 +48,7 @@ impl Entry {
             .map(|ext| ext.to_string_lossy().to_lowercase());
         SearchResult {
             name: self.name.to_string_lossy().into_owned(),
+            previous_name: None,
             path,
             size: None,
             modified: None,
@@ -126,7 +127,7 @@ impl RootCoverage {
         }
         #[cfg(windows)]
         if let (Some(current), Some(previous)) = (&self.ntfs, &other.ntfs) {
-            if !current.same_projection(previous) {
+            if !current.same_projection(previous) || current.previous_names != previous.previous_names {
                 return false;
             }
             // The checkpoint can advance even when the searchable projection
@@ -423,7 +424,11 @@ impl FolderProvider {
                     if let (Some(batch_bytes), Some(snapshot)) = (ntfs_batch_bytes, &coverage[index].ntfs) {
                         match ntfs::tail(snapshot, &coverage[index], &exclusions, batch_bytes, cancelled) {
                             Ok(updated) => {
-                                if let Some((next, mut projected)) = updated {
+                                let clear_names = matches!(&dirty[index], Pending::Scan);
+                                if let Some((mut next, mut projected)) = updated {
+                                    if clear_names {
+                                        next.previous_names = Default::default();
+                                    }
                                     if !next.same_projection(snapshot) {
                                         save.insert(index);
                                         let found: Vec<_> = next.entries().collect();
@@ -435,6 +440,9 @@ impl FolderProvider {
                                     projected.ntfs = Some(Arc::new(next));
                                     projected.last_successful_update = now_unix();
                                     coverage[index] = projected;
+                                } else if clear_names {
+                                    let snapshot = Arc::make_mut(coverage[index].ntfs.as_mut().unwrap());
+                                    snapshot.previous_names = Default::default();
                                 }
                                 if let Some(path) = &coverage[index].canonical {
                                     visited.insert(path.clone());
@@ -633,6 +641,8 @@ impl IndexProvider for FolderProvider {
             }
             terms.insert(0, Term::Kind { directory });
         }
+        #[cfg(windows)]
+        let sources;
         let (entries, revision) = {
             let state = self.state.read().unwrap();
             if !state.status.searchable {
@@ -642,20 +652,54 @@ impl IndexProvider for FolderProvider {
                     "No readable search root is available.".into()
                 }));
             }
+            #[cfg(windows)]
+            {
+                sources = state.published_roots.iter().filter_map(|root| {
+                    let snapshot = root.ntfs.as_ref()?;
+                    (!state.status.paused && !root.paused && !snapshot.previous_names.is_empty())
+                        .then(|| (root.root.clone(), Arc::clone(snapshot)))
+                }).collect::<Vec<_>>();
+            }
             (Arc::clone(&state.entries), state.status.revision)
         };
+        #[cfg(windows)]
+        let (terms, previous_names) = if sources.is_empty() {
+            (terms, Vec::new())
+        } else {
+            let current_entries = entries.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut matches = Vec::new();
+                for (root, snapshot) in sources {
+                    matches.extend(snapshot.previous_names.matches(&root, snapshot.checkpoint.volume_serial, &terms)
+                        .into_iter().filter_map(|(entry, name)| {
+                            let index = current_entries.binary_search_by(|candidate| compare_entries(candidate, &entry)).ok()?;
+                            Some((index, name))
+                        }));
+                }
+                matches.sort_by_key(|(index, _)| *index);
+                matches.dedup_by_key(|(index, _)| *index);
+                (terms, matches)
+            }).await.map_err(|error| VelocityError::IndexProvider(error.to_string()))?
+        };
+        #[cfg(not(windows))]
+        let previous_names: Vec<(usize, String)> = Vec::new();
+        let found_previous_names = !previous_names.is_empty();
+        let mut previous_names = previous_names.into_iter().peekable();
         let mut total_count = 0;
         let mut page = Vec::new();
-        for chunk in entries.chunks(4096) {
-            for entry in chunk {
-                if !terms
+        for (chunk_index, chunk) in entries.chunks(4096).enumerate() {
+            for (index, entry) in chunk.iter().enumerate() {
+                let previous_name = previous_names.next_if(|(position, _)| *position == chunk_index * 4096 + index);
+                if previous_name.is_none() && !terms
                     .iter()
                     .all(|term| term.matches(&entry.name_key, &entry.path_key, entry.is_directory))
                 {
                     continue;
                 }
                 if total_count >= query.offset && page.len() < query.max_results {
-                    page.push(entry.result());
+                    let mut result = entry.result();
+                    result.previous_name = previous_name.map(|(_, name)| name);
+                    page.push(result);
                 }
                 total_count += 1;
             }
@@ -666,7 +710,7 @@ impl IndexProvider for FolderProvider {
             matched = total_count,
             page = page.len(),
             elapsed_us = started.elapsed().as_micros(),
-            filesystem_reads = 0,
+            checked_previous_names = found_previous_names,
             "Native first page ready"
         );
         Ok(SearchResults {
