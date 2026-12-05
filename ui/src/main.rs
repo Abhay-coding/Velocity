@@ -26,6 +26,7 @@ mod desktop_appearance;
 mod folder_setup;
 mod hotkey;
 mod locations;
+mod plain_search;
 mod project_search;
 mod query_help;
 mod window_placement;
@@ -602,6 +603,8 @@ fn main() -> VelocityResult<()> {
         }
         ui.set_failed(false);
         ui.set_search_retry(false);
+        ui.set_translated_query("".into());
+        ui.set_translation_note("".into());
         if ui.get_needs_folder() {
             ui.set_searching(false);
             ui.set_refreshing(false);
@@ -610,6 +613,30 @@ fn main() -> VelocityResult<()> {
         }
         let text = text.trim();
         let scope = project_scope.borrow().clone();
+        if ui.get_native_backend() {
+            if let Some(translation) = plain_search::translate(text, scope.as_deref(), || chrono::Local::now().date_naive()) {
+                ui.set_searching(false);
+                ui.set_refreshing(false);
+                ui.set_status_text("".into());
+                match translation {
+                    Ok(translation) => {
+                        let dates = translation.dates;
+                        let note = if dates.from == dates.through {
+                            format!("Local date {}", dates.from)
+                        } else {
+                            format!("Local dates {} through {}", dates.from, dates.through)
+                        };
+                        ui.set_translated_query(translation.expression.into());
+                        ui.set_translation_note(note.into());
+                    }
+                    Err(message) => {
+                        ui.set_failed(true);
+                        ui.set_translation_note(message.into());
+                    }
+                }
+                return;
+            }
+        }
         if text.chars().count() < 2 && (scope.is_none() || !text.is_empty()) {
             ui.set_status_text(
                 if text.is_empty() {

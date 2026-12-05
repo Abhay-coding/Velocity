@@ -1,5 +1,6 @@
 mod folder;
 mod monitor;
+mod modified;
 #[cfg(windows)]
 pub mod ntfs;
 mod query;
@@ -734,6 +735,13 @@ impl IndexProvider for FolderProvider {
             }
             (Arc::clone(&state.entries), state.status.revision)
         };
+        let dates = terms.iter().filter_map(|term| match term {
+            Term::Modified(dates) => Some(*dates),
+            _ => None,
+        }).collect::<Vec<_>>();
+        if !dates.is_empty() {
+            return modified::search(&terms, &dates, &entries, revision, &query, started).await;
+        }
         #[cfg(windows)]
         let (terms, previous_names) = if sources.is_empty() {
             (terms, Vec::new())

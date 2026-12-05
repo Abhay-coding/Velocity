@@ -2,6 +2,7 @@ use std::path::Path;
 
 use memchr::memmem::Finder;
 use velocity_core::{
+    date_filter::DateRange,
     query_syntax::{tokenize, Operator, Token},
     VelocityError, VelocityResult,
 };
@@ -15,6 +16,7 @@ pub(crate) enum Term {
     Scope(String),
     Folder(String),
     Exclude(Finder<'static>),
+    Modified(DateRange),
     Extension(Vec<String>),
     Kind {
         directory: bool,
@@ -75,6 +77,11 @@ impl Term {
                 Operator::Exclude if !argument.is_empty() => {
                     return Ok(Self::Exclude(Finder::new(argument.as_bytes()).into_owned()));
                 }
+                Operator::Modified => {
+                    if let Some(dates) = DateRange::parse(&argument) {
+                        return Ok(Self::Modified(dates));
+                    }
+                }
                 Operator::Files if argument.is_empty() => {
                     return Ok(Self::Kind { directory: false })
                 }
@@ -116,6 +123,7 @@ impl Term {
                 .rsplit_once('/')
                 .is_some_and(|(parent, _)| parent.split('/').any(|component| component == name)),
             Self::Exclude(term) => term.find(name_key.as_bytes()).is_none(),
+            Self::Modified(_) => true, // Checked against live metadata after the index filters.
             Self::Extension(extensions) => {
                 !is_directory
                     && name_key.rsplit_once('.').is_some_and(|(stem, ext)| {

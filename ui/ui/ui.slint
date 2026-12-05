@@ -218,6 +218,8 @@ export component SearchBar inherits Window {
     in property <[QueryAction]> operator-suggestions: [];
     in property <[QueryAction]> operator-menu: [];
     in property <string> syntax-hint;
+    in property <string> translated-query;
+    in property <string> translation-note;
     in property <bool> searching;
     in property <bool> refreshing;
     in-out property <bool> selection-lost;
@@ -410,6 +412,8 @@ export component SearchBar inherits Window {
                         if event.text == Key.Return {
                             if needs-folder {
                                 change-folder(-1);
+                            } else if translated-query != "" {
+                                restore-search(translated-query, result-filter);
                             } else if has-selection {
                                 if event.modifiers.control { result-opened-folder(detail.id); }
                                 else { result-opened(detail.id); }
@@ -503,6 +507,19 @@ export component SearchBar inherits Window {
             if query-filters.length > 0: QueryActions {
                 actions: query-filters; remove-mark: true;
                 applied(expression) => { restore-search(expression, result-filter); }
+            }
+            if translation-note != "": Text {
+                text: translation-note; color: translated-query == "" ? Theme.danger : Theme.muted;
+                font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite;
+            }
+            if translated-query != "": HorizontalLayout {
+                spacing: 5px;
+                Text {
+                    text: translated-query; horizontal-stretch: 1; wrap: word-wrap;
+                    font-size: 12px * Theme.text-scale; color: Theme.ink;
+                    accessible-label: "Proposed filters " + translated-query;
+                }
+                Button { text: "Apply filters"; clicked => { restore-search(translated-query, result-filter); } }
             }
             if saved-open: VerticalLayout {
                 spacing: 4px;
@@ -654,9 +671,9 @@ export component SearchBar inherits Window {
                                 reduce-motion: Theme.reduce-motion;
                             }
                         }
-                        Text {
+                        if translated-query == "": Text {
                             text: needs-folder ? "Choose the folder you want to search." : searching ? "" : failed ?
-                                (syntax-hint != "" ? "Check the filter above." : status-text) :
+                                (syntax-hint != "" || translation-note != "" ? "Check the filter above." : status-text) :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 event-coverage != "" ? "No matching events in the observed time range." :
                                 index-scanning ? "No matches in the folders ready so far." :

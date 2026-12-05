@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+chrono = "0.4"
 velocity-core = { path = "../core" }
 tokio.workspace = true
 tracing.workspace = true
@@ -11,7 +12,6 @@ glob.workspace = true
 memchr = "2"
 
 [target.'cfg(windows)'.dependencies]
-chrono = "0.4"
 bincode = { version = "2.0.1", default-features = false, features = ["serde", "std"] }
 crc32fast = "1"
 serde.workspace = true

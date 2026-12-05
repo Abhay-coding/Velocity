@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::{AtomicUsize, Ordering}, Arc},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,12 +14,13 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
+        static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("velocity-native-{}-{stamp}", std::process::id()));
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("velocity-native-{}-{stamp}-{sequence}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -120,6 +121,45 @@ async fn combines_folder_extension_and_exclusion_filters() {
     assert_eq!(provider.search(query(&absolute, 0, 20)).await.unwrap().total_count, Some(2));
     for text in ["in:", "file:pdf", "ext:pdf;", "exclude:"] {
         assert!(matches!(provider.search(query(text, 0, 20)).await, Err(VelocityError::InvalidQuery(_))));
+    }
+}
+
+#[tokio::test]
+async fn checks_modified_dates_at_query_time_and_keeps_pages_consistent() {
+    use chrono::{Local, TimeZone};
+    let fixture = Fixture::new();
+    let set_date = |name: &str, date: (i32, u32, u32)| {
+        let time = Local.with_ymd_and_hms(date.0, date.1, date.2, 12, 0, 0).single().unwrap();
+        fs::File::options().write(true).open(fixture.0.join(name)).unwrap()
+            .set_modified(SystemTime::from(time)).unwrap();
+    };
+    for (name, date) in [
+        ("Downloads/before.pdf", (2024, 1, 31)),
+        ("Downloads/first.pdf", (2024, 2, 1)),
+        ("Downloads/last.pdf", (2024, 2, 29)),
+        ("Downloads/later.pdf", (2024, 3, 1)),
+        ("Downloads/other-type.txt", (2024, 2, 29)),
+        ("Projects/elsewhere.pdf", (2024, 2, 29)),
+    ] {
+        fixture.file(name);
+        set_date(name, date);
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    let text = "ext:pdf in:Downloads modified:2024-02-01..2024-02-29";
+    let first = provider.search(query(text, 0, 1)).await.unwrap();
+    let second = provider.search(query(text, 1, 1)).await.unwrap();
+    assert_eq!(first.total_count, Some(2));
+    assert_eq!(first.snapshot_revision, second.snapshot_revision);
+    assert_eq!(first.results[0].name, "first.pdf");
+    assert_eq!(second.results[0].name, "last.pdf");
+    assert!(second.results[0].modified.is_some());
+    set_date("Downloads/later.pdf", (2024, 2, 15));
+    let changed = provider.search(query(text, 0, 10)).await.unwrap();
+    assert_eq!(changed.total_count, Some(3));
+    assert_ne!(changed.snapshot_revision, first.snapshot_revision);
+    for invalid in ["2024-02-30", "01/02/2024", "2024-03-01..2024-02-29"] {
+        assert!(matches!(provider.search(query(&format!("modified:{invalid}"), 0, 20)).await, Err(VelocityError::InvalidQuery(_))));
     }
 }
 

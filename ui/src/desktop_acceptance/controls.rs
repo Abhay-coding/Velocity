@@ -131,6 +131,7 @@ async fn verify(
     println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
     verify_suggestions(ui, &stage.join("healthy")).await?;
     verify_query_syntax(ui).await?;
+    verify_plain_filters(ui).await?;
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
@@ -775,6 +776,42 @@ async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> V
         key(&ui, value);
     })
     .await
+}
+
+async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    use chrono::{Datelike, Days, Local};
+    let today = Local::now().date_naive();
+    let monday = today.checked_sub_days(Days::new(today.weekday().num_days_from_monday().into())).unwrap();
+    let from = monday.checked_sub_days(Days::new(7)).unwrap();
+    let through = monday.pred_opt().unwrap();
+    let manual = format!("ext:pdf in:\"Downloads\" modified:{from}..{through}");
+    let expected = manual.clone();
+    let natural = Instant::now();
+    search(ui, "PDFs in Downloads modified last week").await?;
+    ui_wait(ui, "the plain query previewing the local date range", move |ui| {
+        ui.get_translated_query().as_str() == expected && ui.get_translation_note().contains("Local dates")
+    }).await?;
+    press(ui, Key::Return).await?;
+    ui_wait(ui, "the plain query applying all three filters", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
+            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+    }).await?;
+    let natural_ms = natural.elapsed().as_millis();
+    let manual_start = Instant::now();
+    on_ui(ui, move |ui| enter_query(&ui, &manual)).await?;
+    ui_wait(ui, "the manual filters finding the same file", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
+    }).await?;
+    println!("Local date filter matched the same file in {natural_ms} ms through plain language and {} ms through manual syntax", manual_start.elapsed().as_millis());
+    search(ui, "PDFs in Downloads modified 01/12/2026").await?;
+    ui_wait(ui, "ambiguous dates getting an unambiguous format hint", |ui| {
+        ui.get_translated_query().is_empty() && ui.get_translation_note().contains("YYYY-MM-DD")
+    }).await?;
+    search(ui, "Videos in Downloads modified yesterday").await?;
+    ui_wait(ui, "unsupported phrases getting actionable help", |ui| {
+        ui.get_translated_query().is_empty() && ui.get_translation_note().contains("Try PDFs")
+    }).await?;
+    Ok(())
 }
 
 async fn verify_query_syntax(ui: &Weak<SearchBar>) -> VelocityResult<()> {

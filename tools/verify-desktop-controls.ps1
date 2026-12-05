@@ -38,6 +38,14 @@ try {
         foreach ($name in 'alpha/plan.pdf', 'alpha/plan draft.pdf', 'beta/plan.pdf') {
             [IO.File]::Create((Join-Path $healthy $name)).Dispose()
         }
+        $downloads = [IO.Directory]::CreateDirectory((Join-Path $healthy 'Downloads')).FullName
+        $today = (Get-Date).Date
+        $monday = $today.AddDays(-(([int]$today.DayOfWeek + 6) % 7))
+        foreach ($name in 'last-week.pdf', 'outside-week.pdf') {
+            [IO.File]::Create((Join-Path $downloads $name)).Dispose()
+        }
+        [IO.File]::SetLastWriteTime((Join-Path $downloads 'last-week.pdf'), $monday.AddDays(-3).AddHours(12))
+        [IO.File]::SetLastWriteTime((Join-Path $downloads 'outside-week.pdf'), $monday.AddDays(-10).AddHours(12))
         for ($index = 1; $index -le 16; $index++) {
             [IO.File]::WriteAllText((Join-Path $healthy ('report-{0:d2}.txt' -f $index)), 'Desktop test file')
         }

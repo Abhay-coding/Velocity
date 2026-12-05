@@ -68,6 +68,8 @@ Choose **Search here** on a result to limit the current search to that folder. P
 
 Open **Syntax** to insert an operator. Velocity suggests likely corrections as you type and shows each active operator as a removable filter below the search box.
 
+Try `PDFs in Downloads modified last week`. Velocity previews the filters and their local dates. Press **Enter** or choose **Apply filters** to run and edit the resulting query. You can also enter `modified:2026-12-01..2026-12-05` directly. The dates are inclusive and use the file's actual last modification time.
+
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 

@@ -16,7 +16,11 @@ pub(crate) fn update(ui: &SearchBar, text: &str) {
     let mut completions = Vec::new();
     if let Some(token) = tokens.last().filter(|token| token.span.end == text.len()) {
         if let Some((operator, argument)) = token.filter() {
-            if argument.is_empty() || matches!(operator, Operator::Files | Operator::Folders) {
+            if argument.is_empty()
+                || matches!(operator, Operator::Files | Operator::Folders)
+                || (operator == Operator::Modified
+                    && velocity_core::date_filter::DateRange::parse(argument).is_none())
+            {
                 hint = operator.instruction().into();
             }
         } else if !open_quote && !token.text.contains(['/', '\\']) {

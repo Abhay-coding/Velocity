@@ -1,4 +1,5 @@
 pub mod config;
+pub mod date_filter;
 pub mod error;
 pub mod index_provider;
 pub mod query_syntax;

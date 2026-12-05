@@ -7,15 +7,17 @@ pub enum Operator {
     Exclude,
     Files,
     Folders,
+    Modified,
 }
 
 impl Operator {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Extension,
         Self::Folder,
         Self::Exclude,
         Self::Files,
         Self::Folders,
+        Self::Modified,
     ];
 
     pub fn name(self) -> &'static str {
@@ -25,6 +27,7 @@ impl Operator {
             Self::Exclude => "exclude",
             Self::Files => "file",
             Self::Folders => "folder",
+            Self::Modified => "modified",
         }
     }
 
@@ -35,6 +38,7 @@ impl Operator {
             Self::Exclude => "Use exclude:draft or exclude:\"old draft\".",
             Self::Files => "Use file: to search files only.",
             Self::Folders => "Use folder: to search folders only.",
+            Self::Modified => "Use modified:YYYY-MM-DD or modified:YYYY-MM-DD..YYYY-MM-DD.",
         }
     }
 
@@ -51,6 +55,7 @@ impl Operator {
             Self::Exclude => format!("Exclude {argument}"),
             Self::Files => "Files only".into(),
             Self::Folders => "Folders only".into(),
+            Self::Modified => format!("Modified {argument}"),
         }
     }
 }
