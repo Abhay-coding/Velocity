@@ -153,6 +153,41 @@ async fn verify(
     let first = stage.join("healthy/alpha/report-同名.txt");
     let second = stage.join("healthy/beta/report-同名.txt");
     expect_selection(ui, &first).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_scope_requested(ui.get_detail().id);
+    }).await?;
+    ui_wait(ui, "the selected project scope and query focus", |ui| {
+        ui.get_project_scope().ends_with("alpha") && ui.get_query_focused()
+            && ui.get_result_summary() == "1 result"
+    }).await?;
+    expect_selection(ui, &first).await?;
+    on_ui(ui, |ui| ui.invoke_save_search("report-同名".into())).await?;
+    ui_wait(ui, "the saved project search", |ui| ui.get_saved_searches().row_count() == 1).await?;
+    on_ui(ui, |ui| {
+        key(&ui, Key::Control);
+        key(&ui, Key::Shift);
+        key(&ui, "l");
+        for modifier in [Key::Shift, Key::Control] {
+            ui.window().dispatch_event(WindowEvent::KeyReleased { text: modifier.into() });
+        }
+    }).await?;
+    ui_wait(ui, "one shortcut widening the search", |ui| {
+        ui.get_project_scope().is_empty() && ui.get_result_summary() == "2 results"
+    }).await?;
+    press(ui, Key::DownArrow).await?;
+    on_ui(ui, |ui| ui.invoke_scope_requested(ui.get_detail().id)).await?;
+    ui_wait(ui, "the second project scope", |ui| {
+        ui.get_project_scope().ends_with("beta") && ui.get_result_summary() == "1 result"
+    }).await?;
+    expect_selection(ui, &second).await?;
+    on_ui(ui, |ui| ui.invoke_load_search(0)).await?;
+    ui_wait(ui, "the saved query restoring the original scope", |ui| {
+        ui.get_project_scope().ends_with("alpha") && ui.get_query_focused()
+            && ui.get_result_summary() == "1 result"
+    }).await?;
+    on_ui(ui, |ui| ui.invoke_scope_requested(-1)).await?;
+    ui_wait(ui, "both projects visible again", |ui| ui.get_result_summary() == "2 results").await?;
+    println!("Project search switched between identical filenames, widened by keyboard, and restored a saved search");
     press(ui, Key::DownArrow).await?;
     expect_selection(ui, &second).await?;
     press(ui, Key::UpArrow).await?;

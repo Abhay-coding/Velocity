@@ -137,6 +137,11 @@ struct SuggestionHighlights {
     spans: [HighlightedText],
 }
 
+struct SavedSearchItem {
+    query: string,
+    scope_label: string,
+}
+
 struct SearchResultItem {
     suggested: bool,
     match_note: string,
@@ -181,6 +186,11 @@ export component SearchBar inherits Window {
     callback save-shortcut(string);
     in property <[SearchResultItem]> search-results: [];
     in property <[SuggestionHighlights]> suggestion-highlights: [];
+    in property <string> project-scope;
+    in property <[SavedSearchItem]> saved-searches: [];
+    in property <string> saved-message;
+    in property <bool> save-search-enabled: true;
+    property <bool> saved-open;
     in property <bool> searching;
     in property <bool> refreshing;
     in-out property <bool> selection-lost;
@@ -213,7 +223,7 @@ export component SearchBar inherits Window {
     in property <bool> loading-next-page;
     in property <string> next-page-label;
     in property <int> page-selection;
-    in property <int> result-filter;
+    in-out property <int> result-filter;
     property <string> query;
     property <int> selected: -1;
     property <length> row-height: (wide ? 36px : 40px) * Theme.text-scale;
@@ -224,7 +234,7 @@ export component SearchBar inherits Window {
     changed height => { show-shortcuts = self.height >= 470px; }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
     property <bool> split-toolbar: !wide && Theme.text-scale >= 1.5;
-    property <bool> empty-query: query != "" && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
+    property <bool> empty-query: (query != "" || project-scope != "") && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
     out property <string> empty-action: !native-backend && search-retry && !searching ? "Retry" : !empty-query ? "" :
         result-filter != 0 && (!failed || !search-retry) ? "Clear type filter" :
         native-backend && empty-retry-root >= 0 && !index-paused && (!failed || search-retry) ? "Retry unavailable folder" :
@@ -242,6 +252,10 @@ export component SearchBar inherits Window {
     in property <string> scope-announcement;
 
     callback search-requested(string, bool);
+    callback scope-requested(int);
+    callback save-search(string);
+    callback load-search(int);
+    callback remove-search(int);
     callback change-folder(int);
     callback root-action(int, bool);
     callback filter-requested(int);
@@ -265,8 +279,15 @@ export component SearchBar inherits Window {
         input.focus-input();
     }
     public function open-shortcut-settings() { shortcut-open = true; shortcut-edit.focus(); }
-    public function refresh-search() { if query != "" { search-requested(query, false); } }
-    public function refresh-live-results() { if query != "" { search-requested(query, true); } }
+    public function refresh-search() { search-requested(query, false); }
+    public function refresh-live-results() { if query != "" || project-scope != "" { search-requested(query, true); } }
+    public function restore-search(text: string, kind: int) {
+        query = text;
+        result-filter = kind;
+        saved-open = false;
+        refresh-search();
+        input.focus-input();
+    }
     public function clear-selection() { selected = -1; selection-lost = true; }
 
     function open-path() {
@@ -340,6 +361,9 @@ export component SearchBar inherits Window {
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
                         if event.text == Key.Escape { escape-pressed(); return accept; }
+                        if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
+                            scope-requested(-1); return accept;
+                        }
                         if event.modifiers.control && (event.text == "l" || event.text == "L") {
                             open-path(); return accept;
                         }
@@ -419,6 +443,56 @@ export component SearchBar inherits Window {
                 spacing: 5px;
                 if has-selection: Button { text: "Full path"; clicked => { open-path(); } }
                 if native-backend && !needs-folder: Button { text: "Manage folders"; clicked => { folders-open = !folders-open; } }
+            }
+
+            if native-backend && !needs-folder: HorizontalLayout {
+                spacing: 5px;
+                if has-selection: Button { text: "Search here"; clicked => { scope-requested(detail.id); } }
+                Button { text: "Saved"; accessible-name: "Saved searches"; clicked => { saved-open = !saved-open; } }
+                if project-scope != "": Button { text: "Clear scope"; clicked => { scope-requested(-1); } }
+                if project-scope != "" && wide: Text {
+                    text: "In " + project-scope;
+                    color: Theme.muted; font-size: 12px * Theme.text-scale;
+                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                    accessible-live-region: polite;
+                }
+            }
+            if !wide && project-scope != "": Text {
+                text: "In " + project-scope; color: Theme.muted;
+                font-size: 12px * Theme.text-scale; overflow: elide;
+                accessible-live-region: polite;
+            }
+            if saved-open: VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    Button {
+                        text: "Save this search";
+                        enabled: save-search-enabled && (query != "" || project-scope != "");
+                        clicked => { save-search(query); }
+                    }
+                }
+                if saved-message != "": Text {
+                    text: saved-message; color: Theme.danger; wrap: word-wrap;
+                    font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                }
+                if saved-searches.length > 0: ScrollView {
+                    height: min(96px * Theme.text-scale, saved-searches.length * 34px * Theme.text-scale);
+                    VerticalLayout {
+                        for item[index] in saved-searches: HorizontalLayout {
+                            spacing: 5px;
+                            Button {
+                                text: item.query == "" ? "Search this folder" : item.query;
+                                accessible-name: self.text + ", " + item.scope_label;
+                                clicked => { load-search(index); }
+                            }
+                            Text {
+                                text: item.scope_label; horizontal-stretch: 1; overflow: elide;
+                                color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                            }
+                            Button { text: "Remove"; accessible-name: "Remove " + item.query; clicked => { remove-search(index); } }
+                        }
+                    }
+                }
             }
 
             if event-coverage != "": Text {

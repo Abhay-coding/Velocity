@@ -460,6 +460,9 @@ impl IndexProvider for MftProvider {
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        if query.scope.is_some() {
+            return Err(velocity_core::VelocityError::InvalidQuery("Project scope requires native search".into()));
+        }
         velocity_core::index_provider::EventQuery::reject_if_unsupported(&query.text)?;
         let start = std::time::Instant::now();
         let files = self.indexed_files.read().await;

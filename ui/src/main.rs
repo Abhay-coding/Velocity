@@ -26,6 +26,7 @@ mod desktop_appearance;
 mod folder_setup;
 mod hotkey;
 mod locations;
+mod project_search;
 mod window_placement;
 
 #[cfg(feature = "desktop-acceptance")]
@@ -432,6 +433,11 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let project_scope = project_search::wire(
+        &ui,
+        state.clone(),
+        (!temporary && native.is_some()).then(|| folder_setup::settings_path("saved-searches.toml")).transpose()?,
+    );
 
     let monitor = Rc::new(RefCell::new(None));
     if let Some(native) = &native {
@@ -600,7 +606,8 @@ fn main() -> VelocityResult<()> {
             return;
         }
         let text = text.trim();
-        if text.chars().count() < 2 {
+        let scope = project_scope.borrow().clone();
+        if text.chars().count() < 2 && (scope.is_none() || !text.is_empty()) {
             ui.set_status_text(
                 if text.is_empty() {
                     ""
@@ -619,6 +626,7 @@ fn main() -> VelocityResult<()> {
             ui.set_status_text("Searching…".into());
         }
         let query = SearchQuery {
+            scope,
             text: text.to_owned(),
             max_results,
             offset: 0,

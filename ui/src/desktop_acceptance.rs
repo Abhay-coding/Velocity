@@ -241,6 +241,7 @@ impl Run {
         let broad = self
             .native
             .search(SearchQuery {
+                scope: None,
                 text: PREFIX.into(),
                 kind: Default::default(),
                 max_results: 0,

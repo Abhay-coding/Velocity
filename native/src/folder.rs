@@ -119,7 +119,7 @@ pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool)
     })
 }
 
-fn path_key(path: &Path) -> String {
+pub(crate) fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 

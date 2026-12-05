@@ -249,6 +249,7 @@ async fn finds_previous_names_only_while_the_current_file_is_accessible() {
 
 fn query(text: &str) -> SearchQuery {
     SearchQuery {
+        scope: None,
         text: text.into(),
         kind: Default::default(),
         max_results: usize::MAX,

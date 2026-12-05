@@ -210,6 +210,7 @@ impl EverythingCliAdapter {
 impl IndexProvider for EverythingCliAdapter {
     async fn initialize(&self) -> VelocityResult<()> {
         let probe = SearchQuery {
+            scope: None,
             text: String::new(),
             max_results: 1,
             offset: 0,
@@ -229,6 +230,9 @@ impl IndexProvider for EverythingCliAdapter {
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        if query.scope.is_some() {
+            return Err(VelocityError::InvalidQuery("Project scope requires native search".into()));
+        }
         velocity_core::index_provider::EventQuery::reject_if_unsupported(&query.text)?;
         let start = Instant::now();
         let count_only = query.max_results == 0;
@@ -377,6 +381,7 @@ fn main() {
             adapter
         };
         let query = SearchQuery {
+            scope: None,
             text: "report".into(),
             max_results: 10,
             offset: 0,
@@ -408,6 +413,7 @@ fn main() {
     fn normal_query_follows_options_and_switch_terminator() {
         let adapter = EverythingCliAdapter::new(None);
         let query = SearchQuery {
+            scope: None,
             text: "report 2026".into(),
             max_results: 10,
             offset: 0,
@@ -423,6 +429,7 @@ fn main() {
     fn slash_prefixed_query_remains_one_search_argument() {
         let adapter = EverythingCliAdapter::new(None);
         let query = SearchQuery {
+            scope: None,
             text: "/?".into(),
             max_results: 10,
             offset: 0,
@@ -438,6 +445,7 @@ fn main() {
     fn search_query_cannot_become_an_es_command_line_switch() {
         let adapter = EverythingCliAdapter::new(None);
         let query = SearchQuery {
+            scope: None,
             text: "-exit".into(),
             max_results: 25,
             offset: 10,

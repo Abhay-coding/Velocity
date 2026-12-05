@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PathBuf>,
     pub text: String,
     pub max_results: usize,
     pub offset: usize,
@@ -11,7 +13,7 @@ pub struct SearchQuery {
     pub kind: SearchKind,
 }
 
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchKind {
     #[default]
     All,

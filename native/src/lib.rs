@@ -637,6 +637,7 @@ fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
 #[cfg(windows)]
 async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQuery) -> VelocityResult<SearchResults> {
     let started = Instant::now();
+    let scope = query.scope.as_deref().map(Term::scope).transpose()?;
     let (revision, sources) = {
         let state = state.read().unwrap();
         let sources = state.published_roots.iter().filter_map(|root| {
@@ -657,7 +658,8 @@ async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQu
         for (root, snapshot) in sources {
             observed.push(snapshot.activity.observation(&root));
             if query.kind.directory() != Some(true) {
-                matches.extend(snapshot.activity.matches(&root, snapshot.checkpoint.volume_serial, &event));
+                matches.extend(snapshot.activity.matches(&root, snapshot.checkpoint.volume_serial, &event)
+                    .into_iter().filter(|(entry, _)| scope.as_ref().is_none_or(|term| term.matches(&entry.name_key, &entry.path_key, false))));
             }
         }
         matches.sort_by(|(left, _), (right, _)| compare_entries(left, right));
@@ -695,6 +697,9 @@ impl IndexProvider for FolderProvider {
         EventQuery::reject_if_unsupported(&query.text)?;
         let started = Instant::now();
         let mut terms = Term::parse(&query.text)?;
+        if let Some(scope) = query.scope.as_deref() {
+            terms.insert(0, Term::scope(scope)?);
+        }
         if let Some(directory) = query.kind.directory() {
             if terms.iter().any(|term| match term {
                 Term::Kind { directory: typed } => *typed != directory,

@@ -255,6 +255,7 @@ mod tests {
             loop {
                 let page = provider
                     .search(SearchQuery {
+                        scope: None,
                         text: String::new(),
                         kind: Default::default(),
                         offset: 0,
