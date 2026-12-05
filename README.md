@@ -4,30 +4,25 @@
 
 <p align="center">
   <strong>Keyboard-first file search for Windows</strong><br>
-  Press <kbd>Alt</kbd> + <kbd>Space</kbd> to find files and folders in the locations you index.
+  Open the search window from any app with <kbd>Alt</kbd> + <kbd>Space</kbd>.
 </p>
 
 <p align="center">
   <a href="#get-started"><strong>Build for Windows</strong></a> ·
-  <a href="#search-examples">Search examples</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#development">Development</a>
+  <a href="#search-examples">Try a search</a> ·
+  <a href="#benchmarks">See the benchmarks</a> ·
+  <a href="#development">Explore the Rust workspace</a>
 </p>
 
-![Velocity Search in dark mode showing matching files and folders, with details for the selected result](docs/screenshots/search-results.png)
+<p align="center">
+  <a href="docs/screenshots/search-results.png"><img src="docs/screenshots/readme-preview.webp" alt="Velocity’s dark search window showing results for brief and details for the selected file" width="820"></a>
+</p>
 
-## What you can do
-
-| | |
-| --- | --- |
-| **Find files and folders from any app** | Use the global shortcut to search by filename or path, then open the result or reveal it in File Explorer. |
-| **Search only the locations you choose** | Start with Documents, Downloads, or a project folder. Add more folders from the app and keep searching ready locations while new ones are indexed. |
-| **Narrow results as you type** | Filter by file type, match an exact phrase, or search for several words in any order. Distinguish duplicate filenames by their parent paths. |
-| **Use the native search engine offline** | The standard Windows build indexes locally and runs under a regular Windows account. Everything integration is available as an optional build feature. |
+**Find the right file without leaving the keyboard.** Velocity searches filenames and paths in the folders you choose and updates its local index as files change. Press <kbd>Enter</kbd> to open a match or <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to reveal it in File Explorer.
 
 ## Get started
 
-Build from source on **Windows x64**. You’ll need the Rust MSVC toolchain, Visual Studio C++ Build Tools, and PowerShell 7.
+You’ll need **Windows x64**, the **Rust MSVC toolchain**, and **Visual Studio C++ Build Tools**. The default build uses Velocity’s native index and runs under a regular Windows account.
 
 ```powershell
 git clone https://github.com/Abhay-coding/Velocity.git
@@ -37,24 +32,27 @@ cargo run --release --locked -p velocity-ui
 
 1. Select **Choose folder** and pick a location to index.
 2. Once it’s ready, type at least two characters. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select a result, then press <kbd>Enter</kbd>.
-3. Press <kbd>Esc</kbd> to hide Velocity in the tray. Press <kbd>Alt</kbd> + <kbd>Space</kbd> to show it again.
+3. Press <kbd>Esc</kbd> to hide Velocity in the tray. Press <kbd>Alt</kbd> + <kbd>Space</kbd> to bring it back.
 
-The app remembers your folder choices. When you run the portable build, extract it to a writable directory so Velocity can save `search-folder.toml` beside the executable.
+<details>
+<summary><strong>Build the portable ZIP</strong></summary>
 
-### Build the portable ZIP
-
-Run this from a clean checkout with the Windows x64 MSVC toolchain.
+Run this from a clean checkout with PowerShell 7 and the Windows x64 MSVC toolchain.
 
 ```powershell
 pwsh -NoProfile -File tools/package-standalone.ps1
 ```
 
-The script writes `target/velocity-standalone-windows-x64-<revision>.zip` and prints its SHA-256 hash. Extract the ZIP and run **velocity-ui.exe**.
+The script writes `target/velocity-standalone-windows-x64-<revision>.zip` and prints its SHA-256 hash. Extract it to a writable directory and launch **velocity-ui.exe**. Velocity saves your folder choices in `search-folder.toml` beside the executable.
+
+</details>
 
 ## Search examples
 
-| Type this | To find |
-| --- | --- |
+Start with part of a name, then narrow the result set with phrases, extensions, paths, or the **Files** and **Folders** buttons.
+
+| Try typing | Matches |
+| :--- | :--- |
 | `budget` | Names containing “budget”, regardless of case |
 | `budget draft` | Names containing both words in any order |
 | `"budget draft"` | Names containing the exact phrase |
@@ -63,82 +61,106 @@ The script writes `target/velocity-standalone-windows-x64-<revision>.zip` and pr
 | `file: budget` | Matching files only |
 | `folder: budget` | Matching folders only |
 
-The native engine searches filenames and paths. For substring matching, type `budget`. For advanced Everything operators such as regex, use the [optional Everything backend](#optional-everything-backend).
+> [!TIP]
+> When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
 <details>
-<summary><strong>Keyboard shortcuts and result controls</strong></summary>
+<summary><strong>More shortcuts and the compact layout</strong></summary>
 
-| Shortcut | Action |
-| --- | --- |
-| <kbd>Alt</kbd> + <kbd>Space</kbd> | Show or hide Velocity |
-| <kbd>↑</kbd> / <kbd>↓</kbd> | Move between results |
-| <kbd>Page Up</kbd> / <kbd>Page Down</kbd> | Move by one screen. Page Down at the last loaded row fetches more matches when available |
-| <kbd>Enter</kbd> or double-click | Open the selected result |
-| <kbd>Ctrl</kbd> + <kbd>Enter</kbd> | Open its containing folder |
-| <kbd>Ctrl</kbd> + <kbd>L</kbd> | Focus its full path. Use <kbd>Ctrl</kbd> + <kbd>C</kbd> to copy it |
-| <kbd>Esc</kbd> | Return from the path field or hide the window in the tray |
+- <kbd>Page Up</kbd> and <kbd>Page Down</kbd> move a screen at a time. At the last loaded row, <kbd>Page Down</kbd> fetches more results if available. The default page size is 100.
+- <kbd>Esc</kbd> returns from the full-path field to search or hides the window in the tray.
+- **All** clears the file or folder filter. If a refresh removes the selected result, select a new one before opening it.
+- The wide layout shows item details. Choose **Load metadata** for size and modification time. Switch between light and dark appearance in the app or tray. Velocity follows Windows contrast themes, animation preferences, and text size.
 
-**Files** and **Folders** apply to the entire native search scope. Select **All** to clear the filter. The native backend loads 100 matches at a time by default. Use **Show next 100** to continue browsing. If an index refresh removes the selected item, select a new result before opening it.
-
-The wide layout shows item details and loads size and modification time on request. Switch between light and dark appearance in the window or tray. Velocity follows Windows contrast themes, animation preferences, and text size.
-
-<img src="docs/screenshots/compact-layout.png" width="620" alt="Compact Velocity window in light mode with the Files filter selected">
+<p align="center">
+  <img src="docs/screenshots/compact-layout.png" alt="Compact Velocity window in light mode with the Files filter selected" width="395">
+</p>
 
 </details>
 
 ## Indexing and settings
 
-Open **Manage folders** to add, remove, pause, resume, or retry a location. In the compact layout, open **Index actions** first. A paused folder keeps its last published results. Other ready locations stay searchable during scans or when a location becomes unavailable. **Reindex** rebuilds the configured scope while keeping the last published index available.
+Open **Manage folders** to add, remove, pause, resume, or retry individual locations. In the compact layout, find it under **Index actions**. Ready locations stay searchable while new ones scan or unavailable folders are retried. Pausing or rebuilding the index keeps the last published results available.
 
 <details>
-<summary><strong>Configuration, NTFS snapshots, and recovery</strong></summary>
+<summary><strong>Set the shortcut, appearance, or search scope</strong></summary>
 
-Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable to configure absolute folder paths with `search.roots` or whole drives with `drives.drives`. Quit from the tray and relaunch after editing the file. Additions and removals made in the folder controls are stored separately.
+Use **Shortcut** in the window or **Change shortcut** in the tray to save a new global hotkey. If the hotkey is unavailable, open Velocity with **Show search** in the tray.
 
-| Setting | What it controls |
-| --- | --- |
-| `hotkey.key` | Initial global shortcut. A shortcut saved through the app takes precedence |
-| `ui.theme` | Startup appearance, using `"light"` or `"dark"` |
-| `ui.max_results` | Number of results per page |
-| `ui.placement` | Use `"active_monitor"` to open on the active window’s monitor, or `"last_position"` to remember the window location |
-| `excludes.patterns` | Exclusion globs such as `**/node_modules/**` when `excludes.enabled` is true |
-| `search.ntfs_snapshots` | Reuse an index snapshot and replay journal changes for a whole local NTFS drive |
+Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable for settings you want to manage by hand. Quit from the tray and relaunch after saving.
 
-Use **Shortcut** in the window or **Change shortcut** from the tray to register a new global hotkey. If a shortcut is unavailable, open Velocity with **Show search** in the tray.
+- **Locations** · Set absolute paths with `search.roots`, add whole drives with `drives.drives`, or filter out paths like `**/node_modules/**` with `excludes.patterns` and `excludes.enabled`.
+- **Window** · Set `ui.theme` to `"light"` or `"dark"`, choose `ui.max_results` per page, and use `ui.placement = "active_monitor"` to open on the active window’s monitor. The default placement is `"last_position"`.
+- **Keyboard** · Set the initial shortcut with `hotkey.key`. A shortcut saved in the app takes precedence.
 
-The default folder index scans your chosen locations at startup and skips junctions. For whole NTFS volumes, snapshots live in `%LOCALAPPDATA%\Velocity\index`. Velocity checks current directory access before serving restored results and falls back to folder indexing when it cannot read the volume or its journal.
-
-If a folder goes offline, check its path, connection, and permissions, then select **Retry**. If `config.toml` is invalid, choose **Edit config** and then **Retry**, or use **Search a folder for now** for a temporary session.
+Folder choices made in the UI are stored separately. For an offline location, check the path, connection, and permissions before selecting **Retry**. For a configuration error, choose **Edit config** and **Retry**, or **Search a folder for now** to use a temporary session.
 
 </details>
 
-### Optional Everything backend
+<details>
+<summary><strong>Use NTFS snapshots for whole drives</strong></summary>
 
-Build with `cargo build --release --locked -p velocity-ui --features everything` and set `search.backend = 'everything'` in `config.toml`. Start Everything and put a compatible `es.exe` beside Velocity or on `PATH`. You can also point `VELOCITY_ES_PATH` to the executable. The status area shows the executable in use and reports CLI or IPC failures.
+The default index scans your chosen folders at startup and skips junctions. On a whole local NTFS drive, `search.ntfs_snapshots = true` can reuse a saved snapshot in `%LOCALAPPDATA%\Velocity\index` and replay changes from the drive journal. Velocity checks current directory access before serving restored results and falls back to folder indexing if it can’t read the volume or journal.
+
+</details>
+
+<details>
+<summary><strong>Connect the optional Everything backend</strong></summary>
+
+Use this backend for Everything operators such as regex.
+
+```powershell
+cargo build --release --locked -p velocity-ui --features everything
+```
+
+Set `search.backend = 'everything'` in `config.toml`. Start Everything, then put a compatible `es.exe` beside Velocity or on `PATH`. You can also set `VELOCITY_ES_PATH` to the executable’s full path. The status area shows the executable in use and reports CLI or IPC failures.
+
+</details>
 
 ## Benchmarks
 
-In the documented typing experiment, the first correct results on a warm index of **one million entries** appeared in **76 ms median** and **80 ms p95** across 20 typing trials. The timing runs from the final edit to the first correct paint on the Windows test host.
+### 80 ms p95 to paint results on a warm million-entry index
 
-[Typing benchmark and reproduction steps](docs/benchmarks/2026-12-03-typing-debounce.md) · [Side-by-side recording](docs/benchmarks/typing-before-after.gif) · [Portable ZIP verification](docs/standalone-search-verification.md)
+The native Windows build reached **76 ms median** and **80 ms p95** with its **30 ms** search delay. The benchmark measured from the final edit to the first correct results painted across **20 typing trials** on the development machine. [Read the method, full results, and reproduction commands](docs/benchmarks/2026-12-03-typing-debounce.md).
+
+<details>
+<summary><strong>Watch the 30 ms and 150 ms delay comparison</strong></summary>
+
+<p align="center">
+  <img src="docs/benchmarks/typing-before-after.gif" alt="Side-by-side typing experiment in which the 30 ms delay shows the correct result before the 150 ms control" width="720">
+</p>
+
+</details>
 
 ## Development
 
-| Crate | Role |
-| --- | --- |
-| [velocity-ui](velocity-ui) | Slint desktop UI, global shortcut, tray, and Windows Shell actions |
-| [velocity-native](velocity-native) | Filename and path matching, folder indexing, change monitoring, and NTFS snapshots |
-| [velocity-core](velocity-core) | Search provider interfaces, shared types, and configuration |
-| [velocity-everything](velocity-everything) | Optional adapter for Everything’s CLI |
-| [velocity-mft](velocity-mft) | Experimental NTFS record parser |
+Velocity is a **Rust workspace** with a **Slint** desktop UI and a native Windows search provider.
+
+- [**velocity-ui**](velocity-ui) owns the search window, global shortcut, tray, and Windows Shell actions.
+- [**velocity-native**](velocity-native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
+- [**velocity-core**](velocity-core) contains shared search types, the provider interface, and configuration.
+- [**velocity-everything**](velocity-everything) adapts Everything’s CLI. [**velocity-mft**](velocity-mft) contains the experimental NTFS record parser.
 
 ```powershell
 cargo test --locked --workspace --all-features
 cargo clippy --locked -p velocity-everything --all-targets -- -D warnings
+```
+
+<details>
+<summary><strong>Run the Windows desktop and accessibility checks</strong></summary>
+
+```powershell
 pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 pwsh -NoProfile -File tools/verify-desktop-controls.ps1 -Accessibility
 ```
 
-[Portable build baseline](docs/benchmarks/2026-12-03-portable-baseline.md) · [Windows setup checks](docs/benchmarks/2026-12-04-phase-3-setup.md) · [Desktop and accessibility checks](docs/benchmarks/2026-12-04-phase-3-desktop.md)
+[Portable ZIP verification](docs/standalone-search-verification.md) · [Portable build baseline](docs/benchmarks/2026-12-03-portable-baseline.md) · [Windows setup checks](docs/benchmarks/2026-12-04-phase-3-setup.md) · [Desktop and accessibility checks](docs/benchmarks/2026-12-04-phase-3-desktop.md)
 
-If Velocity helps you find your files, you can star it on GitHub. To report a problem or request a feature, [open an issue](https://github.com/Abhay-coding/Velocity/issues).
+</details>
+
+---
+
+<p align="center">
+  <a href="https://github.com/Abhay-coding/Velocity">Star Velocity on GitHub</a> ·
+  <a href="https://github.com/Abhay-coding/Velocity/issues">Report an issue or request a feature</a>
+</p>
