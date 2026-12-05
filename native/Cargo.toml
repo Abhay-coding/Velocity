@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-velocity-core = { path = "../velocity-core" }
+velocity-core = { path = "../core" }
 tokio.workspace = true
 tracing.workspace = true
 glob.workspace = true

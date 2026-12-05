@@ -8,9 +8,9 @@ everything = ["dep:velocity-everything"]
 desktop-acceptance = []
 
 [dependencies]
-velocity-core = { path = "../velocity-core" }
-velocity-everything = { path = "../velocity-everything", optional = true }
-velocity-native = { path = "../velocity-native" }
+velocity-core = { path = "../core" }
+velocity-everything = { path = "../everything", optional = true }
+velocity-native = { path = "../native" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 tokio = { workspace = true }

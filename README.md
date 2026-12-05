@@ -138,10 +138,10 @@ The native Windows build reached **76 ms median** and **80 ms p95** with its **3
 
 Velocity is a **Rust workspace** with a **Slint** desktop UI and a native Windows search provider.
 
-- [**velocity-ui**](velocity-ui) owns the search window, global shortcut, tray, and Windows Shell actions.
-- [**velocity-native**](velocity-native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
-- [**velocity-core**](velocity-core) contains shared search types, the provider interface, and configuration.
-- [**velocity-everything**](velocity-everything) adapts Everything’s CLI. [**velocity-mft**](velocity-mft) contains the experimental NTFS record parser.
+- [**ui**](ui) owns the search window, global shortcut, tray, and Windows Shell actions.
+- [**native**](native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
+- [**core**](core) contains shared search types, the provider interface, and configuration.
+- [**everything**](everything) adapts Everything’s CLI. [**mft**](mft) contains the experimental NTFS record parser.
 
 ```powershell
 cargo test --locked --workspace --all-features

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "velocity-ui",
-    "velocity-core",
-    "velocity-everything",
-    "velocity-mft",
-    "velocity-native",
+    "ui",
+    "core",
+    "everything",
+    "mft",
+    "native",
 ]
 
 [workspace.dependencies]
