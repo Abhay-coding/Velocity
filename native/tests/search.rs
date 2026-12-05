@@ -104,6 +104,25 @@ async fn suggests_near_names_only_after_an_exact_miss_within_scope() {
     assert!(short.results[0].suggested_name.is_empty());
 }
 
+#[tokio::test]
+async fn combines_folder_extension_and_exclusion_filters() {
+    let fixture = Fixture::new();
+    fixture.file("Client Work/release.pdf");
+    fixture.file("Client Work/old draft.pdf");
+    fixture.file("Client Work/release.txt");
+    fixture.file("Other Client Work/release.pdf");
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    let filtered = provider.search(query("ext:pdf in:\"Client Work\" exclude:\"old draft\"", 0, 20)).await.unwrap();
+    assert_eq!(filtered.total_count, Some(1));
+    assert_eq!(filtered.results[0].path, fixture.0.join("Client Work/release.pdf"));
+    let absolute = format!("ext:pdf in:\"{}\"", fixture.0.join("Client Work").display());
+    assert_eq!(provider.search(query(&absolute, 0, 20)).await.unwrap().total_count, Some(2));
+    for text in ["in:", "file:pdf", "ext:pdf;", "exclude:"] {
+        assert!(matches!(provider.search(query(text, 0, 20)).await, Err(VelocityError::InvalidQuery(_))));
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn live_changes_and_reconnect_converge_independently() {

@@ -130,6 +130,7 @@ async fn verify(
     ui_wait(ui, "the result after clearing a filter", |ui| ui.get_result_summary() == "1 result").await?;
     println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
     verify_suggestions(ui, &stage.join("healthy")).await?;
+    verify_query_syntax(ui).await?;
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
@@ -774,6 +775,33 @@ async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> V
         key(&ui, value);
     })
     .await
+}
+
+async fn verify_query_syntax(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    search(ui, "ext:").await?;
+    ui_wait(ui, "inline extension help", |ui| ui.get_syntax_hint().contains("ext:pdf")).await?;
+    let start = Instant::now();
+    search(ui, "in:alpha exclude:draft exr:pdf").await?;
+    ui_wait(ui, "a repair for the mistyped extension operator", |ui| {
+        ui.get_operator_suggestions().row_data(0).is_some_and(|action| action.label == "ext:")
+    }).await?;
+    on_ui(ui, |ui| {
+        let action = ui.get_operator_suggestions().row_data(0).unwrap();
+        ui.invoke_restore_search(action.expression, ui.get_result_filter());
+    }).await?;
+    ui_wait(ui, "only the PDF in the project without drafts", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
+            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+    }).await?;
+    println!("Recovered from a mistyped search operator in {} ms", start.elapsed().as_millis());
+    on_ui(ui, |ui| {
+        let action = ui.get_query_filters().iter().find(|action| action.label == "Exclude draft").unwrap();
+        ui.invoke_restore_search(action.expression, ui.get_result_filter());
+    }).await?;
+    ui_wait(ui, "removing only the exclusion filter", |ui| {
+        ui.get_result_summary() == "2 results" && ui.get_query_filters().row_count() == 2
+    }).await?;
+    Ok(())
 }
 
 async fn verify_suggestions(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {

@@ -60,10 +60,13 @@ Start with part of a name, then narrow the result set with phrases, extensions, 
 | `ext:pdf;docx budget` | PDF or DOCX files whose names contain “budget” |
 | `file: budget` | Matching files only |
 | `folder: budget` | Matching folders only |
+| `ext:pdf in:"Client Work" exclude:draft` | PDFs in folders named **Client Work**, with draft names excluded |
 
 If native search finds no exact match, a query such as `quaterly budg ext:pdf` can show up to five suggestions with matching letters highlighted. Path, file type, and extension filters still apply. Use the arrow keys to select a suggestion before pressing Enter.
 
 Choose **Search here** on a result to limit the current search to that folder. Press **Ctrl+Shift+L** to widen the search again. **Saved** keeps up to 20 searches with their folder and type in `saved-searches.toml` beside the executable.
+
+Open **Syntax** to insert an operator. Velocity suggests likely corrections as you type and shows each active operator as a removable filter below the search box.
 
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.

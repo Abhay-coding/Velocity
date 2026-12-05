@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod index_provider;
+pub mod query_syntax;
 
 pub use config::{Config, ExcludeConfig, DriveConfig};
 pub use error::{VelocityError, VelocityResult};

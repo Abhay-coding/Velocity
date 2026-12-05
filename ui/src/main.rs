@@ -27,6 +27,7 @@ mod folder_setup;
 mod hotkey;
 mod locations;
 mod project_search;
+mod query_help;
 mod window_placement;
 
 #[cfg(feature = "desktop-acceptance")]
@@ -422,6 +423,7 @@ fn main() -> VelocityResult<()> {
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
+    query_help::update(&ui, "");
     if temporary {
         ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
     }
@@ -572,6 +574,7 @@ fn main() -> VelocityResult<()> {
     let typing_run = acceptance.clone();
     ui.on_search_requested(move |text, refresh| {
         let Some(ui) = weak.upgrade() else { return };
+        if !refresh { query_help::update(&ui, text.as_str()); }
         let edited = Instant::now();
         let generation = ui.get_search_generation().wrapping_add(1);
         ui.set_search_generation(generation);

@@ -142,6 +142,28 @@ struct SavedSearchItem {
     scope_label: string,
 }
 
+struct QueryAction {
+    label: string,
+    expression: string,
+    description: string,
+}
+
+component QueryActions inherits ScrollView {
+    in property <[QueryAction]> actions;
+    in property <bool> remove-mark;
+    callback applied(string);
+    height: 36px * Theme.text-scale;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 5px;
+        for action in root.actions: Button {
+            text: action.label + (root.remove-mark ? " ×" : "");
+            accessible-name: root.remove-mark ? "Remove " + action.label : action.description;
+            clicked => { root.applied(action.expression); }
+        }
+    }
+}
+
 struct SearchResultItem {
     suggested: bool,
     match_note: string,
@@ -191,6 +213,11 @@ export component SearchBar inherits Window {
     in property <string> saved-message;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
+    property <bool> syntax-open;
+    in property <[QueryAction]> query-filters: [];
+    in property <[QueryAction]> operator-suggestions: [];
+    in property <[QueryAction]> operator-menu: [];
+    in property <string> syntax-hint;
     in property <bool> searching;
     in property <bool> refreshing;
     in-out property <bool> selection-lost;
@@ -285,8 +312,10 @@ export component SearchBar inherits Window {
         query = text;
         result-filter = kind;
         saved-open = false;
+        syntax-open = false;
         refresh-search();
         input.focus-input();
+        input.move-to-end();
     }
     public function clear-selection() { selected = -1; selection-lost = true; }
 
@@ -449,6 +478,7 @@ export component SearchBar inherits Window {
                 spacing: 5px;
                 if has-selection: Button { text: "Search here"; clicked => { scope-requested(detail.id); } }
                 Button { text: "Saved"; accessible-name: "Saved searches"; clicked => { saved-open = !saved-open; } }
+                Button { text: "Syntax"; accessible-name: "Search syntax"; clicked => { syntax-open = !syntax-open; } }
                 if project-scope != "": Button { text: "Clear scope"; clicked => { scope-requested(-1); } }
                 if project-scope != "" && wide: Text {
                     text: "In " + project-scope;
@@ -461,6 +491,18 @@ export component SearchBar inherits Window {
                 text: "In " + project-scope; color: Theme.muted;
                 font-size: 12px * Theme.text-scale; overflow: elide;
                 accessible-live-region: polite;
+            }
+            if syntax-open || operator-suggestions.length > 0: QueryActions {
+                actions: operator-suggestions.length > 0 ? operator-suggestions : operator-menu;
+                applied(expression) => { restore-search(expression, result-filter); }
+            }
+            if syntax-hint != "": Text {
+                text: syntax-hint; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                wrap: word-wrap; accessible-live-region: polite;
+            }
+            if query-filters.length > 0: QueryActions {
+                actions: query-filters; remove-mark: true;
+                applied(expression) => { restore-search(expression, result-filter); }
             }
             if saved-open: VerticalLayout {
                 spacing: 4px;
@@ -613,7 +655,8 @@ export component SearchBar inherits Window {
                             }
                         }
                         Text {
-                            text: needs-folder ? "Choose the folder you want to search." : searching ? "" : failed ? status-text :
+                            text: needs-folder ? "Choose the folder you want to search." : searching ? "" : failed ?
+                                (syntax-hint != "" ? "Check the filter above." : status-text) :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 event-coverage != "" ? "No matching events in the observed time range." :
                                 index-scanning ? "No matches in the folders ready so far." :

@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use memchr::memmem::Finder;
-use velocity_core::{VelocityError, VelocityResult};
+use velocity_core::{
+    query_syntax::{tokenize, Operator, Token},
+    VelocityError, VelocityResult,
+};
 
 pub(crate) enum Term {
     Name {
@@ -10,6 +13,8 @@ pub(crate) enum Term {
     },
     Path(Finder<'static>),
     Scope(String),
+    Folder(String),
+    Exclude(Finder<'static>),
     Extension(Vec<String>),
     Kind {
         directory: bool,
@@ -18,74 +23,75 @@ pub(crate) enum Term {
 
 impl Term {
     pub(crate) fn scope(path: &Path) -> VelocityResult<Self> {
-        if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
-            return Err(VelocityError::InvalidQuery("Choose an absolute project folder".into()));
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(VelocityError::InvalidQuery(
+                "Choose an absolute project folder".into(),
+            ));
         }
         let mut key = crate::folder::path_key(path);
-        if !key.ends_with('/') { key.push('/'); }
+        if !key.ends_with('/') {
+            key.push('/');
+        }
         Ok(Self::Scope(key))
     }
     pub(crate) fn parse(text: &str) -> VelocityResult<Vec<Self>> {
-        let mut terms = Vec::new();
-        let mut token = String::new();
-        let mut quoted = false;
-        let mut was_quoted = false;
-        let mut operator = false;
-        for ch in text.chars().chain(Some(' ')) {
-            match ch {
-                '"' => {
-                    quoted = !quoted;
-                    was_quoted = true;
-                }
-                ch if ch.is_whitespace() && !quoted => {
-                    if !token.is_empty() {
-                        terms.push(Self::from_token(&token, operator, was_quoted)?);
-                        token.clear();
-                        operator = false;
-                    }
-                    was_quoted = false;
-                }
-                ch => {
-                    if !quoted && matches!(ch, ':' | '!' | '|' | '<' | '>' | '*' | '?') {
-                        operator = true;
-                    }
-                    token.push(ch);
-                }
-            }
-        }
+        let (tokens, quoted) = tokenize(text);
         if quoted {
             return Err(VelocityError::InvalidQuery(
                 "Close the quoted phrase".into(),
             ));
         }
-        Ok(terms)
+        tokens.iter().map(Self::from_token).collect()
     }
 
-    fn from_token(token: &str, operator: bool, quoted: bool) -> VelocityResult<Self> {
-        let key = token.to_lowercase();
-        if operator {
-            if let Some(extension) = key.strip_prefix("ext:") {
-                let extensions = extension
-                    .split(';')
-                    .map(|extension| extension.strip_prefix('.').unwrap_or(extension));
-                if extensions.clone().all(|extension| {
-                    !extension.is_empty() && extension.chars().all(char::is_alphanumeric)
-                }) {
-                    return Ok(Self::Extension(extensions.map(str::to_owned).collect()));
+    fn from_token(token: &Token) -> VelocityResult<Self> {
+        if let Some((operator, argument)) = token.filter() {
+            let argument = argument.to_lowercase();
+            match operator {
+                Operator::Extension => {
+                    let extensions = argument
+                        .split(';')
+                        .map(|extension| extension.strip_prefix('.').unwrap_or(extension));
+                    if extensions.clone().all(|extension| {
+                        !extension.is_empty() && extension.chars().all(char::is_alphanumeric)
+                    }) {
+                        return Ok(Self::Extension(extensions.map(str::to_owned).collect()));
+                    }
                 }
-                return Err(VelocityError::InvalidQuery(
-                    "Use ext:pdf or a list such as ext:pdf;docx".into(),
-                ));
-            }
-            match key.as_str() {
-                "file:" => return Ok(Self::Kind { directory: false }),
-                "folder:" => return Ok(Self::Kind { directory: true }),
+                Operator::Folder if Path::new(&argument).is_absolute() => {
+                    return Self::scope(Path::new(&argument));
+                }
+                Operator::Folder
+                    if !argument.is_empty()
+                        && !argument.contains(['/', '\\', ':', '*', '?'])
+                        && !matches!(argument.as_str(), "." | "..") =>
+                {
+                    return Ok(Self::Folder(argument))
+                }
+                Operator::Exclude if !argument.is_empty() => {
+                    return Ok(Self::Exclude(Finder::new(argument.as_bytes()).into_owned()));
+                }
+                Operator::Files if argument.is_empty() => {
+                    return Ok(Self::Kind { directory: false })
+                }
+                Operator::Folders if argument.is_empty() => {
+                    return Ok(Self::Kind { directory: true })
+                }
                 _ => {}
             }
+            return Err(VelocityError::InvalidQuery(operator.instruction().into()));
+        }
+        let key = token.text.to_lowercase();
+        if token.operator {
             let drive_path = matches!(key.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
             if !drive_path || key[2..].contains([':', '!', '|', '<', '>', '*', '?']) {
                 return Err(VelocityError::InvalidQuery(format!(
-                    "Unsupported search expression: {token}"
+                    "Unsupported search expression: {}",
+                    token.text
                 )));
             }
         }
@@ -96,7 +102,7 @@ impl Term {
         } else {
             Ok(Self::Name {
                 finder: Finder::new(key.as_bytes()).into_owned(),
-                quoted,
+                quoted: token.quoted,
             })
         }
     }
@@ -106,6 +112,10 @@ impl Term {
             Self::Name { finder, .. } => finder.find(name_key.as_bytes()).is_some(),
             Self::Path(term) => term.find(path_key.as_bytes()).is_some(),
             Self::Scope(prefix) => path_key.starts_with(prefix),
+            Self::Folder(name) => path_key
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent.split('/').any(|component| component == name)),
+            Self::Exclude(term) => term.find(name_key.as_bytes()).is_none(),
             Self::Extension(extensions) => {
                 !is_directory
                     && name_key.rsplit_once('.').is_some_and(|(stem, ext)| {

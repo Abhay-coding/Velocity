@@ -23,6 +23,9 @@ export component UiverseWaveInput inherits Rectangle {
     forward-focus: field;
     public function focus-input() { field.focus(); }
     public function select-all() { field.select-all(); }
+    public function move-to-end() {
+        field.set-selection-offsets(text.character-count, text.character-count);
+    }
 
     TouchArea {
         mouse-cursor: MouseCursor.text;
