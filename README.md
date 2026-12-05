@@ -1,18 +1,14 @@
-<h1 align="center">Velocity Search</h1>
-
-<p align="center"><strong>Keyboard-first file search for Windows</strong></p>
+<h1 align="center">
+  <img src="docs/screenshots/readme-hero.webp" alt="Velocity Search" width="1200">
+</h1>
 
 <p align="center">
-  Press <kbd>Alt</kbd> + <kbd>Space</kbd>, type a name, and press <kbd>Enter</kbd> to open it.
-  Velocity indexes the folders you choose and updates the results as files change.
+  <strong>Keyboard-first file search for Windows</strong><br>
+  Press <kbd>Alt</kbd> + <kbd>Space</kbd> to find files and folders in the locations you index.
 </p>
 
 <p align="center">
-  Windows x64 · Portable ZIP · Built with Rust and Slint
-</p>
-
-<p align="center">
-  <a href="#get-started"><strong>Get started</strong></a> ·
+  <a href="#get-started"><strong>Build for Windows</strong></a> ·
   <a href="#search-examples">Search examples</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#development">Development</a>
