@@ -9,7 +9,7 @@ desktop-acceptance = []
 
 [dependencies]
 velocity-core = { path = "../core" }
-velocity-everything = { path = "../everything", optional = true }
+velocity-everything = { path = "../es-cli", optional = true }
 velocity-native = { path = "../native" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"

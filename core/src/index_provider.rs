@@ -36,6 +36,9 @@ pub struct SearchResult {
     pub previous_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<FileEvent>,
+    /// Highlighted filename for a suggestion shown when there were no exact matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_name: Vec<NameSpan>,
     pub path: PathBuf,
     pub size: Option<u64>,
     pub modified: Option<u64>, // Unix timestamp
@@ -44,12 +47,18 @@ pub struct SearchResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NameSpan {
+    pub text: String,
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResults {
     pub results: Vec<SearchResult>,
     /// Revision of the snapshot used for this page, when the provider can identify it.
     #[serde(default)]
     pub snapshot_revision: Option<u64>,
-    /// Exact matching count when available. None means the provider could not determine it.
+    /// Exact matching count when available. Suggestions are excluded.
     pub total_count: Option<usize>,
     pub query_time_ms: u64,
     pub partial: bool,

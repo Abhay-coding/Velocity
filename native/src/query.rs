@@ -2,10 +2,15 @@ use memchr::memmem::Finder;
 use velocity_core::{VelocityError, VelocityResult};
 
 pub(crate) enum Term {
-    Name(Finder<'static>),
+    Name {
+        finder: Finder<'static>,
+        quoted: bool,
+    },
     Path(Finder<'static>),
     Extension(Vec<String>),
-    Kind { directory: bool },
+    Kind {
+        directory: bool,
+    },
 }
 
 impl Term {
@@ -13,16 +18,21 @@ impl Term {
         let mut terms = Vec::new();
         let mut token = String::new();
         let mut quoted = false;
+        let mut was_quoted = false;
         let mut operator = false;
         for ch in text.chars().chain(Some(' ')) {
             match ch {
-                '"' => quoted = !quoted,
+                '"' => {
+                    quoted = !quoted;
+                    was_quoted = true;
+                }
                 ch if ch.is_whitespace() && !quoted => {
                     if !token.is_empty() {
-                        terms.push(Self::from_token(&token, operator)?);
+                        terms.push(Self::from_token(&token, operator, was_quoted)?);
                         token.clear();
                         operator = false;
                     }
+                    was_quoted = false;
                 }
                 ch => {
                     if !quoted && matches!(ch, ':' | '!' | '|' | '<' | '>' | '*' | '?') {
@@ -40,7 +50,7 @@ impl Term {
         Ok(terms)
     }
 
-    fn from_token(token: &str, operator: bool) -> VelocityResult<Self> {
+    fn from_token(token: &str, operator: bool, quoted: bool) -> VelocityResult<Self> {
         let key = token.to_lowercase();
         if operator {
             if let Some(extension) = key.strip_prefix("ext:") {
@@ -73,13 +83,16 @@ impl Term {
                 Finder::new(key.replace('\\', "/").as_bytes()).into_owned(),
             ))
         } else {
-            Ok(Self::Name(Finder::new(key.as_bytes()).into_owned()))
+            Ok(Self::Name {
+                finder: Finder::new(key.as_bytes()).into_owned(),
+                quoted,
+            })
         }
     }
 
     pub(crate) fn matches(&self, name_key: &str, path_key: &str, is_directory: bool) -> bool {
         match self {
-            Self::Name(term) => term.find(name_key.as_bytes()).is_some(),
+            Self::Name { finder, .. } => finder.find(name_key.as_bytes()).is_some(),
             Self::Path(term) => term.find(path_key.as_bytes()).is_some(),
             Self::Extension(extensions) => {
                 !is_directory
@@ -92,8 +105,17 @@ impl Term {
     }
 
     #[cfg(windows)]
-    pub(crate) fn matches_previous_name(&self, old_name: &str, current_name: &str, current_path: &str) -> bool {
-        let name = if matches!(self, Self::Name(_)) { old_name } else { current_name };
+    pub(crate) fn matches_previous_name(
+        &self,
+        old_name: &str,
+        current_name: &str,
+        current_path: &str,
+    ) -> bool {
+        let name = if matches!(self, Self::Name { .. }) {
+            old_name
+        } else {
+            current_name
+        };
         self.matches(name, current_path, false)
     }
 }

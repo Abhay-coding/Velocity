@@ -3,6 +3,7 @@ mod monitor;
 #[cfg(windows)]
 pub mod ntfs;
 mod query;
+mod suggestions;
 #[cfg(windows)]
 mod windows;
 
@@ -50,6 +51,7 @@ impl Entry {
             name: self.name.to_string_lossy().into_owned(),
             previous_name: None,
             event: None,
+            suggested_name: Vec::new(),
             path,
             size: None,
             modified: None,
@@ -770,6 +772,9 @@ impl IndexProvider for FolderProvider {
             }
             // Cooperate with task cancellation without blocking other async work.
             tokio::task::yield_now().await;
+        }
+        if total_count == 0 && query.offset == 0 && query.max_results > 0 {
+            page = suggestions::find(&terms, &entries, query.max_results).await;
         }
         debug!(
             matched = total_count,

@@ -478,6 +478,7 @@ impl IndexProvider for MftProvider {
                 name: f.name.clone(),
                 previous_name: None,
                 event: None,
+                suggested_name: Vec::new(),
                 path: f.path.clone(),
                 size: Some(f.size),
                 modified: Some(f.modified),

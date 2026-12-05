@@ -15,7 +15,7 @@ use tray_icon::{
 use velocity_core::{
     config::{Config, SearchBackend, SearchPlacement},
     error::{VelocityError, VelocityResult},
-    index_provider::{IndexProvider, SearchKind, SearchQuery, SearchResults},
+    index_provider::{IndexProvider, NameSpan, SearchKind, SearchQuery, SearchResults},
 };
 #[cfg(feature = "everything")]
 use velocity_everything::EverythingCliAdapter;
@@ -40,6 +40,7 @@ struct SearchState {
     pending: Option<JoinHandle<()>>,
     pending_open: Option<bool>,
     page: Vec<SearchResultItem>,
+    highlights: Vec<Vec<NameSpan>>,
     paths: Vec<PathBuf>,
     total: Option<usize>,
     query: Option<SearchQuery>,
@@ -74,7 +75,10 @@ fn format_timestamp(unix_secs: u64) -> String {
 
 fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
     let shown = state.page.len();
+    let suggestions = !state.highlights.is_empty();
     let summary = match state.total {
+        _ if suggestions && shown == 1 => "1 suggestion".into(),
+        _ if suggestions => format!("{shown} suggestions"),
         Some(total) if total > shown => format!("{shown} of {total} results"),
         None => format!("{shown} shown"),
         _ if shown == 1 => "1 result".into(),
@@ -86,9 +90,17 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
         ui.set_coverage(format!("{} · {state}", ui.get_backend_name()).into());
     }
     ui.set_position_total(
-        state.total.map(|total| total.to_string()).unwrap_or_default().into(),
+        if suggestions { Some(shown) } else { state.total }.map(|total| total.to_string()).unwrap_or_default().into(),
     );
     ui.set_page_selection(selection.map_or(-1, |index| index as i32));
+    ui.set_suggestion_highlights(ModelRc::new(VecModel::from(
+        state.highlights.iter().map(|spans| SuggestionHighlights {
+            spans: ModelRc::new(VecModel::from(spans.iter().map(|span| HighlightedText {
+                text: span.text.as_str().into(),
+                matched: span.matched,
+            }).collect::<Vec<_>>())),
+        }).collect::<Vec<_>>(),
+    )));
     ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
 }
 
@@ -109,12 +121,16 @@ fn update_page(
     );
     if offset == 0 {
         state.page.clear();
+        state.highlights.clear();
         state.paths.clear();
     }
     for (index, result) in results.results.into_iter().enumerate() {
+        let suggested = !result.suggested_name.is_empty();
+        if suggested { state.highlights.push(result.suggested_name); }
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
             name: result.name.into(),
+            suggested,
             match_note: result.event.map(|event| {
                 let action = match event.kind {
                     velocity_core::index_provider::FileEventKind::Appeared => "Appeared",
@@ -159,13 +175,16 @@ fn receive_page(
     ui.set_refreshing(false);
     match results {
         Ok(mut results) => {
-            let mut selection = Some(0);
+            let is_suggestion = results.results.first().is_some_and(|row| !row.suggested_name.is_empty());
+            let mut selection = (!is_suggestion).then_some(0);
             if let Some(limit) = refresh_limit {
                 // Resolve against the selection at delivery. The user can navigate while refreshing.
-                if let Some(path) = state.paths.get(ui.get_detail().id as usize) {
-                    selection = results.results.iter().position(|item| item.path == *path);
-                } else if ui.get_selection_lost() {
-                    selection = None;
+                if !is_suggestion || !state.highlights.is_empty() {
+                    if let Some(path) = state.paths.get(ui.get_detail().id as usize) {
+                        selection = results.results.iter().position(|item| item.path == *path);
+                    } else if ui.get_selection_lost() {
+                        selection = None;
+                    }
                 }
                 ui.set_selection_lost(selection.is_none());
                 let retain = limit.max(selection.map_or(0, |index| index + 1));
@@ -182,6 +201,7 @@ fn receive_page(
             if !ui.get_event_coverage().is_empty() {
                 ui.set_event_coverage("".into());
                 state.page.clear();
+                state.highlights.clear();
                 state.paths.clear();
                 state.total = None;
                 state.snapshot_revision = None;
@@ -558,11 +578,13 @@ fn main() -> VelocityResult<()> {
         let refresh_limit = refresh.then(|| state.page.len().max(max_results));
         if !refresh {
             state.page.clear();
+            state.highlights.clear();
             state.paths.clear();
             state.total = None;
             state.query = None;
             state.snapshot_revision = None;
             ui.set_search_results(ModelRc::default());
+            ui.set_suggestion_highlights(ModelRc::default());
             ui.set_result_summary("".into());
             ui.set_event_coverage("".into());
             ui.set_can_load_more(false);
@@ -650,7 +672,7 @@ fn main() -> VelocityResult<()> {
                         elapsed_us = edited.elapsed().as_micros(),
                         "First search page delivered to UI"
                     );
-                    if let Some(parent) = open.filter(|_| ui.window().is_visible()) {
+                    if let Some(parent) = open.filter(|_| !first.suggested && ui.window().is_visible()) {
                         if parent {
                             ui.invoke_result_opened_folder(first.id);
                         } else {

@@ -61,6 +61,8 @@ Start with part of a name, then narrow the result set with phrases, extensions, 
 | `file: budget` | Matching files only |
 | `folder: budget` | Matching folders only |
 
+If native search finds no exact match, a query such as `quaterly budg ext:pdf` can show up to five suggestions with matching letters highlighted. Path, file type, and extension filters still apply. Use the arrow keys to select a suggestion before pressing Enter.
+
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
@@ -143,7 +145,7 @@ Velocity is a **Rust workspace** with a **Slint** desktop UI and a native Window
 - [**ui**](ui) owns the search window, global shortcut, tray, and Windows Shell actions.
 - [**native**](native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
 - [**core**](core) contains shared search types, the provider interface, and configuration.
-- [**everything**](everything) adapts Everything’s CLI. [**mft**](mft) contains the experimental NTFS record parser.
+- [**Everything adapter**](es-cli) bridges the Everything CLI. [**mft**](mft) contains the experimental NTFS record parser.
 
 ```powershell
 cargo test --locked --workspace --all-features

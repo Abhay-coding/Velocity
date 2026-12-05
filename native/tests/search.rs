@@ -58,6 +58,52 @@ async fn changing_scope_keeps_ready_roots_and_removes_old_matches_immediately() 
     assert_eq!(provider.search(query("scope-b", 0, 10)).await.unwrap().total_count, Some(1));
 }
 
+#[tokio::test]
+async fn suggests_near_names_only_after_an_exact_miss_within_scope() {
+    let fixture = Fixture::new();
+    for file in [
+        "reports/quarterly budget.pdf", "reports/quarterly budget.docx",
+        "archive/quarterly budget.pdf", "reports/résumé.pdf", "reports/qxy.txt",
+        "reports/quarterly budget draft.pdf",
+    ] {
+        fixture.file(file);
+    }
+    for index in 1..=8 {
+        fixture.file(&format!("archive/quarterly budget {index}.pdf"));
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    let scoped = format!("\"{}\" quaterly budg ext:pdf", fixture.0.join("reports").display());
+    let page = provider.search(query(&scoped, 0, 10)).await.unwrap();
+    assert_eq!(page.total_count, Some(0));
+    assert_eq!(page.results.len(), 2);
+    assert!(!page.partial);
+    let row = &page.results[0];
+    assert_eq!(row.path, fixture.0.join("reports/quarterly budget.pdf"));
+    assert_eq!(
+        row.suggested_name.iter().map(|span| (span.text.as_str(), span.matched)).collect::<Vec<_>>(),
+        [("qua", true), ("r", false), ("terly", true), (" ", false), ("budg", true), ("et.pdf", false)],
+    );
+    let limited = provider.search(query("quaterly budg", 0, 10)).await.unwrap();
+    assert_eq!(limited.results.len(), 5);
+    assert!(!limited.partial);
+    assert!(provider.search(query(&scoped, 1, 10)).await.unwrap().results.is_empty());
+
+    let unicode = provider.search(query("résmué", 0, 10)).await.unwrap();
+    assert_eq!(unicode.results[0].name, "résumé.pdf");
+    assert_eq!(unicode.results[0].suggested_name[0].text, "résumé");
+    assert!(unicode.results[0].suggested_name[0].matched);
+    for text in ["qxz", "\"quaterly\"", "quaterly ext:zip"] {
+        assert!(provider.search(query(text, 0, 10)).await.unwrap().results.is_empty(), "{text}");
+    }
+    let exact = provider.search(query("quarterly budg ext:pdf", 0, 20)).await.unwrap();
+    assert!(exact.results.len() > 5);
+    assert!(exact.results.iter().all(|row| row.suggested_name.is_empty()));
+    let short = provider.search(query("qxy", 0, 10)).await.unwrap();
+    assert_eq!(short.total_count, Some(1));
+    assert!(short.results[0].suggested_name.is_empty());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn live_changes_and_reconnect_converge_independently() {

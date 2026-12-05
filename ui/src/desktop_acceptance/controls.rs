@@ -129,6 +129,7 @@ async fn verify(
     press(ui, Key::Return).await?;
     ui_wait(ui, "the result after clearing a filter", |ui| ui.get_result_summary() == "1 result").await?;
     println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
+    verify_suggestions(ui, &stage.join("healthy")).await?;
 
     let target = missing.to_string_lossy().into_owned();
     let folder = on_ui(ui, move |ui| ui.get_folder_roots().iter().position(|root| root.path == target.as_str())).await?
@@ -738,6 +739,53 @@ async fn press(ui: &Weak<SearchBar>, value: impl Into<slint::SharedString>) -> V
         key(&ui, value);
     })
     .await
+}
+
+async fn verify_suggestions(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    search(ui, "qxz").await?;
+    ui_wait(ui, "a short miss without guesses", |ui| ui.get_result_summary() == "0 results").await?;
+    for (text, filename, suggested) in [
+        ("quaterly budg", "quarterly budget.txt", true),
+        ("résmué", "résumé.txt", true),
+        ("quarterly budget.txt", "quarterly budget.txt", false),
+        ("qxy", "qxy.txt", false),
+    ] {
+        take_opened();
+        let start = Instant::now();
+        on_ui(ui, move |ui| {
+            enter_query(&ui, text);
+            if suggested { key(&ui, Key::Return); }
+        }).await?;
+        ui_wait(ui, "the intended file in the first five rows", move |ui| {
+            !ui.get_searching() && ui.get_search_results().iter().take(5).enumerate().any(|(index, row)| {
+                row.name == filename && row.suggested == suggested && (!suggested
+                    || ui.get_suggestion_highlights().row_data(index).is_some_and(|name| {
+                        name.spans.iter().any(|span| span.matched)
+                    }))
+            })
+        }).await?;
+        if suggested {
+            press(ui, Key::Return).await?;
+            let (selected, position) = on_ui(ui, move |ui| {
+                (ui.get_detail().id, ui.get_search_results().iter().position(|row| row.name == filename))
+            }).await?;
+            if selected != -1 || !take_opened().is_empty() {
+                return Err(failure("A suggestion opened without an explicit selection"));
+            }
+            for _ in 0..=position.unwrap() {
+                press(ui, Key::DownArrow).await?;
+            }
+        }
+        let path = root.join(filename);
+        expect_selection(ui, &path).await?;
+        press(ui, Key::Return).await?;
+        expect_opened(&path).await?;
+        if take_opened() != [path] {
+            return Err(failure("The search opened a different file from the intended result"));
+        }
+        println!("Filename search {text:?}: opened intended first-five result in {} ms", start.elapsed().as_millis());
+    }
+    Ok(())
 }
 
 async fn expect_selection(ui: &Weak<SearchBar>, path: &Path) -> VelocityResult<()> {

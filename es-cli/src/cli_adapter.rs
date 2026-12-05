@@ -194,6 +194,7 @@ impl EverythingCliAdapter {
                 name,
                 previous_name: None,
                 event: None,
+                suggested_name: Vec::new(),
                 path,
                 size,
                 modified,

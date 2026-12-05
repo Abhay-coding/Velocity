@@ -128,7 +128,17 @@ export component ConfigRecovery inherits Window {
     }
 }
 
+struct HighlightedText {
+    text: string,
+    matched: bool,
+}
+
+struct SuggestionHighlights {
+    spans: [HighlightedText],
+}
+
 struct SearchResultItem {
+    suggested: bool,
     match_note: string,
     id: int,
     name: string,
@@ -170,6 +180,7 @@ export component SearchBar inherits Window {
     property <bool> shortcut-open;
     callback save-shortcut(string);
     in property <[SearchResultItem]> search-results: [];
+    in property <[SuggestionHighlights]> suggestion-highlights: [];
     in property <bool> searching;
     in property <bool> refreshing;
     in-out property <bool> selection-lost;
@@ -219,7 +230,7 @@ export component SearchBar inherits Window {
         native-backend && empty-retry-root >= 0 && !index-paused && (!failed || search-retry) ? "Retry unavailable folder" :
         native-backend && (empty-skipped-root || empty-paused-root) && !failed ? "Manage folders" :
         !failed ? "Edit search" : "";
-    out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", match_note: "", path: "", location: "", size: "", modified: "", is_directory: false};
+    out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", suggested: false, match_note: "", path: "", location: "", size: "", modified: "", is_directory: false};
     property <bool> path-open;
     out property <string> revealed-path: path-open && has-selection ? detail.path : "";
     changed has-selection => { if !has-selection && path-open { close-path(); } }
@@ -417,6 +428,13 @@ export component SearchBar inherits Window {
                 wrap: word-wrap;
                 accessible-live-region: polite;
             }
+            if suggestion-highlights.length > 0: Text {
+                text: "No exact matches. Select a suggestion to open it.";
+                color: Theme.muted;
+                font-size: 12px * Theme.text-scale;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
 
             HorizontalLayout {
                 spacing: 0px;
@@ -446,7 +464,8 @@ export component SearchBar inherits Window {
                             background: selected == index ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path
-                                + (item.match_note == "" ? "" : ", " + item.match_note);
+                                + (item.match_note == "" ? "" : ", " + item.match_note)
+                                + (item.suggested ? ", Suggested match" : "");
                             accessible-item-selected: selected == index;
                             Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: selected == index ? Theme.accent : transparent; }
                             HorizontalLayout {
@@ -457,13 +476,30 @@ export component SearchBar inherits Window {
                                 }
                                 Rectangle {
                                     horizontal-stretch: 1;
-                                    Text {
+                                    if !item.suggested: Text {
                                         x: 0px;
                                         width: wide ? table.name-column : parent.width;
                                         height: wide && item.match_note == "" ? parent.height : 20px * Theme.text-scale;
                                         y: wide ? 0px : 2px;
                                         text: item.name; color: selected == index ? Theme.selection-ink : Theme.ink; font-weight: selected == index ? 650 : 500;
                                         font-size: 14px * Theme.text-scale; vertical-alignment: center; overflow: elide;
+                                    }
+                                    if item.suggested && index < suggestion-highlights.length: Rectangle {
+                                        width: wide ? table.name-column : parent.width;
+                                        height: wide ? parent.height : 20px * Theme.text-scale;
+                                        y: wide ? 0px : 2px;
+                                        clip: true;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            for span in suggestion-highlights[index].spans: Text {
+                                                text: span.text;
+                                                color: selected == index ? Theme.selection-ink :
+                                                    span.matched && !Theme.high-contrast ? Theme.accent : Theme.ink;
+                                                font-weight: span.matched ? 800 : 500;
+                                                font-size: 14px * Theme.text-scale;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                     }
                                     Text {
                                         x: wide ? table.name-column + 12px : 0px;

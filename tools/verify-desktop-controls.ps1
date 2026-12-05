@@ -30,6 +30,11 @@ try {
             [IO.File]::WriteAllText((Join-Path $directory 'client-summary.txt'), $client)
         }
         [IO.File]::WriteAllText((Join-Path $healthy 'report-needle.txt'), 'Rapid typing test file')
+        foreach ($name in 'quarterly budget.txt', 'quarterly budget draft.txt', 'qxy.txt') {
+            [IO.File]::WriteAllText((Join-Path $healthy $name), 'Typo search fixture')
+        }
+        $resumeName = 'r' + [char]0xE9 + 'sum' + [char]0xE9 + '.txt'
+        [IO.File]::WriteAllText((Join-Path $healthy $resumeName), 'Unicode typo search fixture')
         for ($index = 1; $index -le 16; $index++) {
             [IO.File]::WriteAllText((Join-Path $healthy ('report-{0:d2}.txt' -f $index)), 'Desktop test file')
         }
