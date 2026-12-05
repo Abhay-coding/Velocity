@@ -1,0 +1,225 @@
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use velocity_core::{index_provider::SearchKind, VelocityError, VelocityResult};
+
+use crate::{folder_setup, SavedSearchItem, SearchBar, SearchState};
+
+const MAX_SAVED: usize = 20;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct SavedSearches {
+    searches: Vec<SavedSearch>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedSearch {
+    query: String,
+    kind: SearchKind,
+    scope: Option<PathBuf>,
+}
+
+impl SavedSearches {
+    fn load(path: &Path) -> VelocityResult<Self> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut saved: Self =
+            toml::from_str(&text).map_err(|error| VelocityError::Config(error.to_string()))?;
+        saved
+            .searches
+            .retain(|search| search.scope.as_ref().is_none_or(|path| path.is_absolute()));
+        saved.searches.truncate(MAX_SAVED);
+        Ok(saved)
+    }
+
+    fn remember(&mut self, search: SavedSearch) {
+        self.searches.retain(|existing| *existing != search);
+        self.searches.insert(0, search);
+        self.searches.truncate(MAX_SAVED);
+    }
+
+    fn show(&self, ui: &SearchBar) {
+        let items = self
+            .searches
+            .iter()
+            .map(|search| {
+                let location = search.scope.as_ref().map_or_else(
+                    || "All indexed folders".into(),
+                    |path| path.display().to_string(),
+                );
+                let kind = match search.kind {
+                    SearchKind::All => "All types",
+                    SearchKind::Files => "Files",
+                    SearchKind::Folders => "Folders",
+                };
+                SavedSearchItem {
+                    query: search.query.as_str().into(),
+                    scope_label: format!("{kind} · {location}").into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.set_saved_searches(ModelRc::new(VecModel::from(items)));
+    }
+}
+
+pub(crate) fn wire(
+    ui: &SearchBar,
+    state: Arc<Mutex<SearchState>>,
+    path: Option<PathBuf>,
+) -> Rc<RefCell<Option<PathBuf>>> {
+    let scope = Rc::new(RefCell::new(None::<PathBuf>));
+    let saved = match path.as_deref().map(SavedSearches::load).transpose() {
+        Ok(saved) => saved.unwrap_or_default(),
+        Err(error) => {
+            ui.set_saved_message(format!("Could not read saved searches. {error}").into());
+            // Keep the on-disk file available for recovery.
+            ui.set_save_search_enabled(false);
+            SavedSearches::default()
+        }
+    };
+    saved.show(ui);
+    let saved = Rc::new(RefCell::new(saved));
+    let weak = ui.as_weak();
+    let selection_scope = scope.clone();
+    ui.on_scope_requested(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let folder = if id < 0 {
+            None
+        } else {
+            let state = state.lock().unwrap();
+            let Some((row, path)) = state
+                .page
+                .get(id as usize)
+                .zip(state.paths.get(id as usize))
+            else {
+                return;
+            };
+            if row.is_directory {
+                Some(path.clone())
+            } else {
+                path.parent().map(Path::to_owned)
+            }
+        };
+        set_scope(&ui, &selection_scope, folder);
+        ui.invoke_refresh_search();
+        ui.invoke_focus_search();
+    });
+    let weak = ui.as_weak();
+    let load_scope = scope.clone();
+    let searches = saved.clone();
+    ui.on_load_search(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let searches = searches.borrow();
+        let Some(search) = searches.searches.get(index as usize) else {
+            return;
+        };
+        set_scope(&ui, &load_scope, search.scope.clone());
+        ui.invoke_restore_search(search.query.as_str().into(), kind_index(search.kind));
+    });
+    let weak = ui.as_weak();
+    let save_scope = scope.clone();
+    let save_path = path.clone();
+    let searches = saved.clone();
+    ui.on_save_search(move |query| {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_save_search_enabled() {
+            return;
+        }
+        let query = query.trim();
+        if query.is_empty() && save_scope.borrow().is_none() {
+            return;
+        }
+        let mut next = searches.borrow().clone();
+        next.remember(SavedSearch {
+            query: query.into(),
+            kind: match ui.get_result_filter() {
+                1 => SearchKind::Files,
+                2 => SearchKind::Folders,
+                _ => SearchKind::All,
+            },
+            scope: save_scope.borrow().clone(),
+        });
+        persist(&ui, save_path.as_deref(), &searches, next);
+    });
+    let weak = ui.as_weak();
+    ui.on_remove_search(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut next = saved.borrow().clone();
+        if (index as usize) < next.searches.len() {
+            next.searches.remove(index as usize);
+            persist(&ui, path.as_deref(), &saved, next);
+        }
+    });
+    scope
+}
+
+fn set_scope(ui: &SearchBar, scope: &RefCell<Option<PathBuf>>, folder: Option<PathBuf>) {
+    ui.set_project_scope(
+        folder
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+    *scope.borrow_mut() = folder;
+}
+
+fn kind_index(kind: SearchKind) -> i32 {
+    match kind {
+        SearchKind::All => 0,
+        SearchKind::Files => 1,
+        SearchKind::Folders => 2,
+    }
+}
+
+fn persist(
+    ui: &SearchBar,
+    path: Option<&Path>,
+    saved: &RefCell<SavedSearches>,
+    next: SavedSearches,
+) {
+    if let Err(error) = path.map(|path| folder_setup::save(path, &next)).transpose() {
+        ui.set_saved_message(format!("Could not save searches. {error}").into());
+    } else {
+        ui.set_saved_message("".into());
+        next.show(ui);
+        *saved.borrow_mut() = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_query_type_and_scope_together_on_disk() {
+        let path = std::env::temp_dir().join(format!(
+            "velocity-project-search-{}.toml",
+            std::process::id()
+        ));
+        let mut searches = SavedSearches::default();
+        let search = SavedSearch {
+            query: "budget".into(),
+            kind: SearchKind::Files,
+            scope: Some(PathBuf::from(r"C:\Acme")),
+        };
+        searches.remember(search.clone());
+        searches.remember(search.clone());
+        folder_setup::save(&path, &searches).unwrap();
+        let loaded = SavedSearches::load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(loaded.searches == [search]);
+    }
+}

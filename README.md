@@ -60,6 +60,19 @@ Start with part of a name, then narrow the result set with phrases, extensions, 
 | `ext:pdf;docx budget` | PDF or DOCX files whose names contain “budget” |
 | `file: budget` | Matching files only |
 | `folder: budget` | Matching folders only |
+| `ext:pdf in:"Client Work" exclude:draft` | PDFs in folders named **Client Work**, with draft names excluded |
+
+If native search finds no exact match, a query such as `quaterly budg ext:pdf` can show up to five suggestions with matching letters highlighted. Path, file type, and extension filters still apply. Use the arrow keys to select a suggestion before pressing Enter.
+
+Choose **Search here** on a result to limit the current search to that folder. Press **Ctrl+Shift+L** to widen the search again. **Saved** keeps up to 20 searches with their folder and type in `saved-searches.toml` beside the executable.
+
+Open **Syntax** to insert an operator. Velocity suggests likely corrections as you type and shows each active operator as a removable filter below the search box.
+
+Try `PDFs in Downloads modified last week`. Velocity previews the filters and their local dates. Press **Enter** or choose **Apply filters** to run and edit the resulting query. You can also enter `modified:2026-12-01..2026-12-05` directly. The dates are inclusive and use the file's actual last modification time.
+
+Choose **Pin folder** from a result to add its folder to the blank search screen. **Enable recents** adds files opened from Velocity. Turn recents off or clear them at any time. Pins and recent files are stored locally in `history.toml` beside the executable, and unavailable paths are hidden.
+
+Choose **Enable launcher** on the blank search screen, then use `>` before an app, Windows Settings page, or bookmark name. The launcher reads Start menu shortcuts and local Edge and Chrome bookmarks. With recents enabled, it learns from the items you open and the searches that led to them. **Reset ranking** clears those preferences.
 
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
@@ -102,6 +115,10 @@ Folder choices made in the UI are stored separately. For an offline location, ch
 
 The default index scans your chosen folders at startup and skips junctions. On a whole local NTFS drive, `search.ntfs_snapshots = true` can reuse a saved snapshot in `%LOCALAPPDATA%\Velocity\index` and replay changes from the drive journal. Velocity checks current directory access before serving restored results and falls back to folder indexing if it can’t read the volume or journal.
 
+With NTFS journal indexing active, search can find a file by a previous filename after a verified rename within the same folder. The result shows the current filename and a **Previously named** label. Velocity keeps up to 256 previous names per drive for the current session and drops ambiguous names when they are reused or the journal can no longer verify them. Type, extension, and path filters apply to the current file.
+
+Try `appeared in Downloads today` or `renamed this session`. An arrival is a file creation or verified move into a folder. An in-place edit leaves its arrival unchanged. Each result shows the event and its local time, and the window shows the observed range for each active NTFS drive. Observation starts with the live index and restarts after a gap such as a disconnected drive. Each drive retains up to 512 recent file events for this session.
+
 </details>
 
 <details>
@@ -136,10 +153,10 @@ The native Windows build reached **76 ms median** and **80 ms p95** with its **3
 
 Velocity is a **Rust workspace** with a **Slint** desktop UI and a native Windows search provider.
 
-- [**velocity-ui**](velocity-ui) owns the search window, global shortcut, tray, and Windows Shell actions.
-- [**velocity-native**](velocity-native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
-- [**velocity-core**](velocity-core) contains shared search types, the provider interface, and configuration.
-- [**velocity-everything**](velocity-everything) adapts Everything’s CLI. [**velocity-mft**](velocity-mft) contains the experimental NTFS record parser.
+- [**ui**](ui) owns the search window, global shortcut, tray, and Windows Shell actions.
+- [**native**](native) handles filename and path matching, folder indexing, change monitoring, and NTFS snapshots.
+- [**core**](core) contains shared search types, the provider interface, and configuration.
+- [**Everything adapter**](es-cli) bridges the Everything CLI. [**mft**](mft) contains the experimental NTFS record parser.
 
 ```powershell
 cargo test --locked --workspace --all-features

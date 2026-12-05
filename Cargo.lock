@@ -5478,6 +5478,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "glob",
  "serde",
  "serde_json",
@@ -5521,6 +5522,7 @@ name = "velocity-native"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "chrono",
  "crc32fast",
  "glob",
  "memchr",
@@ -5541,6 +5543,7 @@ dependencies = [
  "chrono",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",
@@ -5548,6 +5551,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "url",
  "velocity-core",
  "velocity-everything",
  "velocity-native",

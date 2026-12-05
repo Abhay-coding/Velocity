@@ -1,0 +1,30 @@
+[package]
+name = "velocity-ui"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+everything = ["dep:velocity-everything"]
+desktop-acceptance = []
+
+[dependencies]
+velocity-core = { path = "../core" }
+velocity-everything = { path = "../es-cli", optional = true }
+velocity-native = { path = "../native" }
+slint = { workspace = true, features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6"
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { version = "0.4", features = ["serde"] }
+tray-icon = { version = "0.11" }
+serde.workspace = true
+serde_json.workspace = true
+url = "2"
+toml.workspace = true
+windows = { workspace = true, features = ["UI_ViewManagement", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = { workspace = true }

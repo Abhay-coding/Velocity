@@ -1,0 +1,1294 @@
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem},
+    ClickType, TrayIconBuilder, TrayIconEvent,
+};
+use velocity_core::{
+    config::{Config, SearchBackend, SearchPlacement},
+    error::{VelocityError, VelocityResult},
+    index_provider::{IndexProvider, NameSpan, SearchKind, SearchQuery, SearchResults},
+};
+#[cfg(feature = "everything")]
+use velocity_everything::EverythingCliAdapter;
+use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
+
+mod config_recovery;
+mod desktop_appearance;
+mod folder_setup;
+mod hotkey;
+mod launcher;
+mod launcher_catalog;
+mod locations;
+mod plain_search;
+mod project_search;
+mod query_help;
+mod quick_access;
+mod window_placement;
+
+#[cfg(feature = "desktop-acceptance")]
+mod desktop_acceptance;
+
+slint::include_modules!();
+
+const SEARCH_DELAY: Duration = Duration::from_millis(30);
+
+#[derive(Default)]
+struct SearchState {
+    pending: Option<JoinHandle<()>>,
+    pending_open: Option<bool>,
+    page: Vec<SearchResultItem>,
+    highlights: Vec<Vec<NameSpan>>,
+    paths: Vec<PathBuf>,
+    total: Option<usize>,
+    query: Option<SearchQuery>,
+    snapshot_revision: Option<u64>,
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[unit])
+    } else {
+        format!("{:.1} {}", size, UNITS[unit])
+    }
+}
+
+fn format_timestamp(unix_secs: u64) -> String {
+    use chrono::{DateTime, Local};
+    DateTime::from_timestamp(unix_secs as i64, 0)
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
+    let shown = state.page.len();
+    let suggestions = !state.highlights.is_empty();
+    let summary = match state.total {
+        _ if suggestions && shown == 1 => "1 suggestion".into(),
+        _ if suggestions => format!("{shown} suggestions"),
+        Some(total) if total > shown => format!("{shown} of {total} results"),
+        None => format!("{shown} shown"),
+        _ if shown == 1 => "1 result".into(),
+        _ => format!("{shown} results"),
+    };
+    ui.set_result_summary(summary.into());
+    if !ui.get_native_backend() {
+        let state = if state.total.is_some() { "Connected" } else { "Connected · Result count unavailable" };
+        ui.set_coverage(format!("{} · {state}", ui.get_backend_name()).into());
+    }
+    ui.set_position_total(
+        if suggestions { Some(shown) } else { state.total }.map(|total| total.to_string()).unwrap_or_default().into(),
+    );
+    ui.set_page_selection(selection.map_or(-1, |index| index as i32));
+    ui.set_suggestion_highlights(ModelRc::new(VecModel::from(
+        state.highlights.iter().map(|spans| SuggestionHighlights {
+            spans: ModelRc::new(VecModel::from(spans.iter().map(|span| HighlightedText {
+                text: span.text.as_str().into(),
+                matched: span.matched,
+            }).collect::<Vec<_>>())),
+        }).collect::<Vec<_>>(),
+    )));
+    ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
+}
+
+fn update_page(
+    ui: &SearchBar,
+    state: &mut SearchState,
+    results: SearchResults,
+    offset: usize,
+    selection: Option<usize>,
+) {
+    state.snapshot_revision = results.snapshot_revision;
+    state.total = results.total_count;
+    ui.set_event_coverage(results.observed.iter().map(|window| {
+        format!("{} observed {} to {}", window.root.display(), format_timestamp(window.from), format_timestamp(window.through))
+    }).collect::<Vec<_>>().join("\n").into());
+    ui.set_can_load_more(
+        results.partial && results.snapshot_revision.is_some() && !results.results.is_empty(),
+    );
+    if offset == 0 {
+        state.page.clear();
+        state.highlights.clear();
+        state.paths.clear();
+    }
+    for (index, result) in results.results.into_iter().enumerate() {
+        let suggested = !result.suggested_name.is_empty();
+        if suggested { state.highlights.push(result.suggested_name); }
+        state.page.push(SearchResultItem {
+            id: (offset + index) as i32,
+            name: result.name.into(),
+            suggested,
+            match_note: result.event.map(|event| {
+                let action = match event.kind {
+                    velocity_core::index_provider::FileEventKind::Appeared => "Appeared",
+                    velocity_core::index_provider::FileEventKind::Renamed => "Renamed",
+                };
+                format!("{action} · {}", format_timestamp(event.at))
+            }).or_else(|| result.previous_name.map(|name| format!("Previously named {name}"))).unwrap_or_default().into(),
+            path: result.path.to_string_lossy().into_owned().into(),
+            location: result
+                .path
+                .parent()
+                .unwrap_or(&result.path)
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+            size: if result.is_directory {
+                "".into()
+            } else {
+                result.size.map(format_bytes).unwrap_or_else(|| "Unknown size".into()).into()
+            },
+            modified: result
+                .modified
+                .map(format_timestamp)
+                .unwrap_or_else(|| "Unknown".into())
+                .into(),
+            is_directory: result.is_directory,
+        });
+        state.paths.push(result.path);
+    }
+    locations::label_locations(&mut state.page, &state.paths);
+    show_page(ui, state, selection);
+}
+
+fn receive_page(
+    ui: &SearchBar,
+    state: &mut SearchState,
+    results: VelocityResult<SearchResults>,
+    refresh_limit: Option<usize>,
+) {
+    state.pending = None;
+    ui.set_searching(false);
+    ui.set_refreshing(false);
+    match results {
+        Ok(mut results) => {
+            let is_suggestion = results.results.first().is_some_and(|row| !row.suggested_name.is_empty());
+            let mut selection = (!is_suggestion).then_some(0);
+            if let Some(limit) = refresh_limit {
+                // Resolve against the selection at delivery. The user can navigate while refreshing.
+                if !is_suggestion || !state.highlights.is_empty() {
+                    if let Some(path) = state.paths.get(ui.get_detail().id as usize) {
+                        selection = results.results.iter().position(|item| item.path == *path);
+                    } else if ui.get_selection_lost() {
+                        selection = None;
+                    }
+                }
+                ui.set_selection_lost(selection.is_none());
+                let retain = limit.max(selection.map_or(0, |index| index + 1));
+                results.results.truncate(retain);
+                results.partial |= results.total_count.is_some_and(|total| total > retain);
+            }
+            update_page(ui, state, results, 0, selection);
+        }
+        Err(err) if refresh_limit.is_some() && !state.page.is_empty() && ui.get_event_coverage().is_empty() => {
+            error!("Could not refresh search results: {err}");
+            ui.set_status_text(format!("Could not refresh results: {err}").into());
+        }
+        Err(err) => {
+            if !ui.get_event_coverage().is_empty() {
+                ui.set_event_coverage("".into());
+                state.page.clear();
+                state.highlights.clear();
+                state.paths.clear();
+                state.total = None;
+                state.snapshot_revision = None;
+                ui.set_can_load_more(false);
+                show_page(ui, state, None);
+            }
+            error!("Search failed: {err}");
+            ui.set_failed(true);
+            let invalid_query = matches!(err, VelocityError::InvalidQuery(_));
+            ui.set_search_retry(
+                !invalid_query && (!ui.get_native_backend() || ui.get_index_needs_retry()),
+            );
+            ui.set_status_text(
+                if invalid_query {
+                    err.to_string()
+                } else {
+                    format!("{} · {err}", ui.get_backend_name())
+                }
+                .into(),
+            );
+        }
+    }
+}
+
+fn coverage_text(status: &NativeStatus) -> String {
+    if status.roots.is_empty() {
+        return String::new();
+    }
+    let mut text = format!("Native search · {} indexed", status.indexed_entries);
+    if status.paused {
+        text.push_str(if status.searchable {
+            " · Paused · Showing last index"
+        } else {
+            " · Paused"
+        });
+    } else if status.scanning && status.searchable {
+        text.push_str(" · Updating · Showing last index");
+    }
+    for root in &status.roots {
+        let label = root_label(root);
+        text.push_str(&format!("\n{} · {label}", root.root.display()));
+        if root.ntfs.is_some() {
+            text.push_str(" · NTFS snapshot");
+        } else if root.state == RootState::Ready && root.detail.is_some() {
+            text.push_str(" · Folder fallback");
+        } else if root.state == RootState::Ready {
+            text.push_str(" · Folder index");
+        } else if let Some(detail) = &root.detail {
+            text.push_str(&format!(" · {detail}"));
+        }
+        if root.skipped > 0 {
+            text.push_str(&format!(" · {} skipped", root.skipped));
+            if let Some((path, reason)) = root.examples.first() {
+                text.push_str(&format!(" · {} ({reason})", path.display()));
+            }
+        }
+    }
+    text
+}
+
+fn root_label(root: &RootCoverage) -> String {
+    let status = match root.state {
+        RootState::Scanning => format!("scanning ({} entries)", root.entries),
+        RootState::Ready => format!("ready ({} entries)", root.entries),
+        RootState::AccessDenied => "access denied".into(),
+        RootState::Unavailable => "unavailable".into(),
+        RootState::Skipped => "excluded, nested or a reparse point".into(),
+    };
+    if root.paused { format!("Paused · {status}") } else { status }
+}
+
+fn empty_search_scope(status: &NativeStatus) -> String {
+    use std::fmt::Write;
+    let mut scope = String::new();
+    for root in &status.roots {
+        if !scope.is_empty() { scope.push('\n'); }
+        let _ = write!(scope, "{} · {}", root.root.display(), root_label(root));
+    }
+    scope
+}
+
+enum OpenError {
+    Missing,
+    Other(String),
+}
+
+fn open_path(path: &Path) -> Result<(), OpenError> {
+    if !path.is_absolute() {
+        return Err(OpenError::Other("Result has no absolute path".into()));
+    }
+    shell_open(path.as_os_str())
+}
+
+fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+    let status = unsafe {
+        ShellExecuteW(
+            0,
+            std::ptr::null(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if status > 32 {
+        Ok(())
+    } else if matches!(status, 2 | 3) {
+        Err(OpenError::Missing)
+    } else {
+        Err(OpenError::Other(format!("Could not open item (Windows error {status})")))
+    }
+}
+
+fn main() -> VelocityResult<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "velocity=debug,info".into()),
+        )
+        .init();
+
+    let temporary_folder = config_recovery::temporary_folder();
+    let temporary = temporary_folder.is_some();
+    let config = if let Some(folder) = temporary_folder {
+        let mut config = Config::default();
+        config.search.roots.push(folder);
+        config
+    } else {
+        match Config::load() {
+            Ok(config) => config,
+            Err(err) => return config_recovery::show(err),
+        }
+    };
+    let max_results = config.ui.max_results;
+    let folder_settings;
+    let client_label;
+    let mut setup_message = String::new();
+    let (provider, native): (Arc<dyn IndexProvider>, _) = match config.search.backend {
+        SearchBackend::Everything => {
+            #[cfg(feature = "everything")]
+            {
+                folder_settings = None;
+                let adapter = EverythingCliAdapter::new(std::env::var_os("VELOCITY_ES_PATH").map(PathBuf::from));
+                client_label = Some(format!("Everything CLI · {}", adapter.client_path().display()));
+                (
+                    Arc::new(adapter),
+                    None,
+                )
+            }
+            #[cfg(not(feature = "everything"))]
+            return Err(VelocityError::Config(
+                "Everything comparison requires a build with --features everything".into(),
+            ));
+        }
+        SearchBackend::Native => {
+            client_label = None;
+            let mut roots = config.search.roots;
+            if config.drives.enabled {
+                roots.extend(
+                    config
+                        .drives
+                        .drives
+                        .iter()
+                        .map(|drive| PathBuf::from(format!("{drive}\\"))),
+                );
+            }
+            let settings = (!temporary).then(|| folder_setup::settings_path("search-folder.toml")).transpose()?;
+            let saved = settings.as_deref().map(folder_setup::load).transpose().unwrap_or_else(|err| {
+                tracing::warn!(%err, "Could not load the saved search folders");
+                setup_message = "The saved folders could not be read. Add the folders you want to search.".into();
+                Default::default()
+            }).unwrap_or_default();
+            let effective = saved.roots(&roots);
+            folder_settings = Some((settings, roots, saved));
+            let native = FolderProvider::new(
+                effective,
+                if config.excludes.enabled {
+                    &config.excludes.patterns
+                } else {
+                    &[]
+                },
+            )?;
+            let native = Arc::new(if config.search.ntfs_snapshots {
+                let native = native.with_ntfs_snapshots(velocity_native::ntfs::DEFAULT_BATCH_BYTES);
+                if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
+                    native.with_snapshot_cache(
+                        PathBuf::from(local_data).join("Velocity").join("index"),
+                    )
+                } else {
+                    native
+                }
+            } else {
+                native
+            });
+            (native.clone(), Some(native))
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let ui = SearchBar::new()?;
+    let weak = ui.as_weak();
+    let _appearance = desktop_appearance::watch(move |appearance| {
+        if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+    });
+    let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
+    ui.set_dark(config.ui.theme != "light");
+    ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
+    ui.set_backend_name(backend.clone().into());
+    ui.set_native_backend(native.is_some());
+    query_help::update(&ui, "");
+    if temporary {
+        ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
+    }
+    ui.set_next_page_label(format!("Show next {max_results}").into());
+    let needs_folder = native.as_ref().is_some_and(|native| native.status().roots.is_empty());
+    ui.set_needs_folder(needs_folder);
+    ui.set_setup_message(setup_message.into());
+    if !needs_folder {
+        ui.set_coverage(format!("{backend} · Starting").into());
+    }
+    let state = Arc::new(Mutex::new(SearchState::default()));
+    let project_scope = project_search::wire(
+        &ui,
+        state.clone(),
+        (!temporary && native.is_some()).then(|| folder_setup::settings_path("saved-searches.toml")).transpose()?,
+    );
+    let quick = native.as_ref().map(|provider| {
+        let path = (!temporary).then(|| folder_setup::settings_path("history.toml")).transpose()?;
+        Ok::<_, VelocityError>(quick_access::QuickAccess::wire(&ui, provider.clone(), state.clone(), runtime.handle().clone(), path))
+    }).transpose()?;
+    let launcher = quick.as_ref().map(|quick| launcher::Launcher::wire(&ui, quick.clone(), runtime.handle().clone()));
+
+    let monitor = Rc::new(RefCell::new(None));
+    if let Some(native) = &native {
+        if !needs_folder {
+            let _runtime = runtime.enter();
+            *monitor.borrow_mut() = Some(native.start_monitor());
+        }
+    } else {
+        let init_provider = provider.clone();
+        let weak = ui.as_weak();
+        runtime.spawn(async move {
+            let result = init_provider.initialize().await;
+            let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                Ok(()) => ui.set_coverage(format!("{} · Connected", ui.get_backend_name()).into()),
+                Err(err) => {
+                    error!("Search initialization failed: {err}");
+                    ui.set_failed(true);
+                    ui.set_search_retry(true);
+                    ui.set_coverage(format!("{} · Unavailable", ui.get_backend_name()).into());
+                    ui.set_status_text(err.to_string().into());
+                }
+            });
+        });
+    }
+    if let (Some(native), Some((settings, configured, saved))) = (native.as_ref(), folder_settings) {
+        let weak = ui.as_weak();
+        let native = native.clone();
+        let monitor = monitor.clone();
+        let handle = runtime.handle().clone();
+        let saved = Rc::new(RefCell::new(saved));
+        ui.on_change_folder(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_choosing_folder() || ui.get_index_command_pending() || ui.get_pause_command_pending() {
+                return;
+            }
+            ui.set_choosing_folder(true);
+            let (weak, native, monitor, handle, settings) = (
+                weak.clone(), native.clone(), monitor.clone(), handle.clone(), settings.clone(),
+            );
+            let configured = configured.clone();
+            let saved = saved.clone();
+            let removed = if index < 0 { None } else {
+                native.status().roots.get(index as usize).map(|root| root.root.clone())
+            };
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let outcome = if index < 0 { folder_setup::choose(ui.window()) } else { Ok(removed) };
+                let selected = match outcome {
+                    Ok(selected) => selected,
+                    Err(err) => {
+                        ui.set_setup_message(format!("Could not open the folder picker: {err}").into());
+                        None
+                    }
+                };
+                let Some(folder) = selected else {
+                    ui.set_choosing_folder(false);
+                    ui.invoke_focus_search();
+                    return;
+                };
+                let mut next = saved.borrow().clone();
+                next.edit(folder, index < 0);
+                let roots = next.roots(&configured);
+                if let Some(previous) = monitor.take() {
+                    previous.abort();
+                }
+                // The provider serializes this change with an in-progress index publication.
+                let task = {
+                    let native = native.clone();
+                    handle.spawn(async move { native.replace_roots(roots).await })
+                };
+                let _ = slint::spawn_local(async move {
+                    let result = task.await.map_err(|err| err.to_string()).and_then(|result| result.map_err(|err| err.to_string()));
+                    ui.set_choosing_folder(false);
+                    ui.set_setup_message("".into());
+                    if let Err(err) = result {
+                        ui.set_setup_message(err.into());
+                    } else {
+                        let persisted = settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
+                        *saved.borrow_mut() = next;
+                        if persisted.is_err() {
+                            ui.set_setup_message("The change applies to this session. Velocity could not save the folder settings.".into());
+                        }
+                        ui.set_needs_folder(native.status().roots.is_empty());
+                        ui.invoke_refresh_search();
+                    }
+                    ui.set_coverage(coverage_text(&native.status()).into());
+                    let _runtime = handle.enter();
+                    *monitor.borrow_mut() = Some(native.start_monitor());
+                    ui.invoke_focus_search();
+                });
+            });
+        });
+    }
+
+    let callback_state = state.clone();
+    let weak = ui.as_weak();
+    let handle = runtime.handle().clone();
+    let search_provider = provider.clone();
+    let first_paint = Arc::new(Mutex::new(None::<(i32, Instant)>));
+    let render_time = first_paint.clone();
+    #[cfg(feature = "desktop-acceptance")]
+    let acceptance = desktop_acceptance::Run::from_env(native.as_ref())?;
+    #[cfg(feature = "desktop-acceptance")]
+    let (paint_observer, paint_window) = (acceptance.clone(), ui.as_weak());
+    let rendering_notifier = ui.window().set_rendering_notifier(move |state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering) {
+            if let Some((generation, edited)) = render_time.lock().unwrap().take() {
+                debug!(
+                    generation,
+                    elapsed_us = edited.elapsed().as_micros(),
+                    "First search page painted"
+                );
+            }
+            #[cfg(feature = "desktop-acceptance")]
+            if let (Some(observer), Some(ui)) = (&paint_observer, paint_window.upgrade()) {
+                observer.after_rendering(&ui);
+            }
+        }
+    });
+    let paint_supported = rendering_notifier.is_ok();
+    if let Err(err) = rendering_notifier {
+        #[cfg(feature = "desktop-acceptance")]
+        if acceptance.is_some() {
+            return Err(VelocityError::Config(format!(
+                "Desktop acceptance requires a renderer with paint notifications: {err:?}"
+            )));
+        }
+        debug!(?err, "First-paint timing unavailable with this renderer");
+    }
+    let refresh_paint = first_paint.clone();
+    #[cfg(feature = "desktop-acceptance")]
+    let typing_run = acceptance.clone();
+    ui.on_search_requested(move |text, refresh| {
+        let Some(ui) = weak.upgrade() else { return };
+        let launcher_text = launcher.as_ref().and_then(|_| text.trim_start().strip_prefix('>'));
+        if !refresh { query_help::update(&ui, if launcher_text.is_some() { "" } else { text.as_str() }); }
+        let edited = Instant::now();
+        let generation = ui.get_search_generation().wrapping_add(1);
+        ui.set_search_generation(generation);
+        *first_paint.lock().unwrap() = None;
+        let mut state = callback_state.lock().unwrap();
+        if let Some(job) = state.pending.take() {
+            job.abort();
+        }
+        state.pending_open = None;
+        let refresh_limit = refresh.then(|| state.page.len().max(max_results));
+        if !refresh {
+            state.page.clear();
+            state.highlights.clear();
+            state.paths.clear();
+            state.total = None;
+            state.query = None;
+            state.snapshot_revision = None;
+            ui.set_search_results(ModelRc::default());
+            ui.set_suggestion_highlights(ModelRc::default());
+            ui.set_result_summary("".into());
+            ui.set_event_coverage("".into());
+            ui.set_can_load_more(false);
+            ui.set_loading_next_page(false);
+            ui.set_selection_lost(false);
+        }
+        ui.set_failed(false);
+        ui.set_search_retry(false);
+        ui.set_translated_query("".into());
+        ui.set_translation_note("".into());
+        ui.set_launcher_view(launcher_text.is_some());
+        if let Some((launcher, query)) = launcher.as_ref().zip(launcher_text) {
+            ui.set_refreshing(false);
+            ui.set_status_text("".into());
+            launcher.search(&ui, query, generation);
+            return;
+        }
+        if ui.get_needs_folder() {
+            ui.set_searching(false);
+            ui.set_refreshing(false);
+            ui.set_status_text("".into());
+            return;
+        }
+        let text = text.trim();
+        let scope = project_scope.borrow().clone();
+        if ui.get_native_backend() {
+            if let Some(translation) = plain_search::translate(text, scope.as_deref(), || chrono::Local::now().date_naive()) {
+                ui.set_searching(false);
+                ui.set_refreshing(false);
+                ui.set_status_text("".into());
+                match translation {
+                    Ok(translation) => {
+                        let dates = translation.dates;
+                        let note = if dates.from == dates.through {
+                            format!("Local date {}", dates.from)
+                        } else {
+                            format!("Local dates {} through {}", dates.from, dates.through)
+                        };
+                        ui.set_translated_query(translation.expression.into());
+                        ui.set_translation_note(note.into());
+                    }
+                    Err(message) => {
+                        ui.set_failed(true);
+                        ui.set_translation_note(message.into());
+                    }
+                }
+                return;
+            }
+        }
+        if text.chars().count() < 2 && (scope.is_none() || !text.is_empty()) {
+            ui.set_status_text(
+                if text.is_empty() {
+                    ""
+                } else {
+                    "Type at least two characters"
+                }
+                .into(),
+            );
+            ui.set_searching(false);
+            ui.set_refreshing(false);
+            if text.is_empty() { ui.invoke_refresh_quick(); }
+            return;
+        }
+        ui.set_searching(!refresh);
+        ui.set_refreshing(refresh);
+        if !refresh {
+            ui.set_status_text("Searching…".into());
+        }
+        let query = SearchQuery {
+            scope,
+            text: text.to_owned(),
+            max_results,
+            offset: 0,
+            kind: match ui.get_result_filter() {
+                1 => SearchKind::Files,
+                2 => SearchKind::Folders,
+                _ => SearchKind::All,
+            },
+        };
+        state.query = Some(query.clone());
+        let mut query = query;
+        if let Some(limit) = refresh_limit {
+            // A selected row near the page boundary can move down as new matches arrive.
+            query.max_results = limit.saturating_add(max_results);
+        }
+        let provider = search_provider.clone();
+        let weak = weak.clone();
+
+        let result_state = callback_state.clone();
+        let first_paint = first_paint.clone();
+        #[cfg(feature = "desktop-acceptance")]
+        let delay = typing_run
+            .as_ref()
+            .map_or(SEARCH_DELAY, |run| run.search_delay());
+        #[cfg(not(feature = "desktop-acceptance"))]
+        let delay = SEARCH_DELAY;
+        state.pending = Some(handle.spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let outcome = provider.search(query).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                // Aborting the task cannot retract a completion already queued on the UI thread.
+                if ui.get_search_generation() != generation {
+                    return;
+                }
+                ui.set_status_text("".into());
+                let open = {
+                    let mut state = result_state.lock().unwrap();
+                    let open = state.pending_open.take();
+                    receive_page(&ui, &mut state, outcome, refresh_limit);
+                    open
+                };
+                if let Some(first) = ui.get_search_results().row_data(0) {
+                    if paint_supported && ui.window().is_visible() {
+                        *first_paint.lock().unwrap() = Some((generation, edited));
+                    }
+                    debug!(
+                        generation,
+                        elapsed_us = edited.elapsed().as_micros(),
+                        "First search page delivered to UI"
+                    );
+                    if let Some(parent) = open.filter(|_| !first.suggested && ui.window().is_visible()) {
+                        if parent {
+                            ui.invoke_result_opened_folder(first.id);
+                        } else {
+                            ui.invoke_result_opened(first.id);
+                        }
+                    }
+                }
+            });
+        }));
+    });
+    let pending_open = state.clone();
+    ui.on_open_when_ready(move |parent| {
+        pending_open.lock().unwrap().pending_open = Some(parent);
+    });
+
+    let weak = ui.as_weak();
+    let page_state = state.clone();
+    let page_provider = provider.clone();
+    let handle = runtime.handle().clone();
+    ui.on_next_page_requested(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_can_load_more()
+            || ui.get_loading_next_page()
+            || ui.get_searching()
+            || ui.get_refreshing()
+        {
+            return;
+        }
+        let mut state = page_state.lock().unwrap();
+        let (Some(mut query), Some(revision)) = (state.query.clone(), state.snapshot_revision) else {
+            return;
+        };
+        let offset = state.page.len();
+        query.offset = offset;
+        let generation = ui.get_search_generation();
+        ui.set_loading_next_page(true);
+        ui.set_status_text("".into());
+
+        let (provider, weak, page_state) = (page_provider.clone(), weak.clone(), page_state.clone());
+        state.pending = Some(handle.spawn(async move {
+            let outcome = match provider.search(query.clone()).await {
+                Ok(page) if page.snapshot_revision != Some(revision) => {
+                    // Offset paging is only valid against the displayed snapshot.
+                    query.offset = 0;
+                    query.max_results = offset.saturating_add(query.max_results);
+                    provider.search(query).await.map(|page| (page, 0))
+                }
+                result => result.map(|page| (page, offset)),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_search_generation() != generation || !ui.get_loading_next_page() {
+                    return;
+                }
+                let mut state = page_state.lock().unwrap();
+                state.pending = None;
+                ui.set_loading_next_page(false);
+                match outcome {
+                    Ok((page, start)) => update_page(&ui, &mut state, page, start, Some(offset)),
+                    Err(err) => {
+                        ui.set_status_text(format!("Could not load more results: {err}").into());
+                    }
+                }
+            });
+        }));
+    });
+
+    let _coverage_timer = native.as_ref().map(|native| {
+        let timer = slint::Timer::default();
+        let weak = ui.as_weak();
+        let native = native.clone();
+        let displayed_state = state.clone();
+        let revision = std::cell::Cell::new(0);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(200),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let status = native.status();
+                let roots = status.roots.iter().map(|root| {
+                    let last_update = root.last_successful_update.map(format_timestamp).unwrap_or_else(|| "Never indexed".into());
+                    FolderItem {
+                        path: root.root.to_string_lossy().into_owned().into(),
+                        status: format!("{}  ·  Last update {last_update}", root_label(root)).into(),
+                        paused: root.paused,
+                    }
+                }).collect::<Vec<_>>();
+                let rows = ui.get_folder_roots();
+                if rows.iter().map(|row| row.path).eq(roots.iter().map(|row| row.path.clone())) {
+                    for (index, (current, next)) in rows.iter().zip(roots).enumerate() {
+                        if current != next { rows.set_row_data(index, next); }
+                    }
+                } else {
+                    ui.set_folder_roots(ModelRc::new(VecModel::from(roots)));
+                }
+                let coverage = coverage_text(&status);
+                if ui.get_coverage() != coverage.as_str() {
+                    ui.set_coverage(coverage.into());
+                }
+                if ui.get_index_paused() != status.paused {
+                    ui.set_index_paused(status.paused);
+                    ui.set_pause_command_pending(false);
+                }
+                ui.set_index_scanning(status.scanning);
+                let scope = empty_search_scope(&status);
+                if ui.get_empty_scope() != scope.as_str() { ui.set_empty_scope(scope.into()); }
+                let mut announcement = String::from("Search scope.");
+                for root in &status.roots {
+                    let state = if root.paused { "paused" } else { match root.state {
+                        RootState::Ready => "ready", RootState::Scanning => "indexing", RootState::Skipped => "skipped", RootState::Unavailable => "unavailable", RootState::AccessDenied => "access denied",
+                    }};
+                    announcement.push_str(&format!(" {}. {state}.", root.root.display()));
+                }
+                if ui.get_scope_announcement() != announcement.as_str() { ui.set_scope_announcement(announcement.into()); }
+                ui.set_empty_retry_root(status.roots.iter().position(|root| {
+                    !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
+                }).map_or(-1, |index| index as i32));
+                ui.set_empty_skipped_root(status.roots.iter().any(|root| root.state == RootState::Skipped));
+                ui.set_empty_paused_root(status.paused || status.roots.iter().any(|root| root.paused));
+                ui.set_index_needs_retry(status.roots.iter().any(|root| {
+                    !root.paused && matches!(root.state, RootState::AccessDenied | RootState::Unavailable)
+                }));
+                // Give the user's query a chance to paint before refreshing it for a new snapshot.
+                let awaiting_paint = ui.window().is_visible()
+                    && refresh_paint
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|(_, edited)| edited.elapsed() < Duration::from_secs(1));
+                if revision.get() != status.revision
+                    && !ui.get_searching()
+                    && !ui.get_refreshing()
+                    && !ui.get_loading_next_page()
+                    && !awaiting_paint
+                {
+                    revision.set(status.revision);
+                    let displayed_revision = displayed_state.lock().unwrap().snapshot_revision;
+                    if displayed_revision != Some(status.revision) {
+                        ui.invoke_refresh_live_results();
+                    }
+                }
+            },
+        );
+        timer
+    });
+    if let Some(native) = native.as_ref() {
+        let native = native.clone();
+        let weak = ui.as_weak();
+        let handle = runtime.handle().clone();
+        ui.on_root_action(move |index, toggle_pause| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_choosing_folder() { return; }
+            let Some(root) = native.status().roots.into_iter().nth(index as usize) else { return };
+            if toggle_pause && !root.paused {
+                if let Err(err) = native.set_root_paused(&root.root, true) {
+                    ui.set_index_message(err.to_string().into());
+                }
+                return;
+            }
+            if ui.get_index_paused() || ui.get_index_command_pending() { return; }
+            if toggle_pause {
+                if let Err(err) = native.set_root_paused(&root.root, false) {
+                    ui.set_index_message(err.to_string().into());
+                    return;
+                }
+            }
+            ui.set_index_command_pending(true);
+            ui.set_index_message("".into());
+            let (native, weak) = (native.clone(), weak.clone());
+            handle.spawn(async move {
+                let result = native.retry_root(&root.root).await;
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_index_command_pending(false);
+                    if let Err(err) = result { ui.set_index_message(err.to_string().into()); }
+                });
+            });
+        });
+    }
+    let weak = ui.as_weak();
+    let handle = runtime.handle().clone();
+    let retry_provider = provider.clone();
+    let retry_native = native.clone();
+    ui.on_retry_requested(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_index_paused() || ui.get_index_scanning() || ui.get_index_command_pending() || ui.get_choosing_folder() {
+            return;
+        }
+        let retry = ui.get_index_needs_retry();
+        let (provider, native, weak) = (retry_provider.clone(), retry_native.clone(), weak.clone());
+        ui.set_index_command_pending(true);
+        ui.set_index_message("".into());
+        handle.spawn(async move {
+            let result = match &native {
+                Some(native) if retry => native.retry_unavailable().await,
+                Some(_) => provider.reindex().await,
+                None => provider.initialize().await,
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_index_command_pending(false);
+                match result {
+                    Err(error) => {
+                        error!(%error, "Index action failed");
+                        ui.set_index_message(format!("{} · {error}", ui.get_backend_name()).into());
+                    }
+                    Ok(()) if native.is_none() => {
+                        ui.set_coverage(format!("{} · Connected", ui.get_backend_name()).into());
+                        ui.set_failed(false);
+                        ui.set_search_retry(false);
+                        ui.set_status_text("".into());
+                        ui.invoke_refresh_search();
+                    }
+                    Ok(()) => {}
+                }
+            });
+        });
+    });
+    let weak = ui.as_weak();
+    let handle = runtime.handle().clone();
+    let pause_provider = provider.clone();
+    ui.on_pause_requested(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_pause_command_pending() || ui.get_choosing_folder() {
+            return;
+        }
+        let was_paused = ui.get_index_paused();
+        let (provider, weak) = (pause_provider.clone(), weak.clone());
+        ui.set_pause_command_pending(true);
+        ui.set_index_message("".into());
+        handle.spawn(async move {
+            let result = if was_paused {
+                provider.resume_indexing().await
+            } else {
+                provider.pause_indexing().await
+            };
+            if let Err(err) = result {
+                error!(%err, "Could not change indexing state");
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_pause_command_pending(false);
+                    ui.set_index_message(format!("{} · {err}", ui.get_backend_name()).into());
+                });
+            }
+        });
+    });
+
+    let weak = ui.as_weak();
+    ui.on_filter_requested(move |filter| {
+        if let Some(ui) = weak.upgrade().filter(|ui| ui.get_result_filter() != filter) {
+            ui.set_result_filter(filter);
+            ui.invoke_refresh_search();
+        }
+    });
+    for parent in [false, true] {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        let quick = quick.clone();
+        let open = move |id: i32| {
+            let result = {
+                let state = state.lock().unwrap();
+                state.paths.get(id as usize).zip(state.page.get(id as usize))
+                    .map(|(path, row)| (path.clone(), row.is_directory))
+            };
+            if let (Some(ui), Some((path, directory))) = (weak.upgrade(), result) {
+                if std::fs::symlink_metadata(&path)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                {
+                    ui.invoke_clear_selection();
+                    return;
+                }
+                let target = if parent {
+                    path.parent().unwrap_or(&path)
+                } else {
+                    &path
+                };
+                match open_path(target) {
+                    Ok(()) => {
+                        if let Some(quick) = quick.as_ref().filter(|_| !parent && !directory) {
+                            quick.record(&ui, target);
+                        }
+                        debug!(path = %target.display(), "Opened search result");
+                        #[cfg(feature = "desktop-acceptance")]
+                        desktop_acceptance::record_open(target);
+                    }
+                    Err(OpenError::Missing) => ui.invoke_clear_selection(),
+                    Err(OpenError::Other(err)) => ui.set_status_text(err.into()),
+                }
+            }
+        };
+        if parent {
+            ui.on_result_opened_folder(open);
+        } else {
+            ui.on_result_opened(open);
+        }
+    }
+    let weak = ui.as_weak();
+    let handle = runtime.handle().clone();
+    let details_state = state.clone();
+    ui.on_details_requested(move |id| {
+        let id = id as usize;
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(path) = details_state.lock().unwrap().paths.get(id).cloned() else {
+            return;
+        };
+        let generation = ui.get_search_generation();
+        let (weak, state) = (weak.clone(), details_state.clone());
+        handle.spawn(async move {
+            let metadata = tokio::fs::metadata(&path).await;
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if generation != ui.get_search_generation() {
+                    return;
+                }
+                let mut state = state.lock().unwrap();
+                let Some(row) = state.page.get_mut(id) else {
+                    return;
+                };
+                match metadata {
+                    Ok(metadata) => {
+                        if !row.is_directory {
+                            row.size = format_bytes(metadata.len()).into();
+                        }
+                        if let Some(modified) = metadata
+                            .modified()
+                            .ok()
+                            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        {
+                            row.modified = format_timestamp(modified.as_secs()).into();
+                        }
+                        use slint::Model;
+                        let model = ui.get_search_results();
+                        if let Some(position) = model.iter().position(|shown| shown.id == row.id) {
+                            model.set_row_data(position, row.clone());
+                        }
+                    }
+                    Err(err) => {
+                        ui.set_status_text(format!("File details unavailable: {err}").into())
+                    }
+                }
+            });
+        });
+    });
+    let weak = ui.as_weak();
+    let pending_open = state.clone();
+    ui.on_escape_pressed(move || {
+        pending_open.lock().unwrap().pending_open = None;
+        if let Some(ui) = weak.upgrade() {
+            let _ = ui.hide();
+        }
+    });
+    ui.window().on_close_requested(move || {
+        state.lock().unwrap().pending_open = None;
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    let menu = Menu::new();
+    let show = MenuItem::new("Show search", true, None);
+    let theme = MenuItem::new("Toggle light / dark", true, None);
+    let quit = MenuItem::new("Quit Velocity Search", true, None);
+    let shortcut = MenuItem::new("Change shortcut", true, None);
+    for item in [&show, &theme, &quit, &shortcut] {
+        menu.append(item)
+            .map_err(|err| VelocityError::Config(err.to_string()))?;
+    }
+    let mut pixels = vec![0; 32 * 32 * 4];
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 32, i / 32);
+        if (3..29).contains(&x) && (3..29).contains(&y) {
+            let arm = 3 + (28 - y) / 2;
+            let is_mark = (7..25).contains(&y) && x.abs_diff(15).abs_diff(arm) <= 2;
+            pixel.copy_from_slice(if is_mark {
+                &[189, 221, 252, 255]
+            } else {
+                &[56, 73, 89, 255]
+            });
+        }
+    }
+    let icon = tray_icon::Icon::from_rgba(pixels, 32, 32)
+        .map_err(|err| VelocityError::Config(err.to_string()))?;
+    let _tray = TrayIconBuilder::new()
+        .with_icon(icon)
+        .with_tooltip("Velocity Search")
+        .with_menu(Box::new(menu.clone()))
+        .build()
+        .map_err(|err| VelocityError::Config(err.to_string()))?;
+
+    let weak = ui.as_weak();
+    let (show_id, theme_id, quit_id) = (show.id().clone(), theme.id().clone(), quit.id().clone());
+    let shortcut_id = shortcut.id().clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        if event.id == quit_id {
+            let _ = slint::invoke_from_event_loop(|| {
+                let _ = slint::quit_event_loop();
+            });
+        } else if event.id == show_id {
+            let _ = weak.upgrade_in_event_loop(show_window);
+        } else if event.id == theme_id {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.set_dark(!ui.get_dark()));
+        } else if event.id == shortcut_id {
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                show_window(ui.clone_strong());
+                ui.invoke_open_shortcut_settings();
+            });
+        }
+    }));
+    let weak = ui.as_weak();
+    TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+        if matches!(event.click_type, ClickType::Left | ClickType::Double) {
+            let _ = weak.upgrade_in_event_loop(show_window);
+        }
+    }));
+    let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary, config.ui.placement)?;
+
+    info!("Starting Velocity Search");
+    ui.show()?;
+    window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
+    #[cfg(feature = "desktop-acceptance")]
+    let acceptance_job = acceptance
+        .map(|run| run.start(&ui, &runtime))
+        .or_else(|| desktop_acceptance::start_ntfs(&ui, &runtime));
+    #[cfg(feature = "desktop-acceptance")]
+    let acceptance_job = match acceptance_job {
+        Some(job) => Some(job),
+        None => desktop_acceptance::start_controls(
+            &ui,
+            &runtime,
+            native.as_ref(),
+            &menu,
+            hotkey.borrow().as_ref(),
+        )?,
+    };
+    slint::run_event_loop_until_quit()?;
+    runtime.block_on(provider.shutdown())?;
+    hotkey.take();
+    if let Some(mut monitor) = monitor.take() {
+        runtime.block_on(async {
+            if tokio::time::timeout(Duration::from_millis(750), &mut monitor)
+                .await
+                .is_err()
+            {
+                monitor.abort();
+            }
+        });
+    }
+    #[cfg(feature = "desktop-acceptance")]
+    if let Some(job) = acceptance_job {
+        runtime
+            .block_on(job)
+            .map_err(|err| VelocityError::IndexProvider(err.to_string()))??;
+    }
+    runtime.shutdown_background();
+    Ok(())
+}
+
+fn configure_shortcut(
+    ui: &SearchBar,
+    configured: &str,
+    temporary: bool,
+    placement: SearchPlacement,
+) -> VelocityResult<Rc<RefCell<Option<hotkey::Registration>>>> {
+    let settings = (!temporary).then(|| folder_setup::settings_path("shortcut.toml")).transpose()?;
+    let chosen = match settings.as_deref().map(hotkey::load_saved).transpose() {
+        Ok(saved) => saved.flatten().unwrap_or_else(|| configured.to_owned()),
+        Err(err) => {
+            tracing::warn!(%err, "Cannot load the saved shortcut");
+            configured.to_owned()
+        }
+    };
+    ui.set_shortcut_value(chosen.clone().into());
+    let registration = match register_shortcut(ui, &chosen, placement) {
+        Ok(registration) => {
+            ui.set_hotkey_hint(chosen.into());
+            Some(registration)
+        }
+        Err(err) => {
+            ui.set_hotkey_hint("Shortcut unavailable".into());
+            ui.set_shortcut_status(shortcut_error(&err).into());
+            ui.set_shortcut_failed(true);
+            ui.invoke_open_shortcut_settings();
+            None
+        }
+    };
+    let active = Rc::new(RefCell::new(registration));
+    let stored = active.clone();
+    let weak = ui.as_weak();
+    ui.on_save_shortcut(move |value| {
+        let Some(ui) = weak.upgrade() else { return };
+        let key = value.trim().to_owned();
+        let same = stored.borrow().is_some()
+            && hotkey::parse(&key).ok() == hotkey::parse(&ui.get_hotkey_hint()).ok();
+        let result = (|| -> Result<(), String> {
+            let replacement = if same {
+                None
+            } else {
+                Some(register_shortcut(&ui, &key, placement).map_err(|err| shortcut_error(&err))?)
+            };
+            if let Some(path) = &settings {
+                folder_setup::save(path, &hotkey::SavedShortcut { key: key.clone() })
+                    .map_err(|err| format!("Could not save the shortcut: {err}"))?;
+            }
+            if replacement.is_some() {
+                *stored.borrow_mut() = replacement;
+            }
+            ui.set_shortcut_value(key.clone().into());
+            ui.set_hotkey_hint(key.into());
+            Ok(())
+        })();
+        ui.set_shortcut_failed(result.is_err());
+        ui.set_shortcut_status(result.err().unwrap_or_else(|| {
+            if temporary { "Shortcut accepted for this session" } else { "Shortcut accepted and saved" }.into()
+        }).into());
+    });
+    Ok(active)
+}
+
+fn shortcut_error(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(1409) => "That shortcut is already in use. Choose another combination.".into(),
+        _ => format!("Windows could not register the shortcut. {err}"),
+    }
+}
+
+fn register_shortcut(ui: &SearchBar, key: &str, placement: SearchPlacement) -> std::io::Result<hotkey::Registration> {
+    let weak = ui.as_weak();
+    hotkey::Registration::register(key, move || {
+        let foreground = window_placement::foreground_window();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let own_window = window_placement::window_handle(ui.window()).is_some_and(|window| window as usize == foreground);
+            if ui.window().is_visible() && (placement == SearchPlacement::LastPosition || own_window) {
+                ui.invoke_escape_pressed();
+            } else {
+                show_window_at(ui, foreground, placement);
+            }
+        });
+    })
+}
+
+fn show_window(ui: SearchBar) {
+    show_window_at(ui, window_placement::foreground_window(), SearchPlacement::LastPosition);
+}
+
+fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) {
+    if let Err(err) = ui.show() {
+        error!("Could not show window: {err}");
+    }
+    ui.invoke_refresh_quick();
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    if let Some(hwnd) = window_placement::window_handle(ui.window()) {
+        unsafe {
+            if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
+        }
+        window_placement::position(ui.window(), foreground, placement);
+        unsafe { SetForegroundWindow(hwnd); }
+        // The destination monitor can change the physical window size after the move.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(75), move || {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
+                window_placement::position(ui.window(), foreground, placement);
+            }
+        });
+    }
+    ui.invoke_focus_search();
+}

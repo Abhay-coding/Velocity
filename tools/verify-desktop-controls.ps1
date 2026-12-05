@@ -30,6 +30,34 @@ try {
             [IO.File]::WriteAllText((Join-Path $directory 'client-summary.txt'), $client)
         }
         [IO.File]::WriteAllText((Join-Path $healthy 'report-needle.txt'), 'Rapid typing test file')
+        foreach ($name in 'quarterly budget.txt', 'quarterly budget draft.txt', 'qxy.txt') {
+            [IO.File]::WriteAllText((Join-Path $healthy $name), 'Typo search fixture')
+        }
+        $resumeName = 'r' + [char]0xE9 + 'sum' + [char]0xE9 + '.txt'
+        [IO.File]::WriteAllText((Join-Path $healthy $resumeName), 'Unicode typo search fixture')
+        foreach ($name in 'alpha/plan.pdf', 'alpha/plan draft.pdf', 'beta/plan.pdf') {
+            [IO.File]::Create((Join-Path $healthy $name)).Dispose()
+        }
+        $downloads = [IO.Directory]::CreateDirectory((Join-Path $healthy 'Downloads')).FullName
+        $notes = [IO.Directory]::CreateDirectory((Join-Path $healthy 'quick-notes')).FullName
+        [IO.File]::WriteAllText((Join-Path $notes 'frequent note.txt'), 'Quick access test file')
+        $launcherApps = [IO.Directory]::CreateDirectory((Join-Path $stage 'launcher/apps')).FullName
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut((Join-Path $launcherApps 'Fixture App.lnk'))
+        $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32/cmd.exe'
+        $shortcut.Arguments = '/d /c exit'
+        $shortcut.WorkingDirectory = $env:SystemRoot
+        $shortcut.WindowStyle = 7
+        $shortcut.Save()
+        $bookmarks = '{"roots":{"bookmark_bar":{"children":[{"name":"Board Alpha","type":"url","url":"https://example.com/alpha"},{"name":"Board Beta","type":"url","url":"https://example.com/beta"},{"name":"Board Unsafe","type":"url","url":"javascript:alert(1)"}]}}}'
+        [IO.File]::WriteAllText((Join-Path $stage 'launcher/Bookmarks'), $bookmarks)
+        $today = (Get-Date).Date
+        $monday = $today.AddDays(-(([int]$today.DayOfWeek + 6) % 7))
+        foreach ($name in 'last-week.pdf', 'outside-week.pdf') {
+            [IO.File]::Create((Join-Path $downloads $name)).Dispose()
+        }
+        [IO.File]::SetLastWriteTime((Join-Path $downloads 'last-week.pdf'), $monday.AddDays(-3).AddHours(12))
+        [IO.File]::SetLastWriteTime((Join-Path $downloads 'outside-week.pdf'), $monday.AddDays(-10).AddHours(12))
         for ($index = 1; $index -le 16; $index++) {
             [IO.File]::WriteAllText((Join-Path $healthy ('report-{0:d2}.txt' -f $index)), 'Desktop test file')
         }
@@ -62,6 +90,7 @@ try {
         $launch.RedirectStandardOutput = $true
         $launch.RedirectStandardError = $true
         $launch.EnvironmentVariables['VELOCITY_CONTROLS_ACCEPTANCE'] = $stage
+        $launch.EnvironmentVariables['VELOCITY_FIXTURE_SID'] = $identity.User.Value
         if ($PhysicalHotkey) { $launch.EnvironmentVariables['VELOCITY_CONTROLS_PHYSICAL_HOTKEY'] = '1' }
         if ($Accessibility) {
             $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'

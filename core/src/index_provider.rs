@@ -1,0 +1,185 @@
+use crate::VelocityResult;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PathBuf>,
+    pub text: String,
+    pub max_results: usize,
+    pub offset: usize,
+    #[serde(default)]
+    pub kind: SearchKind,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchKind {
+    #[default]
+    All,
+    Files,
+    Folders,
+}
+
+impl SearchKind {
+    pub fn directory(self) -> Option<bool> {
+        match self {
+            Self::All => None,
+            Self::Files => Some(false),
+            Self::Folders => Some(true),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<FileEvent>,
+    /// Highlighted filename for a suggestion shown when there were no exact matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_name: Vec<NameSpan>,
+    pub path: PathBuf,
+    pub size: Option<u64>,
+    pub modified: Option<u64>, // Unix timestamp
+    pub extension: Option<String>,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NameSpan {
+    pub text: String,
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub results: Vec<SearchResult>,
+    /// Revision of the snapshot used for this page, when the provider can identify it.
+    #[serde(default)]
+    pub snapshot_revision: Option<u64>,
+    /// Exact matching count when available. Suggestions are excluded.
+    pub total_count: Option<usize>,
+    pub query_time_ms: u64,
+    pub partial: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observed: Vec<Observation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileEventKind {
+    Appeared,
+    Renamed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEvent {
+    pub kind: FileEventKind,
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Observation {
+    pub root: PathBuf,
+    pub from: u64,
+    pub through: u64,
+}
+
+pub enum EventQuery {
+    AppearedToday(String),
+    RenamedThisSession,
+}
+
+impl EventQuery {
+    pub fn parse(text: &str) -> VelocityResult<Option<Self>> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("renamed this session") {
+            return Ok(Some(Self::RenamedThisSession));
+        }
+        let prefix = "appeared in ";
+        if !text.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)) {
+            return Ok(None);
+        }
+        let text = text.to_lowercase();
+        let folder = &text[prefix.len()..];
+        let folder = folder.strip_suffix(" today").map(str::trim).unwrap_or_default();
+        let folder = folder.strip_prefix('"').and_then(|name| name.strip_suffix('"')).unwrap_or(folder);
+        if folder.is_empty() || folder.contains(['/', '\\', '"', ':']) {
+            return Err(crate::VelocityError::InvalidQuery(
+                "Use appeared in <folder name> today, or renamed this session.".into(),
+            ));
+        }
+        Ok(Some(Self::AppearedToday(folder.to_owned())))
+    }
+
+    pub fn reject_if_unsupported(text: &str) -> VelocityResult<()> {
+        if Self::parse(text)?.is_some() {
+            return Err(crate::VelocityError::InvalidQuery(
+                "Event search requires an active NTFS journal on a whole local drive.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexStats {
+    pub total_files: u64,
+    pub total_size: u64,
+    pub index_size_bytes: u64,
+    pub last_updated: Option<u64>,
+    pub drives_indexed: Vec<String>,
+    pub is_indexing: bool,
+    pub indexing_progress: Option<IndexingProgress>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexingProgress {
+    pub current_drive: String,
+    pub files_processed: u64,
+    pub estimated_total: u64,
+    pub current_path: Option<String>,
+}
+
+#[async_trait::async_trait]
+pub trait IndexProvider: Send + Sync {
+    /// Initialize the provider (connect to Everything, open MFT, etc.)
+    async fn initialize(&self) -> VelocityResult<()>;
+
+    /// Search for files matching the query
+    async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults>;
+
+    /// Get index statistics
+    async fn stats(&self) -> VelocityResult<IndexStats>;
+
+    /// Start or trigger a full re-index
+    async fn reindex(&self) -> VelocityResult<()>;
+
+    /// Pause indexing
+    async fn pause_indexing(&self) -> VelocityResult<()>;
+
+    /// Resume indexing
+    async fn resume_indexing(&self) -> VelocityResult<()>;
+
+    /// Get provider capabilities
+    fn capabilities(&self) -> ProviderCapabilities;
+
+    /// Shutdown the provider
+    async fn shutdown(&self) -> VelocityResult<()>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderCapabilities {
+    pub name: String,
+    pub supports_realtime: bool,
+    pub supports_operators: bool,
+    pub supports_content_search: bool,
+    pub supports_preview: bool,
+    pub requires_admin: bool,
+    pub version: String,
+}
+
+// Re-export async_trait for consumers
+pub use async_trait::async_trait;

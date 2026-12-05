@@ -110,6 +110,7 @@ try {
     $null = New-Item -ItemType Directory -Path $stage
     $images = @((Join-Path $stage 'scope-a.vhd'), (Join-Path $stage 'scope-b.vhd'), (Join-Path $stage 'replacement.vhd'))
     $previousA = $env:VELOCITY_NTFS_VOLUME_A
+    $previousImageA = $env:VELOCITY_NTFS_IMAGE_A
     $previousB = $env:VELOCITY_NTFS_VOLUME_B
     $previousTrustee = $env:VELOCITY_NTFS_TRUSTEE
     $previousCache = $env:VELOCITY_NTFS_CACHE
@@ -117,6 +118,7 @@ try {
         $roots = @((New-TestVolume $images[0] 'VelocityM6A' $stage), (New-TestVolume $images[1] 'VelocityM6B' $stage))
         foreach ($root in $roots) { New-TestCorpus $root ('*' + $identity.User.Value) }
         $env:VELOCITY_NTFS_VOLUME_A = $roots[0]
+        $env:VELOCITY_NTFS_IMAGE_A = $images[0]
         $env:VELOCITY_NTFS_VOLUME_B = $roots[1]
         cargo test --locked -p velocity-native --test ntfs_snapshot scoped_ntfs_snapshots_match_independent_walks -- --ignored --nocapture
         if ($LASTEXITCODE) { throw "NTFS acceptance exited with code $LASTEXITCODE." }
@@ -124,6 +126,10 @@ try {
             $env:VELOCITY_NTFS_TRUSTEE = '*' + $identity.User.Value
             cargo test --locked -p velocity-native --test ntfs_snapshot tails_ntfs_journal_and_matches_a_fresh_walk -- --ignored --nocapture
             if ($LASTEXITCODE) { throw "NTFS journal acceptance exited with code $LASTEXITCODE." }
+            cargo test --locked -p velocity-native --test ntfs_snapshot finds_previous_names_only_while_the_current_file_is_accessible -- --ignored --nocapture
+            if ($LASTEXITCODE) { throw "NTFS previous-name acceptance exited with code $LASTEXITCODE." }
+            cargo test --locked -p velocity-native --test ntfs_snapshot searches_live_events_and_restarts_observation_after_reconnect -- --ignored --nocapture
+            if ($LASTEXITCODE) { throw "NTFS event search acceptance exited with code $LASTEXITCODE." }
             cargo test --locked -p velocity-native --lib catches_changes_during_projection_and_replays_idempotently -- --ignored --nocapture
             if ($LASTEXITCODE) { throw "NTFS catch-up acceptance exited with code $LASTEXITCODE." }
         }
@@ -151,6 +157,7 @@ try {
         }
     } finally {
         $env:VELOCITY_NTFS_VOLUME_A = $previousA
+        $env:VELOCITY_NTFS_IMAGE_A = $previousImageA
         $env:VELOCITY_NTFS_VOLUME_B = $previousB
         $env:VELOCITY_NTFS_TRUSTEE = $previousTrustee
         $env:VELOCITY_NTFS_CACHE = $previousCache
