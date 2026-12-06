@@ -356,6 +356,13 @@ fn main() -> VelocityResult<()> {
         )
         .init();
 
+    // Child processes launched through the shell can inherit our working directory.
+    // Keep installed launches outside the directory the updater replaces.
+    let settings_directory = Config::settings_directory()?;
+    if std::env::current_exe()?.parent() != Some(settings_directory.as_path()) {
+        std::env::set_current_dir(settings_directory)?;
+    }
+
     let temporary_folder = config_recovery::temporary_folder();
     let temporary = temporary_folder.is_some();
     let config = if let Some(folder) = temporary_folder {

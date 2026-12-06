@@ -63,7 +63,8 @@ public static class PilotWindow {
 }
 "@
 
-function Test-SearchStartup([string]$Executable, [string]$WorkingDirectory, [string]$Label) {
+function Test-SearchStartup {
+    param([string]$Executable, [string]$WorkingDirectory, [string]$Label, [switch]$OpenFixture)
     $stdout = Join-Path $stage "$Label.log"
     $stderr = Join-Path $stage "$Label.err"
     $previous = $env:SLINT_BACKEND
@@ -80,9 +81,13 @@ function Test-SearchStartup([string]$Executable, [string]$WorkingDirectory, [str
             $null = [PilotWindow]::GetWindowThreadProcessId($window, [ref]$owner)
             if ($owner -eq $process.Id -and
                 (Select-String -LiteralPath $stdout -SimpleMatch 'First searchable root published' -Quiet)) {
-                $null = [PilotWindow]::SetForegroundWindow($window)
-                if ([PilotWindow]::GetForegroundWindow() -ne $window) { throw 'The test window did not receive keyboard focus.' }
+                if (!$OpenFixture) { return }
                 $keyboard = New-Object -ComObject WScript.Shell
+                if ([PilotWindow]::GetForegroundWindow() -ne $window) {
+                    $null = $keyboard.AppActivate('Velocity Search')
+                    $null = [PilotWindow]::SetForegroundWindow($window)
+                }
+                if ([PilotWindow]::GetForegroundWindow() -ne $window) { throw 'The test window did not receive keyboard focus.' }
                 $keyboard.SendKeys('pilot-search-result')
                 $searchDeadline = [DateTime]::UtcNow.AddSeconds(25)
                 do {
@@ -126,7 +131,7 @@ $config = Join-Path $settings 'config.toml'
 $before = (Get-FileHash -LiteralPath $config).Hash
 $shortcut = (Get-FileHash -LiteralPath (Join-Path $settings 'shortcut.toml')).Hash
 $app = Join-Path $install 'current/velocity-ui.exe'
-Test-SearchStartup $app (Split-Path -Parent $app) 'installed'
+Test-SearchStartup $app (Split-Path -Parent $app) 'installed' -OpenFixture
 "standard-user install through first open ms=$($clock.ElapsedMilliseconds)"
 
 # Simulate a partially written staged package, followed by a completed copy.
