@@ -297,7 +297,8 @@ export component SearchBar inherits Window {
     in-out property <string> saved-confirmation;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
-    property <bool> show-saved-panel: native-backend && !needs-folder && !launcher-view && (saved-open || (quick-view && wide));
+    property <bool> show-saved-panel: native-backend && !needs-folder && !launcher-view
+        && (saved-open || (quick-view && wide && !filters-open && !shortcut-open));
     property <bool> filters-open;
     property <string> filter-kind;
     property <string> filter-label;
