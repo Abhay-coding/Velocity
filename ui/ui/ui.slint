@@ -140,7 +140,7 @@ struct SuggestionHighlights {
 }
 
 struct SavedSearchItem {
-    query: string,
+    title: string,
     scope_label: string,
 }
 
@@ -273,8 +273,9 @@ export component SearchBar inherits Window {
     out property <bool> quick-view: native-backend && query == "" && visual-filters == "" && project-scope == "" && !needs-folder;
     property <int> quick-selected: -1;
     changed quick-items => { quick-selected = -1; }
-    changed query => { quick-selected = -1; }
+    changed query => { quick-selected = -1; saved-confirmation = ""; }
     in property <string> saved-message;
+    in-out property <string> saved-confirmation;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
     property <bool> filters-open;
@@ -520,7 +521,11 @@ export component SearchBar inherits Window {
                     reduce-motion: Theme.reduce-motion;
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
-                        if event.text == Key.Escape { escape-pressed(); return accept; }
+                        if event.text == Key.Escape {
+                            if saved-open { saved-open = false; }
+                            else { escape-pressed(); }
+                            return accept;
+                        }
                         if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
                             scope-requested(-1); return accept;
                         }
@@ -611,9 +616,11 @@ export component SearchBar inherits Window {
                     }
                 }
                 if native-backend && !needs-folder && !launcher-view: Button {
-                    text: "Saved"; accessible-name: "Saved searches"; quiet: true; active: saved-open;
+                    text: wide || Theme.text-scale < 1.5 ? "Saved searches" : "Saved";
+                    accessible-name: "Saved searches"; quiet: true; active: saved-open;
                     clicked => {
                         saved-open = !saved-open;
+                        saved-confirmation = "";
                         filters-open = false;
                         filter-kind = "";
                         shortcut-open = false;
@@ -731,35 +738,52 @@ export component SearchBar inherits Window {
                 alignment: start;
                 Button { text: "Apply filters"; clicked => { apply-translation(); } }
             }
-            if saved-open: VerticalLayout {
-                spacing: 4px;
+            if saved-open && !launcher-view: VerticalLayout {
+                vertical-stretch: 0;
+                spacing: 6px;
                 HorizontalLayout {
+                    height: max(34px, 32px * Theme.text-scale);
+                    alignment: start;
                     Button {
-                        text: "Save this search";
-                        enabled: save-search-enabled && (query != "" || visual-filters != "" || project-scope != "");
+                        text: "Save search";
+                        primary: true;
+                        enabled: save-search-enabled && !failed && translated-query == ""
+                            && (query != "" || visual-filters != "" || project-scope != "");
                         clicked => { save-search(query); }
                     }
                 }
-                if saved-message != "": Text {
-                    text: saved-message; color: Theme.danger; wrap: word-wrap;
+                Text {
+                    text: saved-message != "" ? saved-message :
+                        saved-confirmation != "" ? saved-confirmation :
+                        translated-query != "" ? "Apply the suggested filters before saving." :
+                        failed ? "Fix the search before saving it." :
+                        query == "" && visual-filters == "" && project-scope == "" ?
+                            (saved-searches.length == 0 ? "No saved searches yet. Enter a search or apply a filter to save it." :
+                                "Run a saved search below, or enter a new search to save it.") :
+                            "Save your search text, filters, and folder to run it again later.";
+                    color: saved-message != "" ? Theme.danger : saved-confirmation != "" ? Theme.ink : Theme.muted;
+                    wrap: word-wrap;
                     font-size: 12px * Theme.text-scale; accessible-live-region: polite;
                 }
-                if saved-searches.length > 0: ScrollView {
-                    height: min(96px * Theme.text-scale, saved-searches.length * 34px * Theme.text-scale);
-                    VerticalLayout {
-                        for item[index] in saved-searches: HorizontalLayout {
-                            spacing: 5px;
-                            Button {
-                            text: item.query == "" ? "Open saved search" : item.query;
-                                accessible-name: self.text + ", " + item.scope_label;
-                                clicked => { load-search(index); }
+                if saved-searches.length > 0: ListView {
+                    height: min((wide ? 138px : 100px) * Theme.text-scale, saved-searches.length * 46px * Theme.text-scale);
+                    accessible-role: list; accessible-label: "Saved searches";
+                    for item[index] in saved-searches: HorizontalLayout {
+                        height: 46px * Theme.text-scale;
+                        spacing: 6px;
+                        VerticalLayout {
+                            min-width: 0px; horizontal-stretch: 1;
+                            Text {
+                                text: item.title; color: Theme.ink; overflow: elide;
+                                font-size: 13px * Theme.text-scale; font-weight: 650;
                             }
                             Text {
-                                text: item.scope_label; horizontal-stretch: 1; overflow: elide;
-                                color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                                text: item.scope_label; color: Theme.muted; overflow: elide;
+                                font-size: 12px * Theme.text-scale;
                             }
-                            Button { text: "Remove"; accessible-name: "Remove " + item.query; clicked => { remove-search(index); } }
                         }
+                        Button { text: "Run"; accessible-name: "Run saved search " + item.title + ", " + item.scope_label; clicked => { load-search(index); } }
+                        Button { text: "Remove"; quiet: true; accessible-name: "Remove saved search " + item.title; clicked => { remove-search(index); } }
                     }
                 }
             }
