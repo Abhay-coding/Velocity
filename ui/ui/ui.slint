@@ -226,7 +226,14 @@ struct SearchResultItem {
     is_directory: bool,
 }
 
-struct FolderItem { path: string, status: string, paused: bool }
+struct FolderItem {
+    path: string,
+    status: string,
+    paused: bool,
+    skipped: bool,
+    scanning: bool,
+    needs-retry: bool,
+}
 
 component EntryIcon inherits Path {
     in property <bool> folder;
@@ -312,8 +319,13 @@ export component SearchBar inherits Window {
     in property <string> setup-message;
     in property <[FolderItem]> folder-roots;
     property <bool> folders-open;
-    property <length> folder-tray-height: 164px;
+    property <length> folder-tray-height;
     property <length> folder-tray-limit: 268px;
+    property <length> folder-row-height: max(42px, 38px * Theme.text-scale);
+    property <length> folder-tray-default: 22px + max(34px, 32px * Theme.text-scale)
+        + min(2, folder-roots.length) * folder-row-height;
+    property <length> folder-tray-size: min(folder-tray-limit,
+        folder-tray-height > 0px ? folder-tray-height : folder-tray-default);
     in property <string> backend-name;
     in property <bool> index-paused;
     in property <bool> index-needs-retry;
@@ -771,18 +783,47 @@ export component SearchBar inherits Window {
                     for item[index] in saved-searches: HorizontalLayout {
                         height: 46px * Theme.text-scale;
                         spacing: 6px;
-                        VerticalLayout {
+                        Rectangle {
                             min-width: 0px; horizontal-stretch: 1;
-                            Text {
-                                text: item.title; color: Theme.ink; overflow: elide;
-                                font-size: 13px * Theme.text-scale; font-weight: 650;
+                            border-radius: 4px;
+                            background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : Theme.surface;
+                            border-width: saved-keys.has-focus ? 2px : 0px;
+                            border-color: Theme.accent;
+                            accessible-role: button;
+                            accessible-label: "Run saved search " + item.title;
+                            accessible-description: item.scope_label;
+                            accessible-action-default => { load-search(index); }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                VerticalLayout {
+                                    min-width: 0px; horizontal-stretch: 1;
+                                    Text {
+                                        text: item.title; color: Theme.ink; overflow: elide;
+                                        font-size: 13px * Theme.text-scale; font-weight: 650;
+                                        accessible-role: none;
+                                    }
+                                    Text {
+                                        text: item.scope_label; color: Theme.muted; overflow: elide;
+                                        font-size: 12px * Theme.text-scale;
+                                        accessible-role: none;
+                                    }
+                                }
+                                Text {
+                                    text: "Run"; color: Theme.accent;
+                                    font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                                    accessible-role: none;
+                                }
                             }
-                            Text {
-                                text: item.scope_label; color: Theme.muted; overflow: elide;
-                                font-size: 12px * Theme.text-scale;
+                            saved-hit := TouchArea { mouse-cursor: pointer; clicked => { load-search(index); } }
+                            forward-focus: saved-keys;
+                            saved-keys := FocusScope {
+                                width: 0px; height: 0px;
+                                key-pressed(event) => {
+                                    if event.text == Key.Return || event.text == Key.Space { load-search(index); return accept; }
+                                    return reject;
+                                }
                             }
                         }
-                        Button { text: "Run"; accessible-name: "Run saved search " + item.title + ", " + item.scope_label; clicked => { load-search(index); } }
                         Button { text: "Remove"; quiet: true; accessible-name: "Remove saved search " + item.title; clicked => { remove-search(index); } }
                     }
                 }
@@ -1160,7 +1201,7 @@ export component SearchBar inherits Window {
             if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
             if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
             if folders-open && !needs-folder: VerticalLayout {
-                height: min(folder-tray-height, folder-tray-limit);
+                height: folder-tray-size;
                 vertical-stretch: 0;
                 spacing: 6px;
                 Rectangle {
@@ -1168,7 +1209,7 @@ export component SearchBar inherits Window {
                     accessible-role: button;
                     accessible-label: "Resize folder tray";
                     accessible-description: "Drag or press Up or Down to resize.";
-                    accessible-action-default => { resize-folder-tray(folder-tray-height < folder-tray-limit ? folder-tray-limit : 164px); }
+                    accessible-action-default => { resize-folder-tray(folder-tray-size < folder-tray-limit ? folder-tray-limit : folder-tray-default); }
                     forward-focus: resize-keys;
                     Rectangle { y: 0px; height: 1px; width: parent.width; background: Theme.line; }
                     Rectangle {
@@ -1184,7 +1225,7 @@ export component SearchBar inherits Window {
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                                 resize-keys.focus();
                                 grab-y = self.absolute-position.y + self.pressed-y;
-                                grab-height = min(folder-tray-height, folder-tray-limit);
+                                grab-height = folder-tray-size;
                             }
                         }
                         moved => {
@@ -1196,8 +1237,8 @@ export component SearchBar inherits Window {
                     resize-keys := FocusScope {
                         focus-on-click: false;
                         key-pressed(event) => {
-                            if event.text == Key.UpArrow { resize-folder-tray(min(folder-tray-height, folder-tray-limit) + 24px); return accept; }
-                            if event.text == Key.DownArrow { resize-folder-tray(min(folder-tray-height, folder-tray-limit) - 24px); return accept; }
+                            if event.text == Key.UpArrow { resize-folder-tray(folder-tray-size + 24px); return accept; }
+                            if event.text == Key.DownArrow { resize-folder-tray(folder-tray-size - 24px); return accept; }
                             return reject;
                         }
                     }
@@ -1215,27 +1256,33 @@ export component SearchBar inherits Window {
                 ListView {
                     min-height: 0px;
                     vertical-stretch: 1;
-                    for folder[index] in folder-roots: HorizontalLayout {
-                        height: 44px * Theme.text-scale;
-                        spacing: 6px;
-                        VerticalLayout {
-                            min-width: 0px;
-                            horizontal-stretch: 1;
-                            Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
-                            Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
+                    accessible-role: list; accessible-label: "Search folders";
+                    for folder[index] in folder-roots: Rectangle {
+                        height: folder-row-height;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 6px;
+                            VerticalLayout {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
+                                Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
+                            }
+                            if !folder.skipped: Button {
+                                text: folder.paused ? "Resume" : "Pause"; quiet: true;
+                                accessible-name: self.text + " folder " + folder.path;
+                                enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
+                                clicked => { root-action(index, true); }
+                            }
+                            if !folder.skipped && !folder.scanning && !folder.paused: Button {
+                                text: folder.needs-retry ? "Retry" : "Reindex"; quiet: true;
+                                accessible-name: self.text + " folder " + folder.path;
+                                enabled: !choosing-folder && !index-paused && !index-command-pending;
+                                clicked => { root-action(index, false); }
+                            }
+                            Button { text: "Remove"; quiet: true; accessible-name: "Remove folder " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
                         }
-                        Button {
-                            text: folder.paused ? "Resume" : "Pause";
-                            accessible-name: self.text + " " + folder.path;
-                            enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
-                            clicked => { root-action(index, true); }
-                        }
-                        Button {
-                            text: "Retry"; accessible-name: self.text + " " + folder.path;
-                            enabled: !choosing-folder && !folder.paused && !index-paused && !index-command-pending;
-                            clicked => { root-action(index, false); }
-                        }
-                        Button { text: "Remove"; accessible-name: self.text + " " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
                     }
                 }
             }
@@ -1248,12 +1295,12 @@ export component SearchBar inherits Window {
                     accessible-live-region: polite;
                     accessible-label: scope-announcement == "" ? coverage : scope-announcement;
                 }
-                if native-backend && !needs-folder: Button {
-                    text: "Manage folders"; quiet: true; active: folders-open;
-                    clicked => { folders-open = !folders-open; }
+                if native-backend && !needs-folder && !folders-open: Button {
+                    text: "Manage folders"; quiet: true;
+                    clicked => { folders-open = true; }
                 }
-                if native-backend && folders-open: Button { text: index-paused ? "Resume" : "Pause"; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
-                if native-backend && folders-open: Button { text: index-needs-retry ? "Retry" : "Reindex"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
+                if native-backend && folders-open: Button { text: index-paused ? "Resume all" : "Pause all"; quiet: true; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
+                if native-backend && folders-open: Button { text: index-needs-retry ? "Retry index" : "Reindex all"; quiet: true; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
             }
 
         }

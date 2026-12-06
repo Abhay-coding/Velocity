@@ -146,7 +146,7 @@ async fn verify(
         .ok_or_else(|| failure("The recovered folder did not appear in Manage folders"))? as i32;
     on_ui(ui, move |ui| ui.invoke_root_action(folder, true)).await?;
     ui_wait(ui, "the selected root paused with a last update", move |ui| {
-        ui.get_folder_roots().row_data(folder as usize).is_some_and(|row| row.paused && !row.status.contains("Never indexed"))
+        ui.get_folder_roots().row_data(folder as usize).is_some_and(|row| row.paused && row.status.contains(" · Updated "))
     }).await?;
     fs::write(missing.join("after-folder-resume.txt"), "Per-root resume fixture")?;
     search(ui, "after-folder-resume").await?;

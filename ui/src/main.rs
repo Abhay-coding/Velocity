@@ -813,11 +813,23 @@ fn main() -> VelocityResult<()> {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
                 let roots = status.roots.iter().map(|root| {
-                    let last_update = root.last_successful_update.map(format_timestamp).unwrap_or_else(|| "Never indexed".into());
+                    let skipped = root.state == RootState::Skipped;
+                    let mut label = if skipped {
+                        "Skipped · Already covered, excluded, or a folder link".to_owned()
+                    } else {
+                        root_label(root)
+                    };
+                    if let Some(updated) = root.last_successful_update {
+                        label.push_str(" · Updated ");
+                        label.push_str(&format_timestamp(updated));
+                    }
                     FolderItem {
                         path: root.root.to_string_lossy().into_owned().into(),
-                        status: format!("{}  ·  Last update {last_update}", root_label(root)).into(),
+                        status: label.into(),
                         paused: root.paused,
+                        skipped,
+                        scanning: root.state == RootState::Scanning,
+                        needs_retry: matches!(root.state, RootState::AccessDenied | RootState::Unavailable),
                     }
                 }).collect::<Vec<_>>();
                 let rows = ui.get_folder_roots();
@@ -886,6 +898,9 @@ fn main() -> VelocityResult<()> {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_choosing_folder() { return; }
             let Some(root) = native.status().roots.into_iter().nth(index as usize) else { return };
+            if root.state == RootState::Skipped || (!toggle_pause && (root.state == RootState::Scanning || root.paused)) {
+                return;
+            }
             if toggle_pause && !root.paused {
                 if let Err(err) = native.set_root_paused(&root.root, true) {
                     ui.set_index_message(err.to_string().into());
