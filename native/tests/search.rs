@@ -78,8 +78,6 @@ async fn narrowing_keeps_matches_beyond_the_first_page_and_drops_older_revisions
     let provider = Arc::new(FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap());
     let monitor = provider.start_monitor();
     wait_for(async || provider.status().searchable).await;
-    let fresh = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
-    fresh.initialize().await.unwrap();
     for (text, kind) in [
         ("ab", Default::default()), ("abc", Default::default()),
         ("abcd", Default::default()), ("ab", Default::default()),
@@ -89,6 +87,8 @@ async fn narrowing_keeps_matches_beyond_the_first_page_and_drops_older_revisions
         let mut request = query(text, 0, 1);
         request.kind = kind;
         let page = provider.search(request.clone()).await.unwrap();
+        let fresh = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+        fresh.initialize().await.unwrap();
         let expected = fresh.search(request).await.unwrap();
         assert_eq!(page.total_count, expected.total_count);
         assert_eq!(page.results[0].path, expected.results[0].path);

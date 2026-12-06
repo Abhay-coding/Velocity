@@ -35,7 +35,7 @@ The replay covered extending a term, backspace, a longer pasted term, changed ty
 
 Each query metric used 100 samples. Each edit metric used 20. The post-edit folder manifest had zero missing, extra or duplicate entries in both builds. A separate correctness test moved a seven-level subtree and located the renamed file with a path term crossing the directory and filename boundary.
 
-A profile of 88 tracked files in the real Velocity tree found 23 parents and paths up to five directories deep. Normalized full paths occupied 5,227 UTF-8 bytes. With shared parents, the parent strings account for 997 bytes and the already-stored name keys supply the suffixes. Name keys occupied 1,469 bytes. Interning the 80 distinct names could recover only 68 bytes of name payload before allocation and reference-count overhead. These payload estimates exclude Rust container and allocator costs.
+A profile of 88 tracked files in the real Velocity tree found 23 parents and paths up to five directories deep. Normalized full paths occupied 5,227 UTF-8 bytes. With shared parents, the parent strings account for 997 bytes and the already-stored name keys supply the suffixes. Name keys occupied 1,469 bytes. Interning the 80 distinct names could recover only 68 bytes of name payload before allocation and reference-count overhead. The synthetic corpus had 999,000 files in 1,000 parents. Its full file path keys accounted for 97.9 MB of payload, including 25.0 MB of already-stored name keys. The shared parent strings account for 73 KB and all file names were unique. These payload estimates exclude Rust container and allocator costs.
 
 Keep parent sharing in the folder backend. Defer name interning. The exact-count scan regression on broad queries is visible in the provider benchmark. The desktop first page arrives while that scan completes.
 
@@ -43,7 +43,7 @@ Keep parent sharing in the folder backend. Defer name interning. The exact-count
 
 Folder restart took 1,474 ms on the unchanged corpus and 1,422 ms after an offline file edit, versus 1,851 ms and 2,155 ms on the Phase 4 build. Those are folder-provider initialization times.
 
-The NTFS trial records snapshot decode, projection, scope validation and publication of the first searchable root separately. It can use the last existing path in opt-in recents to prioritize validation of an already-configured whole-volume root. The first restored root becomes searchable after validation. A unit test passed for case-insensitive ordering, an out-of-scope recent path and a configured subfolder.
+The NTFS trial records snapshot decode, projection, scope validation and publication of the first searchable root separately. It can use the most recently recorded path in opt-in recents to prioritize validation of an already-configured whole-volume root. The first restored root becomes searchable after validation. A unit test passed for case-insensitive ordering, an out-of-scope recent path and a configured subfolder.
 
 The disposable two-volume acceptance fixture includes an alternating warm-open comparison, an offline rename and a query for a path whose directory access was revoked while closed. The Windows session lacked an administrator token and the elevation request was canceled, so NTFS timing and the revoked-directory check remain pending. The immediately-after-login and post-edit physical hotkey-to-open checks also remain pending. The fixture measures provider startup through opening a file handle.
 
