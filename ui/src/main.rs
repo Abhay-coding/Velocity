@@ -21,6 +21,7 @@ use velocity_core::{
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
+mod calendar;
 mod config_recovery;
 mod desktop_appearance;
 mod folder_setup;
@@ -432,6 +433,7 @@ fn main() -> VelocityResult<()> {
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
     query_help::wire(&ui);
+    calendar::wire(&ui);
     query_help::update(&ui, "");
     if temporary {
         ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
@@ -1301,6 +1303,7 @@ fn show_window(ui: SearchBar) {
 }
 
 fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) {
+    ui.invoke_collapse_folder_tray();
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }

@@ -235,6 +235,18 @@ struct FolderItem {
     needs-retry: bool,
 }
 
+struct CalendarDay {
+    value: string,
+    label: string,
+    description: string,
+    current-month: bool,
+    today: bool,
+    selected: bool,
+    endpoint: bool,
+}
+
+struct CalendarWeek { days: [CalendarDay] }
+
 component EntryIcon inherits Path {
     in property <bool> folder;
     in property <color> tint;
@@ -285,10 +297,21 @@ export component SearchBar inherits Window {
     in-out property <string> saved-confirmation;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
+    property <bool> show-saved-panel: native-backend && !needs-folder && !launcher-view && (saved-open || (quick-view && wide));
     property <bool> filters-open;
     property <string> filter-kind;
     property <string> filter-label;
     property <string> filter-value;
+    property <bool> calendar-open;
+    property <bool> date-entry-open;
+    property <length> calendar-space: 400px;
+    in property <[CalendarWeek]> calendar-weeks;
+    in property <string> calendar-month;
+    in property <string> calendar-value;
+    in property <string> calendar-summary;
+    callback calendar-requested();
+    callback calendar-move-month(int);
+    callback calendar-select(string);
     in-out property <string> filter-error;
     callback apply-search-filter(string, string);
     in property <[QueryAction]> query-filters: [];
@@ -350,6 +373,7 @@ export component SearchBar inherits Window {
     changed height => {
         show-shortcuts = self.height >= 470px;
         folder-tray-limit = clamp(self.height * 0.42, 108px, 440px);
+        calendar-space = clamp(self.height - 240px, 142px, 400px);
     }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
     property <bool> empty-query: (query != "" || visual-filters != "" || project-scope != "") && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
@@ -394,6 +418,7 @@ export component SearchBar inherits Window {
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
+    public function collapse-folder-tray() { folders-open = false; }
     out property <bool> query-focused: input.input-focused;
     public function recover-empty() {
         if empty-action == "Clear type filter" { filter-requested(0); }
@@ -416,10 +441,12 @@ export component SearchBar inherits Window {
         filter-label = label;
         filter-value = "";
         filter-error = "";
+        calendar-open = false;
+        date-entry-open = false;
         saved-open = false;
         shortcut-open = false;
     }
-    function close-filter() { filter-kind = ""; input.focus-input(); }
+    function close-filter() { filter-kind = ""; calendar-open = false; date-entry-open = false; input.focus-input(); }
     public function submit-filter(kind: string, value: string) { apply-search-filter(kind, value); }
     public function refresh-search() { search-requested(query, false); }
     public function refresh-live-results() { if query != "" || visual-filters != "" || project-scope != "" { search-requested(query, true); } }
@@ -627,7 +654,13 @@ export component SearchBar inherits Window {
                         if !filters-open { input.focus-input(); }
                     }
                 }
-                if native-backend && !needs-folder && !launcher-view: Button {
+                Text {
+                    text: searching ? "Searching…" : result-summary;
+                    color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
+                    horizontal-stretch: 1; overflow: elide;
+                    accessible-live-region: polite;
+                }
+                if native-backend && !needs-folder && !launcher-view && (!quick-view || !wide): Button {
                     text: wide || Theme.text-scale < 1.5 ? "Saved searches" : "Saved";
                     accessible-name: "Saved searches"; quiet: true; active: saved-open;
                     clicked => {
@@ -637,12 +670,6 @@ export component SearchBar inherits Window {
                         filter-kind = "";
                         shortcut-open = false;
                     }
-                }
-                Text {
-                    text: searching ? "Searching…" : result-summary;
-                    color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
-                    horizontal-stretch: 1; overflow: elide;
-                    accessible-live-region: polite;
                 }
             }
             if filters-open && !launcher-view: ScrollView {
@@ -658,14 +685,15 @@ export component SearchBar inherits Window {
             }
             if filters-open && filter-kind != "" && !launcher-view: VerticalLayout {
                 spacing: 5px;
-                HorizontalLayout {
+                if filter-kind != "modified" || date-entry-open: HorizontalLayout {
+                    alignment: start;
                     spacing: 6px;
                     filter-edit := SearchField {
                         text <=> filter-value;
                         label: filter-label;
                         placeholder: filter-kind == "ext" ? "Extensions, e.g. pdf, docx" :
                             filter-kind == "in" ? "Folder name or full path" :
-                            filter-kind == "exclude" ? "Text to exclude from names" : "Today, last week, or a date";
+                            filter-kind == "exclude" ? "Text to exclude from names" : "Date or range, e.g. YYYY-MM-DD";
                         submitted => { submit-filter(filter-kind, filter-value); }
                         dismissed => { close-filter(); }
                         init => { self.edit(); }
@@ -684,6 +712,81 @@ export component SearchBar inherits Window {
                     alignment: start; spacing: 6px;
                     Button { text: "Today"; quiet: true; clicked => { submit-filter("modified", "today"); } }
                     Button { text: "Last week"; quiet: true; clicked => { submit-filter("modified", "last week"); } }
+                    Button {
+                        text: "Calendar"; active: calendar-open;
+                        clicked => {
+                            calendar-open = !calendar-open;
+                            date-entry-open = false;
+                            if calendar-open { calendar-requested(); }
+                        }
+                    }
+                    Button {
+                        text: "Type dates"; quiet: true; active: date-entry-open;
+                        clicked => { date-entry-open = !date-entry-open; calendar-open = false; }
+                    }
+                }
+                if filter-kind == "modified" && calendar-open: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 340px;
+                        height: min(calendar-space, 326px * Theme.text-scale);
+                        border-radius: 6px; background: Theme.surface; clip: true;
+                        ScrollView {
+                            width: parent.width; height: parent.height;
+                            VerticalLayout {
+                                padding: 8px; spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Button { text: "‹"; accessible-name: "Previous month"; quiet: true; clicked => { calendar-move-month(-1); } }
+                                    Text {
+                                        text: calendar-month; color: Theme.ink;
+                                        font-size: 15px * Theme.text-scale; font-weight: 650;
+                                        horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center;
+                                        accessible-live-region: polite;
+                                    }
+                                    Button { text: "›"; accessible-name: "Next month"; quiet: true; clicked => { calendar-move-month(1); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 3px;
+                                    for name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]: Text {
+                                        horizontal-stretch: 1;
+                                        text: name; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                        horizontal-alignment: center; overflow: elide;
+                                    }
+                                }
+                                for week in calendar-weeks: HorizontalLayout {
+                                    spacing: 3px;
+                                    for day in week.days: Button {
+                                        min-width: 0px; horizontal-stretch: 1;
+                                        text: day.label;
+                                        accessible-name: day.description + (day.today ? ", today" : "");
+                                        enabled: day.current-month;
+                                        primary: day.endpoint;
+                                        filter: true; active: day.selected;
+                                        quiet: !day.today;
+                                        clicked => { calendar-select(day.value); }
+                                        if day.today && !day.endpoint: Rectangle {
+                                            x: parent.width - 8px; y: 5px; width: 3px; height: 3px;
+                                            border-radius: 2px; background: Theme.accent;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: calendar-summary; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                    wrap: word-wrap; accessible-live-region: polite;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px; alignment: end;
+                                    Button { text: "Cancel"; quiet: true; clicked => { calendar-open = false; } }
+                                    Button {
+                                        text: "Apply dates"; primary: true; enabled: calendar-value != "";
+                                        clicked => { submit-filter("modified", calendar-value); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
                 if filter-error != "": Text {
                     text: filter-error; color: Theme.danger; wrap: word-wrap;
@@ -750,84 +853,6 @@ export component SearchBar inherits Window {
                 alignment: start;
                 Button { text: "Apply filters"; clicked => { apply-translation(); } }
             }
-            if saved-open && !launcher-view: VerticalLayout {
-                vertical-stretch: 0;
-                spacing: 6px;
-                HorizontalLayout {
-                    height: max(34px, 32px * Theme.text-scale);
-                    alignment: start;
-                    Button {
-                        text: "Save search";
-                        primary: true;
-                        enabled: save-search-enabled && !failed && translated-query == ""
-                            && (query != "" || visual-filters != "" || project-scope != "");
-                        clicked => { save-search(query); }
-                    }
-                }
-                Text {
-                    text: saved-message != "" ? saved-message :
-                        saved-confirmation != "" ? saved-confirmation :
-                        translated-query != "" ? "Apply the suggested filters before saving." :
-                        failed ? "Fix the search before saving it." :
-                        query == "" && visual-filters == "" && project-scope == "" ?
-                            (saved-searches.length == 0 ? "No saved searches yet. Enter a search or apply a filter to save it." :
-                                "Run a saved search below, or enter a new search to save it.") :
-                            "Save your search text, filters, and folder to run it again later.";
-                    color: saved-message != "" ? Theme.danger : saved-confirmation != "" ? Theme.ink : Theme.muted;
-                    wrap: word-wrap;
-                    font-size: 12px * Theme.text-scale; accessible-live-region: polite;
-                }
-                if saved-searches.length > 0: ListView {
-                    height: min((wide ? 138px : 100px) * Theme.text-scale, saved-searches.length * 46px * Theme.text-scale);
-                    accessible-role: list; accessible-label: "Saved searches";
-                    for item[index] in saved-searches: HorizontalLayout {
-                        height: 46px * Theme.text-scale;
-                        spacing: 6px;
-                        Rectangle {
-                            min-width: 0px; horizontal-stretch: 1;
-                            border-radius: 4px;
-                            background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : Theme.surface;
-                            border-width: saved-keys.has-focus ? 2px : 0px;
-                            border-color: Theme.accent;
-                            accessible-role: button;
-                            accessible-label: "Run saved search " + item.title;
-                            accessible-description: item.scope_label;
-                            accessible-action-default => { load-search(index); }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 8px; spacing: 8px;
-                                VerticalLayout {
-                                    min-width: 0px; horizontal-stretch: 1;
-                                    Text {
-                                        text: item.title; color: Theme.ink; overflow: elide;
-                                        font-size: 13px * Theme.text-scale; font-weight: 650;
-                                        accessible-role: none;
-                                    }
-                                    Text {
-                                        text: item.scope_label; color: Theme.muted; overflow: elide;
-                                        font-size: 12px * Theme.text-scale;
-                                        accessible-role: none;
-                                    }
-                                }
-                                Text {
-                                    text: "Run"; color: Theme.accent;
-                                    font-size: 12px * Theme.text-scale; vertical-alignment: center;
-                                    accessible-role: none;
-                                }
-                            }
-                            saved-hit := TouchArea { mouse-cursor: pointer; clicked => { load-search(index); } }
-                            forward-focus: saved-keys;
-                            saved-keys := FocusScope {
-                                width: 0px; height: 0px;
-                                key-pressed(event) => {
-                                    if event.text == Key.Return || event.text == Key.Space { load-search(index); return accept; }
-                                    return reject;
-                                }
-                            }
-                        }
-                        Button { text: "Remove"; quiet: true; accessible-name: "Remove saved search " + item.title; clicked => { remove-search(index); } }
-                    }
-                }
-            }
 
             if event-coverage != "": Text {
                 text: event-coverage;
@@ -849,9 +874,11 @@ export component SearchBar inherits Window {
                 vertical-stretch: 1;
                 min-height: 0px;
                 table := Rectangle {
+                    visible: wide || !show-saved-panel;
+                    max-width: wide || !show-saved-panel ? 10000px : 0px;
                     property <length> name-column: self.width * 0.48 - 38px;
                     property <length> header-height: wide && search-results.length > 0 && !quick-view && !launcher-view ? 30px * Theme.text-scale : 0px;
-                    background: Theme.surface;
+                    background: quick-view && quick-items.length == 0 ? Theme.canvas : Theme.surface;
                     horizontal-stretch: 1;
                     clip: true;
                     if table.header-height > 0px: Rectangle {
@@ -938,35 +965,45 @@ export component SearchBar inherits Window {
                         }
                     }
                     VerticalLayout {
-                        visible: quick-view;
+                        visible: quick-view && !(filters-open && filter-kind == "modified" && calendar-open);
                         width: parent.width; height: parent.height;
-                        padding: 14px; spacing: 8px;
+                        padding: 16px; spacing: 10px;
+                        alignment: quick-items.length == 0 ? center : start;
                         Text {
-                            text: "Quick access"; color: Theme.ink;
-                            font-size: 15px * Theme.text-scale; font-weight: 650;
+                            text: quick-items.length == 0 ? "Find a file or folder" : "Quick access";
+                            color: Theme.ink;
+                            font-size: (quick-items.length == 0 ? 22px : 15px) * Theme.text-scale;
+                            font-weight: 650;
+                            horizontal-alignment: quick-items.length == 0 ? center : left;
+                            wrap: word-wrap;
+                        }
+                        if quick-items.length == 0: Text {
+                            text: "Search by name, then narrow it down with Filters.";
+                            color: Theme.muted; font-size: 13px * Theme.text-scale;
+                            horizontal-alignment: center; wrap: word-wrap;
                         }
                         HorizontalLayout {
-                            alignment: start; spacing: 6px;
-                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: recent-enabled; enabled: history-writable; clicked => { recent-action(true); } }
-                            if recent-enabled: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
-                        }
-                        HorizontalLayout {
-                            alignment: start;
+                            alignment: quick-items.length == 0 ? center : start;
+                            spacing: 6px;
+                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: true; enabled: history-writable; clicked => { recent-action(true); } }
                             Button {
                                 text: launcher-enabled ? "Launcher" : "Enable launcher";
-                                enabled: history-writable;
+                                quiet: true; enabled: history-writable;
                                 clicked => {
                                     if launcher-enabled { restore-search(">", result-filter); }
                                     else { launcher-setting(true); }
                                 }
                             }
+                            if recent-enabled && wide: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
                         }
-                        if quick-items.length == 0: Text {
-                            text: "Pin a folder from a search result to keep it here.";
-                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                        if recent-enabled && !wide: HorizontalLayout {
+                            alignment: quick-items.length == 0 ? center : start;
+                            Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
                         }
                         quick-list := ListView {
                             vertical-stretch: 1;
+                            min-height: 0px;
+                            max-height: quick-items.length == 0 ? 0px : 10000px;
                             accessible-role: list; accessible-label: "Pinned folders and recent files";
                             for item[index] in quick-items: HorizontalLayout {
                                 height: 34px * Theme.text-scale;
@@ -1079,7 +1116,98 @@ export component SearchBar inherits Window {
                     }
                 }
 
-                if wide && has-selection: Rectangle {
+                if show-saved-panel: Rectangle {
+                    min-width: wide ? 300px : 0px;
+                    max-width: wide ? 300px : 10000px;
+                    horizontal-stretch: wide ? 0 : 1;
+                    background: Theme.canvas;
+                    clip: true;
+                    if wide: Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.line; }
+                    VerticalLayout {
+                        width: parent.width; height: parent.height;
+                        padding: 12px; spacing: 8px;
+                        Text {
+                            text: "Saved searches"; color: Theme.ink;
+                            font-size: 15px * Theme.text-scale; font-weight: 650;
+                        }
+                        if !quick-view: HorizontalLayout {
+                            height: max(34px, 32px * Theme.text-scale);
+                            alignment: start;
+                            Button {
+                                text: "Save search";
+                                primary: true;
+                                enabled: save-search-enabled && !failed && translated-query == ""
+                                    && (query != "" || visual-filters != "" || project-scope != "");
+                                clicked => { save-search(query); }
+                            }
+                        }
+                        Text {
+                            text: saved-message != "" ? saved-message :
+                                saved-confirmation != "" ? saved-confirmation :
+                                translated-query != "" ? "Apply the suggested filters before saving." :
+                                failed ? "Fix the search before saving it." :
+                                query == "" && visual-filters == "" && project-scope == "" ?
+                                    (saved-searches.length == 0 ? "No saved searches yet. Enter a search or apply a filter to save it." :
+                                        "Run a saved search below, or enter a new search to save it.") :
+                                    "Save your search text, filters, and folder to run it again later.";
+                            color: saved-message != "" ? Theme.danger : saved-confirmation != "" ? Theme.ink : Theme.muted;
+                            wrap: word-wrap;
+                            font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                        }
+                        if saved-searches.length > 0: ListView {
+                            min-height: 0px; vertical-stretch: 1;
+                            accessible-role: list; accessible-label: "Saved searches";
+                            for item[index] in saved-searches: HorizontalLayout {
+                                height: 46px * Theme.text-scale;
+                                spacing: 6px;
+                                Rectangle {
+                                    min-width: 0px; horizontal-stretch: 1;
+                                    border-radius: 4px;
+                                    background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : Theme.surface;
+                                    border-width: saved-keys.has-focus ? 2px : 0px;
+                                    border-color: Theme.accent;
+                                    accessible-role: button;
+                                    accessible-label: "Run saved search " + item.title;
+                                    accessible-description: item.scope_label;
+                                    accessible-action-default => { load-search(index); }
+                                    HorizontalLayout {
+                                        padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                        VerticalLayout {
+                                            min-width: 0px; horizontal-stretch: 1;
+                                            Text {
+                                                text: item.title; color: Theme.ink; overflow: elide;
+                                                font-size: 13px * Theme.text-scale; font-weight: 650;
+                                                accessible-role: none;
+                                            }
+                                            Text {
+                                                text: item.scope_label; color: Theme.muted; overflow: elide;
+                                                font-size: 12px * Theme.text-scale;
+                                                accessible-role: none;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Run"; color: Theme.accent;
+                                            font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                    saved-hit := TouchArea { mouse-cursor: pointer; clicked => { load-search(index); } }
+                                    forward-focus: saved-keys;
+                                    saved-keys := FocusScope {
+                                        width: 0px; height: 0px;
+                                        key-pressed(event) => {
+                                            if event.text == Key.Return || event.text == Key.Space { load-search(index); return accept; }
+                                            return reject;
+                                        }
+                                    }
+                                }
+                                Button { text: "Remove"; quiet: true; accessible-name: "Remove saved search " + item.title; clicked => { remove-search(index); } }
+                            }
+                        }
+                    }
+                }
+
+                if wide && has-selection && !show-saved-panel: Rectangle {
                     width: 248px;
                     background: Theme.surface;
                     clip: true;
@@ -1118,7 +1246,7 @@ export component SearchBar inherits Window {
                 }
             }
 
-            if can-load-more: HorizontalLayout {
+            if can-load-more && (wide || !show-saved-panel): HorizontalLayout {
                 alignment: end;
                 Button {
                     text: loading-next-page ? "Loading more…" : next-page-label;
@@ -1143,7 +1271,7 @@ export component SearchBar inherits Window {
                 }
             }
 
-            if !wide && has-selection: ScrollView {
+            if !wide && has-selection && !show-saved-panel: ScrollView {
                 height: max(36px, 34px * Theme.text-scale);
                 HorizontalLayout {
                     alignment: start; spacing: 6px;
@@ -1182,7 +1310,7 @@ export component SearchBar inherits Window {
                 Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
-            if has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != ""): HorizontalLayout {
+            if (wide || !show-saved-panel) && (has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != "")): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: status-text != "" && !searching && !failed ? status-text :
