@@ -658,7 +658,8 @@ fn main() -> VelocityResult<()> {
                 return;
             }
         }
-        if text.chars().count() < 2 && (scope.is_none() || !text.is_empty()) {
+        let effective_query = query_help::combine(text, &ui.get_visual_filters());
+        if effective_query.chars().count() < 2 && (scope.is_none() || !effective_query.is_empty()) {
             ui.set_status_text(
                 if text.is_empty() {
                     ""
@@ -679,7 +680,7 @@ fn main() -> VelocityResult<()> {
         }
         let query = SearchQuery {
             scope,
-            text: text.to_owned(),
+            text: effective_query,
             max_results,
             offset: 0,
             kind: match ui.get_result_filter() {

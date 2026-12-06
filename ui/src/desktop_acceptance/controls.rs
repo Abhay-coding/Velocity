@@ -908,23 +908,25 @@ async fn verify_quick_access(ui: &Weak<SearchBar>, stage: &Path, trigger: &impl 
 }
 
 async fn verify_filter_controls(ui: &Weak<SearchBar>) -> VelocityResult<()> {
-    search(ui, "ext:txt plan").await?;
+    search(ui, "plan").await?;
     on_ui(ui, |ui| {
         ui.invoke_submit_filter("in".into(), "alpha".into());
+        ui.invoke_submit_filter("ext".into(), "txt".into());
         ui.invoke_submit_filter("ext".into(), ".pdf, docx".into());
         ui.invoke_submit_filter("exclude".into(), "draft".into());
     }).await?;
     ui_wait(ui, "the visual filters selecting the intended PDF", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
-            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text() == "plan"
     }).await?;
     on_ui(ui, |ui| {
         ui.invoke_submit_filter("modified".into(), "01/12/2026".into());
     }).await?;
     ui_wait(ui, "an invalid date keeping the current search", |ui| {
-        ui.get_filter_error().contains("Enter a date") && ui.get_query_filters().row_count() == 3
+        ui.get_filter_error().contains("Enter a date") && ui.get_visual_filter_actions().row_count() == 3
     }).await?;
-    println!("Built-in filter controls applied folder, format and exclusion and rejected an ambiguous date");
+    on_ui(ui, |ui| ui.invoke_restore_filters("".into())).await?;
+    println!("Built-in filters kept the filename text, applied folder, format and exclusion, and rejected an ambiguous date");
     Ok(())
 }
 
@@ -944,11 +946,14 @@ async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     press(ui, Key::Return).await?;
     ui_wait(ui, "the plain query applying all three filters", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
-            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text().is_empty()
     }).await?;
     let natural_ms = natural.elapsed().as_millis();
     let manual_start = Instant::now();
-    on_ui(ui, move |ui| enter_query(&ui, &manual)).await?;
+    on_ui(ui, move |ui| {
+        ui.invoke_restore_filters("".into());
+        enter_query(&ui, &manual);
+    }).await?;
     ui_wait(ui, "the manual filters finding the same file", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
     }).await?;

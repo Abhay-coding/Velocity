@@ -22,6 +22,8 @@ struct SavedSearches {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedSearch {
     query: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    filters: String,
     kind: SearchKind,
     scope: Option<PathBuf>,
 }
@@ -64,10 +66,12 @@ impl SavedSearches {
                     SearchKind::Files => "Files",
                     SearchKind::Folders => "Folders",
                 };
-                SavedSearchItem {
-                    query: search.query.as_str().into(),
-                    scope_label: format!("{kind} · {location}").into(),
-                }
+                let label = if search.filters.is_empty() {
+                    format!("{kind} · {location}")
+                } else {
+                    format!("{kind} · {location} · Filters applied")
+                };
+                SavedSearchItem { query: search.query.as_str().into(), scope_label: label.into() }
             })
             .collect::<Vec<_>>();
         ui.set_saved_searches(ModelRc::new(VecModel::from(items)));
@@ -126,6 +130,7 @@ pub(crate) fn wire(
             return;
         };
         set_scope(&ui, &load_scope, search.scope.clone());
+        ui.set_visual_filters(search.filters.as_str().into());
         ui.invoke_restore_search(search.query.as_str().into(), kind_index(search.kind));
     });
     let weak = ui.as_weak();
@@ -138,12 +143,14 @@ pub(crate) fn wire(
             return;
         }
         let query = query.trim();
-        if query.is_empty() && save_scope.borrow().is_none() {
+        let filters = ui.get_visual_filters().to_string();
+        if query.is_empty() && filters.is_empty() && save_scope.borrow().is_none() {
             return;
         }
         let mut next = searches.borrow().clone();
         next.remember(SavedSearch {
             query: query.into(),
+            filters,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,
@@ -212,6 +219,7 @@ mod tests {
         let mut searches = SavedSearches::default();
         let search = SavedSearch {
             query: "budget".into(),
+            filters: "ext:pdf".into(),
             kind: SearchKind::Files,
             scope: Some(PathBuf::from(r"C:\Acme")),
         };

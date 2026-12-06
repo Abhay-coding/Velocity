@@ -66,7 +66,7 @@ If native search finds no exact match, a query such as `quaterly budg ext:pdf` c
 
 Choose **Search here** on a result to limit the current search to that folder. Press **Ctrl+Shift+L** to widen the search again. **Saved** keeps up to 20 searches with their folder and type in `saved-searches.toml` beside the executable.
 
-Use **File format**, **In folder**, **Exclude**, or **Modified** to add a filter by name, extension, or date. Active filters appear below the search box and can be removed individually. You can also type operators directly and use the suggested corrections.
+Open **Filters** to narrow results by file format, folder, excluded filename text, or modification date. The search box keeps your search text, and the Filters button shows how many filters are active. Open it again to remove a filter. You can also type operators directly and use the suggested corrections.
 
 Try `PDFs in Downloads modified last week`. Velocity previews the filters and their local dates. Press **Enter** or choose **Apply filters** to run and edit the resulting query. You can also enter `modified:2026-12-01..2026-12-05` directly. The dates are inclusive and use the file's actual last modification time.
 
