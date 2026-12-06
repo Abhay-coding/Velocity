@@ -136,6 +136,7 @@ async fn verify(
     println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
     verify_suggestions(ui, &stage.join("healthy")).await?;
     verify_query_syntax(ui).await?;
+    verify_filter_controls(ui).await?;
     verify_plain_filters(ui).await?;
     verify_quick_access(ui, stage, &trigger).await?;
     verify_launcher(ui).await?;
@@ -903,6 +904,27 @@ async fn verify_quick_access(ui: &Weak<SearchBar>, stage: &Path, trigger: &impl 
     }).await?;
     ui_wait(ui, "recents cleared and disabled", |ui| !ui.get_recent_enabled() && ui.get_quick_items().row_count() == 0).await?;
     println!("Quick access hid restricted, deleted, and unavailable entries");
+    Ok(())
+}
+
+async fn verify_filter_controls(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    search(ui, "ext:txt plan").await?;
+    on_ui(ui, |ui| {
+        ui.invoke_submit_filter("in".into(), "alpha".into());
+        ui.invoke_submit_filter("ext".into(), ".pdf, docx".into());
+        ui.invoke_submit_filter("exclude".into(), "draft".into());
+    }).await?;
+    ui_wait(ui, "the visual filters selecting the intended PDF", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
+            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+    }).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_submit_filter("modified".into(), "01/12/2026".into());
+    }).await?;
+    ui_wait(ui, "an invalid date keeping the current search", |ui| {
+        ui.get_filter_error().contains("Enter a date") && ui.get_query_filters().row_count() == 3
+    }).await?;
+    println!("Built-in filter controls applied folder, format and exclusion and rejected an ambiguous date");
     Ok(())
 }
 

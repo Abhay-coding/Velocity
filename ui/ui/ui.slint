@@ -56,6 +56,7 @@ component Button inherits Rectangle {
     accessible-action-default => { if enabled { clicked(); } }
 
     caption := Text {
+        x: 8px; width: max(0px, parent.width - 16px);
         text: root.text;
         color: !root.enabled ? Theme.muted : root.primary ? Theme.action-ink :
             root.active ? Theme.accent : Theme.ink;
@@ -63,6 +64,7 @@ component Button inherits Rectangle {
         font-weight: root.primary || root.active ? 650 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
         accessible-role: none;
     }
 
@@ -175,6 +177,43 @@ component QueryActions inherits ScrollView {
     }
 }
 
+component SearchField inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <string> label;
+    in property <string> placeholder;
+    callback submitted();
+    callback dismissed();
+
+    min-width: 80px;
+    min-height: max(32px, 30px * Theme.text-scale);
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: field.has-focus ? 2px : 1px;
+    border-color: field.has-focus ? Theme.accent : Theme.line;
+    background: Theme.canvas;
+    forward-focus: field;
+    public function edit() { field.focus(); field.select-all(); }
+
+    if text == "": Text {
+        x: 9px; width: max(0px, parent.width - 18px); height: parent.height;
+        text: root.placeholder; color: Theme.muted; overflow: elide;
+        font-size: 13px * Theme.text-scale; vertical-alignment: center;
+        accessible-role: none;
+    }
+    field := TextInput {
+        x: 9px; width: max(0px, parent.width - 18px); height: parent.height;
+        single-line: true; vertical-alignment: center;
+        color: Theme.ink; font-size: 13px * Theme.text-scale;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+        accessible-role: text-input; accessible-label: root.label;
+        key-pressed(event) => {
+            if event.text == Key.Return { root.submitted(); return accept; }
+            if event.text == Key.Escape { root.dismissed(); return accept; }
+            return reject;
+        }
+    }
+}
+
 struct SearchResultItem {
     suggested: bool,
     match_note: string,
@@ -238,10 +277,13 @@ export component SearchBar inherits Window {
     in property <string> saved-message;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
-    property <bool> syntax-open;
+    property <string> filter-kind;
+    property <string> filter-label;
+    property <string> filter-value;
+    in-out property <string> filter-error;
+    callback apply-search-filter(string, string, string);
     in property <[QueryAction]> query-filters: [];
     in property <[QueryAction]> operator-suggestions: [];
-    in property <[QueryAction]> operator-menu: [];
     in property <string> syntax-hint;
     in property <string> translated-query;
     in property <string> translation-note;
@@ -253,6 +295,7 @@ export component SearchBar inherits Window {
     in property <bool> search-retry;
     in property <string> status-text;
     in property <string> coverage;
+    in property <string> coverage-summary;
     in property <string> event-coverage;
     in property <bool> native-backend;
     in property <bool> needs-folder;
@@ -339,14 +382,29 @@ export component SearchBar inherits Window {
         else if empty-action == "Edit search" { input.select-all(); }
         input.focus-input();
     }
-    public function open-shortcut-settings() { shortcut-open = true; shortcut-edit.focus(); }
+    public function open-shortcut-settings() {
+        shortcut-open = true;
+        filter-kind = "";
+        saved-open = false;
+    }
+    function close-shortcut-settings() { shortcut-open = false; input.focus-input(); }
+    function open-filter(kind: string, label: string) {
+        filter-kind = kind;
+        filter-label = label;
+        filter-value = "";
+        filter-error = "";
+        saved-open = false;
+        shortcut-open = false;
+    }
+    function close-filter() { filter-kind = ""; input.focus-input(); }
+    public function submit-filter(kind: string, value: string) { apply-search-filter(kind, value, query); }
     public function refresh-search() { search-requested(query, false); }
     public function refresh-live-results() { if query != "" || project-scope != "" { search-requested(query, true); } }
     public function restore-search(text: string, kind: int) {
         query = text;
         result-filter = kind;
         saved-open = false;
-        syntax-open = false;
+        filter-kind = "";
         refresh-search();
         input.focus-input();
         input.move-to-end();
@@ -506,7 +564,7 @@ export component SearchBar inherits Window {
                     Button {
                         text: "Shortcut"; quiet: true;
                         clicked => {
-                            if shortcut-open { shortcut-open = false; input.focus-input(); }
+                            if shortcut-open { close-shortcut-settings(); }
                             else { open-shortcut-settings(); }
                         }
                     }
@@ -543,33 +601,97 @@ export component SearchBar inherits Window {
                 if native-backend && !needs-folder: Button { text: "Manage folders"; clicked => { folders-open = !folders-open; } }
             }
 
-            if native-backend && !needs-folder && !launcher-view: HorizontalLayout {
+            if native-backend && !needs-folder && !launcher-view: ScrollView {
+                height: max(40px, 38px * Theme.text-scale);
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Button { text: "File format"; active: filter-kind == "ext"; clicked => { open-filter("ext", self.text); } }
+                    Button { text: "In folder"; active: filter-kind == "in"; clicked => { open-filter("in", self.text); } }
+                    Button { text: "Exclude"; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
+                    Button { text: "Modified"; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
+                    Button {
+                        text: "Saved"; accessible-name: "Saved searches"; quiet: true; active: saved-open;
+                        clicked => { saved-open = !saved-open; filter-kind = ""; shortcut-open = false; }
+                    }
+                }
+            }
+            if filter-kind != "" && !launcher-view: VerticalLayout {
                 spacing: 5px;
-                if has-selection: Button { text: "Search here"; clicked => { scope-requested(detail.id); } }
-                Button { text: "Saved"; accessible-name: "Saved searches"; clicked => { saved-open = !saved-open; } }
-                Button { text: "Syntax"; accessible-name: "Search syntax"; clicked => { syntax-open = !syntax-open; } }
-                if project-scope != "": Button { text: "Clear scope"; clicked => { scope-requested(-1); } }
-                if project-scope != "" && wide: Text {
+                HorizontalLayout {
+                    spacing: 6px;
+                    filter-edit := SearchField {
+                        text <=> filter-value;
+                        label: filter-label;
+                        placeholder: filter-kind == "ext" ? "Extensions, e.g. pdf, docx" :
+                            filter-kind == "in" ? "Folder name or full path" :
+                            filter-kind == "exclude" ? "Text to exclude from names" : "Today, last week, or a date";
+                        submitted => { submit-filter(filter-kind, filter-value); }
+                        dismissed => { close-filter(); }
+                        init => { self.edit(); }
+                        changed label => { self.edit(); }
+                    }
+                    Button { text: "Apply"; primary: true; clicked => { submit-filter(filter-kind, filter-value); } }
+                    Button { text: "Cancel"; quiet: true; clicked => { close-filter(); } }
+                }
+                if filter-kind == "ext": HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "PDF"; quiet: true; clicked => { submit-filter("ext", "pdf"); } }
+                    Button { text: "Images"; quiet: true; clicked => { submit-filter("ext", "jpg,jpeg,png,gif,webp,bmp,tif,tiff"); } }
+                    Button { text: "Word documents"; quiet: true; clicked => { submit-filter("ext", "doc,docx"); } }
+                }
+                if filter-kind == "modified": HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "Today"; quiet: true; clicked => { submit-filter("modified", "today"); } }
+                    Button { text: "Last week"; quiet: true; clicked => { submit-filter("modified", "last week"); } }
+                }
+                if filter-error != "": Text {
+                    text: filter-error; color: Theme.danger; wrap: word-wrap;
+                    font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                }
+            }
+            if shortcut-open: VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    shortcut-edit := SearchField {
+                        text <=> shortcut-value;
+                        label: "Global shortcut";
+                        placeholder: "Alt+Space";
+                        submitted => { save-shortcut(shortcut-value); }
+                        dismissed => { close-shortcut-settings(); }
+                        init => { self.edit(); }
+                    }
+                    Button { text: "Save"; accessible-name: "Save shortcut"; primary: true; clicked => { save-shortcut(shortcut-value); } }
+                    Button { text: "Close"; quiet: true; clicked => { close-shortcut-settings(); } }
+                }
+                Text {
+                    text: shortcut-status == "" ? "Use a modifier plus a key, for example Ctrl+Shift+F9." : shortcut-status;
+                    color: shortcut-failed ? Theme.danger : Theme.muted;
+                    font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite;
+                }
+            }
+            if project-scope != "" && !launcher-view: HorizontalLayout {
+                spacing: 6px;
+                Text {
                     text: "In " + project-scope;
                     color: Theme.muted; font-size: 12px * Theme.text-scale;
                     vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
                     accessible-live-region: polite;
                 }
+                Button { text: "Clear scope"; quiet: true; clicked => { scope-requested(-1); } }
             }
-            if !wide && project-scope != "" && !launcher-view: Text {
-                text: "In " + project-scope; color: Theme.muted;
-                font-size: 12px * Theme.text-scale; overflow: elide;
-                accessible-live-region: polite;
-            }
-            if native-backend && has-selection && history-writable: HorizontalLayout {
-                Button { text: "Pin folder"; clicked => { pin-selected(detail.id); input.focus-input(); } }
+            if native-backend && has-selection && !launcher-view: HorizontalLayout {
+                alignment: start; spacing: 6px;
+                Button { text: "Search here"; quiet: true; clicked => { scope-requested(detail.id); } }
+                if history-writable: Button { text: "Pin folder"; quiet: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
             }
             if quick-message != "" && (quick-view || has-selection): Text {
                 text: quick-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
             }
-            if syntax-open || operator-suggestions.length > 0: QueryActions {
-                actions: operator-suggestions.length > 0 ? operator-suggestions : operator-menu;
+            if operator-suggestions.length > 0 && filter-kind == "" && !launcher-view: QueryActions {
+                actions: operator-suggestions;
                 applied(expression) => { restore-search(expression, result-filter); }
             }
             if syntax-hint != "": Text {
@@ -647,11 +769,11 @@ export component SearchBar inherits Window {
                 min-height: 0px;
                 table := Rectangle {
                     property <length> name-column: self.width * 0.48 - 38px;
-                    property <length> header-height: wide ? 30px * Theme.text-scale : 0px;
+                    property <length> header-height: wide && search-results.length > 0 && !quick-view && !launcher-view ? 30px * Theme.text-scale : 0px;
                     background: Theme.surface;
                     horizontal-stretch: 1;
                     clip: true;
-                    if wide: Rectangle {
+                    if table.header-height > 0px: Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: table.header-height;
                         background: Theme.canvas;
                         Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
@@ -659,6 +781,7 @@ export component SearchBar inherits Window {
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
                     results := ListView {
+                        visible: !quick-view && !launcher-view && search-results.length > 0;
                         y: table.header-height;
                         width: parent.width;
                         height: max(0px, parent.height - table.header-height);
@@ -735,13 +858,19 @@ export component SearchBar inherits Window {
                     }
                     VerticalLayout {
                         visible: quick-view;
-                        padding: 8px; spacing: 5px;
-                        HorizontalLayout {
-                            spacing: 5px;
-                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; enabled: history-writable; clicked => { recent-action(true); } }
-                            if recent-enabled: Button { text: "Clear recents"; enabled: history-writable; clicked => { recent-action(false); } }
+                        width: parent.width; height: parent.height;
+                        padding: 14px; spacing: 8px;
+                        Text {
+                            text: "Quick access"; color: Theme.ink;
+                            font-size: 15px * Theme.text-scale; font-weight: 650;
                         }
                         HorizontalLayout {
+                            alignment: start; spacing: 6px;
+                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: recent-enabled; enabled: history-writable; clicked => { recent-action(true); } }
+                            if recent-enabled: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
                             Button {
                                 text: launcher-enabled ? "Launcher" : "Enable launcher";
                                 enabled: history-writable;
@@ -751,13 +880,19 @@ export component SearchBar inherits Window {
                                 }
                             }
                         }
+                        if quick-items.length == 0: Text {
+                            text: "Pin a folder from a search result to keep it here.";
+                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                        }
                         quick-list := ListView {
+                            vertical-stretch: 1;
                             accessible-role: list; accessible-label: "Pinned folders and recent files";
                             for item[index] in quick-items: HorizontalLayout {
                                 height: 34px * Theme.text-scale;
                                 spacing: 5px;
                                 Button {
                                     text: item.label; active: quick-selected == index;
+                                    min-width: 112px; preferred-width: 200px;
                                     accessible-name: (item.pinned ? "Pinned folder " : "Recent file ") + item.path;
                                     clicked => { quick-action(index, false); }
                                 }
@@ -771,16 +906,13 @@ export component SearchBar inherits Window {
                                 }
                             }
                         }
-                        if quick-items.length == 0: Text {
-                            text: "Pin a folder from a search result for quick access.";
-                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
-                        }
                     }
                     VerticalLayout {
                         visible: launcher-view;
-                        padding: 8px; spacing: 5px;
+                        width: parent.width; height: parent.height;
+                        padding: 14px; spacing: 8px;
                         HorizontalLayout {
-                            spacing: 5px;
+                            alignment: start; spacing: 6px;
                             Button {
                                 text: launcher-enabled ? "Turn off launcher" : "Enable launcher";
                                 enabled: history-writable;
@@ -796,12 +928,14 @@ export component SearchBar inherits Window {
                             font-size: 12px * Theme.text-scale; accessible-live-region: polite;
                         }
                         launcher-list := ListView {
+                            vertical-stretch: 1;
                             accessible-role: list; accessible-label: "Launcher results";
                             for item[index] in launcher-items: HorizontalLayout {
                                 height: 34px * Theme.text-scale;
                                 spacing: 5px;
                                 Button {
                                     text: item.title; active: launcher-selected == index;
+                                    min-width: 112px; preferred-width: 200px;
                                     accessible-name: item.title + ", " + item.description;
                                     clicked => { launch-item(index); }
                                 }
@@ -813,6 +947,7 @@ export component SearchBar inherits Window {
                         }
                     }
                     if search-results.length == 0 && !quick-view && !launcher-view: VerticalLayout {
+                        width: parent.width; height: parent.height;
                         alignment: center; padding: 14px; spacing: 8px;
                         if query == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
                             alignment: center;
@@ -920,6 +1055,7 @@ export component SearchBar inherits Window {
 
             HorizontalLayout {
                 visible: revealed-path != "";
+                height: revealed-path == "" ? 0px : max(32px, 34px * Theme.text-scale);
                 spacing: 8px;
                 Rectangle {
                     height: 30px * Theme.text-scale;
@@ -947,55 +1083,23 @@ export component SearchBar inherits Window {
                 Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
-            HorizontalLayout {
+            if has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != ""): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: status-text != "" && !searching && !failed ? status-text :
                         result-position != "" ? result-position + (wide && show-shortcuts ? "     ↑ ↓  Select     Enter  Open" : "") :
-                        wide && show-shortcuts ? hotkey-hint + "  Show search     ↑ ↓  Select     Enter  Open" : "";
+                        wide && show-shortcuts && hotkey-hint != "" ? hotkey-hint + "  Show search" : "";
                     color: failed ? Theme.danger : Theme.muted;
                     accessible-live-region: polite;
                     accessible-label: selection-announcement != "" && status-text == "" ? selection-announcement : self.text;
                     font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
-                Button { text: "Open containing folder"; enabled: has-selection; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
-                Button { text: "Open"; primary: true; enabled: has-selection; clicked => { result-opened(detail.id); input.focus-input(); } }
+                if has-selection: Button { text: "Open containing folder"; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
+                if has-selection: Button { text: "Open"; primary: true; clicked => { result-opened(detail.id); input.focus-input(); } }
             }
 
             if coverage != "": Rectangle { height: 1px; background: Theme.line; }
             if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
-            HorizontalLayout {
-                visible: shortcut-open;
-                spacing: 8px;
-                Rectangle {
-                    height: 30px * Theme.text-scale;
-                    horizontal-stretch: 1;
-                    background: Theme.surface;
-                    border-color: shortcut-edit.has-focus ? Theme.accent : Theme.line;
-                    border-width: shortcut-edit.has-focus ? 2px : 1px;
-                    shortcut-edit := TextInput {
-                        x: 8px; width: parent.width - 16px; height: parent.height;
-                        enabled: shortcut-open;
-                        single-line: true; vertical-alignment: center;
-                        text <=> shortcut-value;
-                        color: Theme.ink; font-size: 13px * Theme.text-scale;
-                        selection-background-color: Theme.accent;
-                        selection-foreground-color: Theme.action-ink;
-                        accessible-role: text-input;
-                        accessible-label: "Global shortcut";
-                        key-pressed(event) => {
-                            if event.text == Key.Return { save-shortcut(shortcut-value); return accept; }
-                            if event.text == Key.Escape { shortcut-open = false; input.focus-input(); return accept; }
-                            return reject;
-                        }
-                    }
-                }
-                Button { text: "Save shortcut"; enabled: shortcut-open; clicked => { save-shortcut(shortcut-value); } }
-            }
-            if shortcut-open && shortcut-status != "": Text {
-                text: shortcut-status; color: shortcut-failed ? Theme.danger : Theme.muted;
-                font-size: 12px * Theme.text-scale; wrap: word-wrap;
-            }
             if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
             if folders-open && !needs-folder: VerticalLayout {
                 spacing: 4px;
@@ -1030,7 +1134,9 @@ export component SearchBar inherits Window {
             if coverage != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: coverage; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    text: coverage-summary == "" ? coverage : coverage-summary;
+                    color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide;
+                    horizontal-stretch: 1; vertical-alignment: center;
                     accessible-live-region: polite;
                     accessible-label: scope-announcement == "" ? coverage : scope-announcement;
                 }

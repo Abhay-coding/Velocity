@@ -431,6 +431,7 @@ fn main() -> VelocityResult<()> {
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
+    query_help::wire(&ui);
     query_help::update(&ui, "");
     if temporary {
         ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
@@ -828,6 +829,7 @@ fn main() -> VelocityResult<()> {
                 }
                 let coverage = coverage_text(&status);
                 if ui.get_coverage() != coverage.as_str() {
+                    ui.set_coverage_summary(coverage.lines().next().unwrap_or_default().into());
                     ui.set_coverage(coverage.into());
                 }
                 if ui.get_index_paused() != status.paused {
@@ -1202,11 +1204,22 @@ fn configure_shortcut(
             Some(registration)
         }
         Err(err) => {
-            ui.set_hotkey_hint("Shortcut unavailable".into());
-            ui.set_shortcut_status(shortcut_error(&err).into());
-            ui.set_shortcut_failed(true);
-            ui.invoke_open_shortcut_settings();
-            None
+            tracing::warn!(shortcut = %chosen, %err, "Could not register the preferred shortcut");
+            let fallback = [configured, "Alt+Space", "Ctrl+Shift+Space"]
+                .into_iter()
+                .filter(|candidate| !candidate.eq_ignore_ascii_case(&chosen))
+                .find_map(|key| register_shortcut(ui, key, placement).ok().map(|registration| (key, registration)));
+            if let Some((key, registration)) = fallback {
+                ui.set_shortcut_value(key.into());
+                ui.set_hotkey_hint(key.into());
+                ui.set_shortcut_status(format!("Using {key}. Choose another shortcut here if you prefer.").into());
+                Some(registration)
+            } else {
+                ui.set_hotkey_hint("".into());
+                ui.set_shortcut_status(shortcut_error(&err).into());
+                ui.set_shortcut_failed(true);
+                None
+            }
         }
     };
     let active = Rc::new(RefCell::new(registration));
@@ -1243,6 +1256,9 @@ fn configure_shortcut(
 }
 
 fn shortcut_error(err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::InvalidInput {
+        return "Use a modifier followed by a key, for example Alt+Space or Ctrl+Shift+F9.".into();
+    }
     match err.raw_os_error() {
         Some(1409) => "That shortcut is already in use. Choose another combination.".into(),
         _ => format!("Windows could not register the shortcut. {err}"),
