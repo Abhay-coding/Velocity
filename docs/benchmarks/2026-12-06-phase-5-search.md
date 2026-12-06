@@ -45,7 +45,18 @@ Folder restart took 1,474 ms on the unchanged corpus and 1,422 ms after an offli
 
 The NTFS trial records snapshot decode, projection, scope validation and publication of the first searchable root separately. It can use the most recently recorded path in opt-in recents to prioritize validation of an already-configured whole-volume root. The first restored root becomes searchable after validation. A unit test passed for case-insensitive ordering, an out-of-scope recent path and a configured subfolder.
 
-The disposable two-volume acceptance fixture includes an alternating warm-open comparison, an offline rename and a query for a path whose directory access was revoked while closed. The Windows session lacked an administrator token and the elevation request was canceled, so NTFS timing and the revoked-directory check remain pending. The immediately-after-login and post-edit physical hotkey-to-open checks also remain pending. The fixture measures provider startup through opening a file handle.
+The elevated two-volume NTFS fixture passed snapshot persistence, offline rename, ACL revocation and independent recovery. The query for the revoked path returned no cached result while sampling searchable startup snapshots or after initialization. The replacement-volume check also passed.
+
+| NTFS provider measurement | Configured order median | Recent root first median |
+| --- | ---: | ---: |
+| First searchable root | 14.39 ms | 10.75 ms |
+| First open of the file on the second configured root | 14.81 ms | 10.95 ms |
+
+The comparison used six alternating trials per mode on two disposable 128 MiB volumes. The result ranges overlapped. The offline rename took 6.76 ms from provider start to first open. The run after revoking access opened a readable file on the other root in 8.32 ms. These samples measure provider startup through opening a file handle.
+
+A separate desktop runner sends Ctrl+Shift+F9 through Windows, types the fixture name, presses Enter, and verifies that Velocity opens the exact path. On the development host with the folder backend, it took 542 ms on the unchanged fixture and 678 ms after an offline rename. On the elevated host, the shortcut opened the exact file 353.5 ms after an offline rename and NTFS snapshot restore. That restore spent 103 µs decoding, 84 µs projecting, and 1,410 µs validating access. The first searchable root was published in 2,289 µs. The same desktop runner opened the seed file in 340.3 ms on the initial NTFS build.
+
+The standalone build also passed an automatic sign-in run after reboot in the Windows 11 IoT Enterprise LTSC evaluation guest (build 26100.1742), using the standard account, the folder backend and software rendering. The shortcut-to-open time was 5,965.6 ms at sign-in and 5,495.3 ms on the subsequent offline-rename pass. The first searchable root appeared 66.1 ms and 57.9 ms after provider start, respectively. The sign-in task reached its first shortcut 260.8 seconds after Explorer started in the software-emulated guest. This records the fresh-sign-in flow with its automation and emulation delay. Stopwatch timing starts at shortcut injection, after that delay.
 
 ## Reproduce
 
@@ -60,4 +71,8 @@ $corpus = Join-Path $PWD 'target/roadmap-typing-million'
 ./tools/typing-during-rebuild.ps1 -Entries 1000000 -Trials 12 -ExistingRoot $corpus -CompareCount
 # Run from an elevated Windows PowerShell session.
 ./tools/verify-ntfs-snapshot.ps1 -Persistence
+cargo build --locked --release -p velocity-ui
+./tools/verify-ntfs-snapshot.ps1 -WarmDesktopExecutable target/release/velocity-ui.exe
 ```
+
+For a fresh-sign-in check, build the standalone executable with `cargo rustc --release --locked --no-default-features -p velocity-ui --bin velocity-ui -- -C target-feature=+crt-static`. Run `tools/verify-warm-launch.ps1` with `-Pass Seed` in a disposable guest using a writable fixture root and a private stage. Use `-Renderer winit-software` in a guest without GPU acceleration. Run it again with `-Pass Logon` from that account's sign-in task using the same executable, root, and stage. The receipt includes the time between Explorer startup and the shortcut. Use `-Pass Offline` for the rename and relaunch check.
