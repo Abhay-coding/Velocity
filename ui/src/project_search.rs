@@ -143,6 +143,7 @@ pub(crate) fn wire(
             return;
         };
         ui.set_saved_confirmation("".into());
+        ui.invoke_close_saved_panel();
         set_scope(&ui, &load_scope, search.scope.clone());
         ui.set_visual_filters(search.filters.as_str().into());
         ui.invoke_restore_search(search.query.as_str().into(), kind_index(search.kind));
