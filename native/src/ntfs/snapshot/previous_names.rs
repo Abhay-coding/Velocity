@@ -224,12 +224,11 @@ impl PreviousNames {
                 let target = &name.target;
                 if terms
                     .iter()
-                    .all(|term| term.matches(&target.name_key, &target.path_key, false))
+                    .all(|term| term.matches(target))
                     || !terms.iter().all(|term| {
                         term.matches_previous_name(
                             &name.old_key,
-                            &target.name_key,
-                            &target.path_key,
+                            target,
                         )
                     })
                     || !name.is_accessible(root, serial)
@@ -362,14 +361,12 @@ mod tests {
         let terms = Term::parse("second ext:pdf").unwrap();
         assert!(terms.iter().all(|term| term.matches_previous_name(
             "second.txt",
-            &current.entry.name_key,
-            &current.entry.path_key
+            &current.entry
         )));
         let terms = Term::parse("second ext:txt").unwrap();
         assert!(!terms.iter().all(|term| term.matches_previous_name(
             "second.txt",
-            &current.entry.name_key,
-            &current.entry.path_key
+            &current.entry
         )));
 
         // Reuse still retires the alias if the new occupant was deleted before publication.

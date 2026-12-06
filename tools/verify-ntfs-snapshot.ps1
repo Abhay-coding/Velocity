@@ -1,4 +1,9 @@
-param([switch]$Journal, [switch]$Desktop, [switch]$Persistence)
+param(
+    [switch]$Journal,
+    [switch]$Desktop,
+    [switch]$Persistence,
+    [string]$WarmDesktopExecutable
+)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -134,6 +139,13 @@ try {
             if ($LASTEXITCODE) { throw "NTFS catch-up acceptance exited with code $LASTEXITCODE." }
         }
         if ($Desktop) { Test-DesktopJournal $roots[1] $stage }
+        if ($WarmDesktopExecutable) {
+            $warm = Join-Path $stage 'warm-desktop'
+            $runner = Join-Path $PSScriptRoot 'verify-warm-launch.ps1'
+            foreach ($pass in 'Seed', 'Offline') {
+                & $runner -Executable $WarmDesktopExecutable -FixtureRoot $roots[1] -Stage $warm -Pass $pass -Ntfs
+            }
+        }
         if ($Persistence) {
             $env:VELOCITY_NTFS_TRUSTEE = '*' + $identity.User.Value
             $env:VELOCITY_NTFS_CACHE = Join-Path $stage 'cache'

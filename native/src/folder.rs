@@ -108,8 +108,22 @@ fn skip_entry(file_type: FileType, path: &Path) -> bool {
 }
 
 pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool) -> Arc<Entry> {
+    entry_with_parent_key(parent, None, name, is_directory)
+}
+
+fn entry_with_parent_key(
+    parent: &Arc<Path>,
+    normalized_parent: Option<&Arc<str>>,
+    name: OsString,
+    is_directory: bool,
+) -> Arc<Entry> {
     let name_key = name.to_string_lossy().to_lowercase();
-    let path_key = path_key(&parent.join(&name));
+    let path_key = normalized_parent
+        .filter(|_| !name_key.contains('\\'))
+        .map_or_else(
+            || crate::path_key::PathKey::Full(path_key(&parent.join(&name))),
+            |prefix| crate::path_key::PathKey::Shared(prefix.clone()),
+        );
     Arc::new(Entry {
         parent: parent.clone(),
         name,
@@ -117,6 +131,14 @@ pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool)
         path_key,
         is_directory,
     })
+}
+
+fn normalized_parent_key(parent: &Path) -> Arc<str> {
+    let mut key = path_key(parent);
+    if !key.ends_with('/') {
+        key.push('/');
+    }
+    key.into()
 }
 
 pub(crate) fn path_key(path: &Path) -> String {
@@ -151,7 +173,7 @@ pub(crate) fn reconcile_files(
     paths: &HashSet<PathBuf>,
     cancelled: impl Fn() -> bool,
 ) -> Option<Vec<Arc<Entry>>> {
-    let mut replacements = HashMap::new();
+    let mut replacements: HashMap<String, HashMap<String, Option<Arc<Entry>>>> = HashMap::new();
     for relative in paths {
         if cancelled() {
             return None;
@@ -187,30 +209,34 @@ pub(crate) fn reconcile_files(
                 if matches.next().is_some() {
                     return None;
                 }
-                Some(make_entry(&Arc::from(parent), entry.file_name(), false))
+                let key = normalized_parent_key(parent);
+                Some(entry_with_parent_key(&Arc::from(parent), Some(&key), entry.file_name(), false))
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             _ => return None,
         };
-        if replacements.insert(path_key(&path), replacement).is_some() {
+        let normalized = path_key(&path);
+        let (directory, name) = crate::path_key::split(&normalized);
+        if replacements.entry(directory.to_owned()).or_default().insert(name.to_owned(), replacement).is_some() {
             return None;
         }
     }
     let mut matched = HashSet::new();
-    let mut updated = Vec::with_capacity(previous.len().saturating_add(replacements.len()));
+    let mut updated = Vec::with_capacity(previous.len().saturating_add(paths.len()));
     for (index, entry) in previous.iter().enumerate() {
         if index.is_multiple_of(4096) && cancelled() {
             return None;
         }
-        if replacements.contains_key(&entry.path_key) {
-            if entry.is_directory || !matched.insert(entry.path_key.as_str()) {
+        let (directory, name) = entry.path_key.directory_and_name(&entry.name_key);
+        if replacements.get(directory).is_some_and(|files| files.contains_key(name)) {
+            if entry.is_directory || !matched.insert((directory, name)) {
                 return None;
             }
         } else {
             updated.push(entry.clone());
         }
     }
-    for entry in replacements.into_values().flatten() {
+    for entry in replacements.into_values().flat_map(HashMap::into_values).flatten() {
         let position = updated
             .binary_search_by(|other| crate::compare_entries(other, &entry))
             .unwrap_or_else(|position| position);
@@ -289,6 +315,7 @@ pub(crate) fn scan(
     }
     let mut pending = vec![(Arc::<Path>::from(root), root_entries)];
     while let Some((parent, children)) = pending.pop() {
+        let key = normalized_parent_key(&parent);
         for child in children {
             if cancelled() {
                 return coverage;
@@ -326,7 +353,7 @@ pub(crate) fn scan(
                     }
                 }
             }
-            entries.push(make_entry(&parent, child.file_name(), file_type.is_dir()));
+            entries.push(entry_with_parent_key(&parent, Some(&key), child.file_name(), file_type.is_dir()));
             coverage.entries += 1;
             if coverage.entries.is_multiple_of(256) {
                 progress(coverage.entries);

@@ -1,5 +1,4 @@
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
-import { UiverseWaveInput } from "uiverse-wave-input.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
 export global Theme {
@@ -56,6 +55,7 @@ component Button inherits Rectangle {
     accessible-action-default => { if enabled { clicked(); } }
 
     caption := Text {
+        x: 8px; width: max(0px, parent.width - 16px);
         text: root.text;
         color: !root.enabled ? Theme.muted : root.primary ? Theme.action-ink :
             root.active ? Theme.accent : Theme.ink;
@@ -63,6 +63,7 @@ component Button inherits Rectangle {
         font-weight: root.primary || root.active ? 650 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
         accessible-role: none;
     }
 
@@ -90,6 +91,64 @@ component Button inherits Rectangle {
             }
             return reject;
         }
+    }
+}
+
+component SearchInput inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    out property <bool> input-focused: field.has-focus;
+    callback edited();
+    callback key-pressed(KeyEvent) -> EventResult;
+
+    height: max(44px, 40px * Theme.text-scale);
+    min-width: 0px;
+    preferred-width: 600px;
+    max-width: 600px;
+    horizontal-stretch: 1;
+    border-radius: 7px;
+    border-width: field.has-focus ? 2px : 1px;
+    border-color: field.has-focus ? Theme.accent : Theme.line;
+    background: Theme.surface;
+    clip: true;
+    forward-focus: field;
+
+    public function focus-input() { field.focus(); }
+    public function select-all() { field.select-all(); }
+    public function move-to-end() { field.set-selection-offsets(text.character-count, text.character-count); }
+
+    Path {
+        x: 12px; y: (parent.height - self.height) / 2;
+        width: 18px; height: 18px;
+        viewbox-width: 20; viewbox-height: 20;
+        commands: "M 14 8 A 6 6 0 1 1 2 8 A 6 6 0 1 1 14 8 M 12.5 12.5 L 18 18";
+        stroke: Theme.muted; stroke-width: 1.5px; fill: transparent;
+    }
+    if text == "": Text {
+        x: 38px; width: max(0px, parent.width - 50px); height: parent.height;
+        text: "Search files and folders"; color: Theme.muted; overflow: elide;
+        font-size: 15px * Theme.text-scale; vertical-alignment: center;
+        accessible-role: none;
+    }
+    field := TextInput {
+        x: 38px;
+        width: max(0px, parent.width - self.x - (root.text == "" ? 12px : clear-button.width + 12px));
+        height: parent.height;
+        single-line: true; vertical-alignment: center;
+        color: Theme.ink; font-size: 15px * Theme.text-scale;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.action-ink;
+        accessible-role: text-input;
+        accessible-label: "Search files and folders";
+        edited => { root.edited(); }
+        key-pressed(event) => { return root.key-pressed(event); }
+    }
+    clear-button := Button {
+        x: parent.width - self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        width: self.min-width; height: self.min-height;
+        visible: root.text != ""; enabled: self.visible;
+        text: "Clear"; quiet: true;
+        clicked => { root.text = ""; root.edited(); field.focus(); }
     }
 }
 
@@ -138,7 +197,7 @@ struct SuggestionHighlights {
 }
 
 struct SavedSearchItem {
-    query: string,
+    title: string,
     scope_label: string,
 }
 
@@ -175,6 +234,43 @@ component QueryActions inherits ScrollView {
     }
 }
 
+component SearchField inherits Rectangle {
+    in-out property <string> text <=> field.text;
+    in property <string> label;
+    in property <string> placeholder;
+    callback submitted();
+    callback dismissed();
+
+    min-width: 80px;
+    min-height: max(32px, 30px * Theme.text-scale);
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: field.has-focus ? 2px : 1px;
+    border-color: field.has-focus ? Theme.accent : Theme.line;
+    background: Theme.canvas;
+    forward-focus: field;
+    public function edit() { field.focus(); field.select-all(); }
+
+    if text == "": Text {
+        x: 9px; width: max(0px, parent.width - 18px); height: parent.height;
+        text: root.placeholder; color: Theme.muted; overflow: elide;
+        font-size: 13px * Theme.text-scale; vertical-alignment: center;
+        accessible-role: none;
+    }
+    field := TextInput {
+        x: 9px; width: max(0px, parent.width - 18px); height: parent.height;
+        single-line: true; vertical-alignment: center;
+        color: Theme.ink; font-size: 13px * Theme.text-scale;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+        accessible-role: text-input; accessible-label: root.label;
+        key-pressed(event) => {
+            if event.text == Key.Return { root.submitted(); return accept; }
+            if event.text == Key.Escape { root.dismissed(); return accept; }
+            return reject;
+        }
+    }
+}
+
 struct SearchResultItem {
     suggested: bool,
     match_note: string,
@@ -187,7 +283,26 @@ struct SearchResultItem {
     is_directory: bool,
 }
 
-struct FolderItem { path: string, status: string, paused: bool }
+struct FolderItem {
+    path: string,
+    status: string,
+    paused: bool,
+    skipped: bool,
+    scanning: bool,
+    needs-retry: bool,
+}
+
+struct CalendarDay {
+    value: string,
+    label: string,
+    description: string,
+    current-month: bool,
+    today: bool,
+    selected: bool,
+    endpoint: bool,
+}
+
+struct CalendarWeek { days: [CalendarDay] }
 
 component EntryIcon inherits Path {
     in property <bool> folder;
@@ -231,17 +346,39 @@ export component SearchBar inherits Window {
     in property <bool> recent-enabled;
     in property <bool> history-writable;
     in property <string> quick-message;
-    out property <bool> quick-view: native-backend && query == "" && project-scope == "" && !needs-folder;
+    out property <bool> quick-view: native-backend && query == "" && visual-filters == "" && project-scope == "" && !needs-folder;
     property <int> quick-selected: -1;
     changed quick-items => { quick-selected = -1; }
-    changed query => { quick-selected = -1; }
+    changed query => { quick-selected = -1; saved-confirmation = ""; }
     in property <string> saved-message;
+    in-out property <string> saved-confirmation;
     in property <bool> save-search-enabled: true;
     property <bool> saved-open;
-    property <bool> syntax-open;
+    property <bool> show-saved-panel: native-backend && !needs-folder && !launcher-view && saved-open;
+    property <length> saved-panel-width: 300px;
+    property <length> saved-panel-limit: 520px;
+    property <length> saved-panel-size: clamp(saved-panel-width, 264px, saved-panel-limit);
+    property <bool> filters-open;
+    property <string> filter-kind;
+    property <string> filter-label;
+    property <string> filter-value;
+    property <bool> calendar-open;
+    property <bool> date-entry-open;
+    property <length> calendar-space: 400px;
+    in property <[CalendarWeek]> calendar-weeks;
+    in property <string> calendar-month;
+    in property <string> calendar-value;
+    in property <string> calendar-summary;
+    callback calendar-requested();
+    callback calendar-move-month(int);
+    callback calendar-select(string);
+    in-out property <string> filter-error;
+    callback apply-search-filter(string, string);
     in property <[QueryAction]> query-filters: [];
+    in property <[QueryAction]> visual-filter-actions: [];
+    in-out property <string> visual-filters;
+    property <int> active-filter-count: visual-filter-actions.length + query-filters.length + (project-scope == "" ? 0 : 1);
     in property <[QueryAction]> operator-suggestions: [];
-    in property <[QueryAction]> operator-menu: [];
     in property <string> syntax-hint;
     in property <string> translated-query;
     in property <string> translation-note;
@@ -253,6 +390,7 @@ export component SearchBar inherits Window {
     in property <bool> search-retry;
     in property <string> status-text;
     in property <string> coverage;
+    in property <string> coverage-summary;
     in property <string> event-coverage;
     in property <bool> native-backend;
     in property <bool> needs-folder;
@@ -264,8 +402,16 @@ export component SearchBar inherits Window {
     in property <string> setup-message;
     in property <[FolderItem]> folder-roots;
     property <bool> folders-open;
+    property <length> folder-tray-height;
+    property <length> folder-tray-limit: 268px;
+    property <length> folder-row-height: max(42px, 38px * Theme.text-scale);
+    property <length> folder-tray-default: 22px + max(34px, 32px * Theme.text-scale)
+        + min(2, folder-roots.length) * folder-row-height;
+    property <length> folder-tray-size: min(folder-tray-limit,
+        folder-tray-height > 0px ? folder-tray-height : folder-tray-default);
     in property <string> backend-name;
     in property <bool> index-paused;
+    in property <bool> low-impact-indexing;
     in property <bool> index-needs-retry;
     in property <bool> index-scanning;
     in property <bool> index-command-pending;
@@ -279,21 +425,27 @@ export component SearchBar inherits Window {
     in property <int> page-selection;
     in-out property <int> result-filter;
     property <string> query;
+    out property <string> query-text: query;
     property <int> selected: -1;
     property <length> row-height: (wide ? 36px : 40px) * Theme.text-scale;
-    property <bool> index-controls-expanded;
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
-    changed width => { wide = self.width >= 780px; }
-    changed height => { show-shortcuts = self.height >= 470px; }
+    changed width => {
+        wide = self.width >= 780px;
+        saved-panel-limit = clamp(self.width - 430px, 264px, 520px);
+    }
+    changed height => {
+        show-shortcuts = self.height >= 470px;
+        folder-tray-limit = clamp(self.height * 0.42, 108px, 440px);
+        calendar-space = clamp(self.height - 240px, 142px, 400px);
+    }
     property <bool> has-selection: selected >= 0 && selected < search-results.length;
-    property <bool> split-toolbar: !wide && Theme.text-scale >= 1.5;
-    property <bool> empty-query: (query != "" || project-scope != "") && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
+    property <bool> empty-query: (query != "" || visual-filters != "" || project-scope != "") && !searching && !needs-folder && search-results.length == 0 && (result-summary != "" || failed);
     out property <string> empty-action: !native-backend && search-retry && !searching ? "Retry" : !empty-query ? "" :
         result-filter != 0 && (!failed || !search-retry) ? "Clear type filter" :
         native-backend && empty-retry-root >= 0 && !index-paused && (!failed || search-retry) ? "Retry unavailable folder" :
         native-backend && (empty-skipped-root || empty-paused-root) && !failed ? "Manage folders" :
-        !failed ? "Edit search" : "";
+        !failed ? (query == "" && visual-filters != "" ? "Edit filters" : "Edit search") : "";
     out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", suggested: false, match_note: "", path: "", location: "", size: "", modified: "", is_directory: false};
     property <bool> path-open;
     out property <string> revealed-path: path-open && has-selection ? detail.path : "";
@@ -327,26 +479,58 @@ export component SearchBar inherits Window {
     callback details-requested(int);
     callback retry-requested();
     callback pause-requested();
+    callback toggle-low-impact();
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
+    public function collapse-folder-tray() { folders-open = false; }
+    public function close-saved-panel() { saved-open = false; input.focus-input(); }
     out property <bool> query-focused: input.input-focused;
     public function recover-empty() {
         if empty-action == "Clear type filter" { filter-requested(0); }
         else if empty-action == "Retry unavailable folder" && !index-command-pending { root-action(empty-retry-root, false); }
         else if empty-action == "Retry" && !index-command-pending { retry-requested(); }
         else if empty-action == "Manage folders" { folders-open = true; }
+        else if empty-action == "Edit filters" { filters-open = true; }
         else if empty-action == "Edit search" { input.select-all(); }
         input.focus-input();
     }
-    public function open-shortcut-settings() { shortcut-open = true; shortcut-edit.focus(); }
+    public function open-shortcut-settings() {
+        shortcut-open = true;
+        filter-kind = "";
+        filters-open = false;
+        if !wide { saved-open = false; }
+    }
+    function close-shortcut-settings() { shortcut-open = false; input.focus-input(); }
+    function open-filter(kind: string, label: string) {
+        filter-kind = kind;
+        filter-label = label;
+        filter-value = "";
+        filter-error = "";
+        calendar-open = false;
+        date-entry-open = false;
+        if !wide { saved-open = false; }
+        shortcut-open = false;
+    }
+    function close-filter() { filter-kind = ""; calendar-open = false; date-entry-open = false; input.focus-input(); }
+    public function submit-filter(kind: string, value: string) { apply-search-filter(kind, value); }
     public function refresh-search() { search-requested(query, false); }
-    public function refresh-live-results() { if query != "" || project-scope != "" { search-requested(query, true); } }
+    public function refresh-live-results() { if query != "" || visual-filters != "" || project-scope != "" { search-requested(query, true); } }
+    public function restore-filters(expression: string) {
+        visual-filters = expression;
+        filters-open = false;
+        restore-search(query, result-filter);
+    }
+    function apply-translation() {
+        query = "";
+        restore-filters(translated-query);
+    }
+    function resize-folder-tray(height: length) { folder-tray-height = clamp(height, 108px, folder-tray-limit); }
+    function resize-saved-panel(width: length) { saved-panel-width = clamp(width, 264px, saved-panel-limit); }
     public function restore-search(text: string, kind: int) {
         query = text;
         result-filter = kind;
-        saved-open = false;
-        syntax-open = false;
+        filter-kind = "";
         refresh-search();
         input.focus-input();
         input.move-to-end();
@@ -431,18 +615,15 @@ export component SearchBar inherits Window {
                         commands: "M 1 3 H 5.5 L 10 13 L 14.5 3 H 19 L 12 17 H 8 Z";
                     }
                 }
-                input := UiverseWaveInput {
+                input := SearchInput {
                     text <=> query;
-                    text-color: Theme.ink;
-                    label-color: Theme.muted;
-                    line-color: Theme.high-contrast ? Theme.ink : dark ? #6a89a7 : #7e91a4;
-                    focus-color: Theme.high-contrast || dark ? Theme.accent : #5264ae;
-                    selection-foreground: Theme.action-ink;
-                    text-scale: Theme.text-scale;
-                    reduce-motion: Theme.reduce-motion;
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
-                        if event.text == Key.Escape { escape-pressed(); return accept; }
+                        if event.text == Key.Escape {
+                            if show-saved-panel { close-saved-panel(); }
+                            else { escape-pressed(); }
+                            return accept;
+                        }
                         if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
                             scope-requested(-1); return accept;
                         }
@@ -477,7 +658,7 @@ export component SearchBar inherits Window {
                             if needs-folder {
                                 change-folder(-1);
                             } else if translated-query != "" {
-                                restore-search(translated-query, result-filter);
+                                apply-translation();
                             } else if has-selection {
                                 if event.modifiers.control { result-opened-folder(detail.id); }
                                 else { result-opened(detail.id); }
@@ -489,14 +670,7 @@ export component SearchBar inherits Window {
                         return reject;
                     }
                 }
-                if query != "": VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Clear";
-                        quiet: true;
-                        clicked => { query = ""; search-requested(query, false); input.focus-input(); }
-                    }
-                }
+                Rectangle { horizontal-stretch: 1; }
                 VerticalLayout {
                     alignment: center;
                     Button { text: dark ? "Light mode" : "Dark mode"; quiet: true; clicked => { dark = !dark; input.focus-input(); } }
@@ -506,7 +680,7 @@ export component SearchBar inherits Window {
                     Button {
                         text: "Shortcut"; quiet: true;
                         clicked => {
-                            if shortcut-open { shortcut-open = false; input.focus-input(); }
+                            if shortcut-open { close-shortcut-settings(); }
                             else { open-shortcut-settings(); }
                         }
                     }
@@ -514,21 +688,23 @@ export component SearchBar inherits Window {
             }
 
             HorizontalLayout {
-                spacing: 5px;
-                for label[index] in ["All", "Files", "Folders"]: Button {
-                    visible: !launcher-view;
+                spacing: 6px;
+                for label[index] in (launcher-view ? [] : ["All", "Files", "Folders"]): Button {
                     text: label;
                     filter: true;
                     active: result-filter == index;
                     clicked => { filter-requested(index); input.focus-input(); }
                 }
-                if has-selection && !split-toolbar: Button {
-                    text: "Full path";
-                    clicked => { open-path(); }
-                }
-                if native-backend && !needs-folder && !split-toolbar: Button {
-                    text: "Manage folders";
-                    clicked => { folders-open = !folders-open; }
+                if native-backend && !needs-folder && !launcher-view: Button {
+                    text: active-filter-count == 0 ? "Filters" : "Filters (" + active-filter-count + ")";
+                    filter: true; active: filters-open || active-filter-count > 0;
+                    clicked => {
+                        filters-open = !filters-open;
+                        filter-kind = "";
+                        if !wide { saved-open = false; }
+                        shortcut-open = false;
+                        if !filters-open { input.focus-input(); }
+                    }
                 }
                 Text {
                     text: searching ? "Searching…" : result-summary;
@@ -536,47 +712,192 @@ export component SearchBar inherits Window {
                     horizontal-stretch: 1; overflow: elide;
                     accessible-live-region: polite;
                 }
+                if native-backend && !needs-folder && !launcher-view: Button {
+                    text: wide || Theme.text-scale < 1.5 ? "Saved searches" : "Saved";
+                    accessible-name: "Saved searches"; filter: true; active: show-saved-panel;
+                    clicked => {
+                        if show-saved-panel { close-saved-panel(); }
+                        else {
+                            saved-open = true;
+                            saved-confirmation = "";
+                            if !wide {
+                                filters-open = false;
+                                filter-kind = "";
+                                shortcut-open = false;
+                            }
+                        }
+                    }
+                }
             }
-            if split-toolbar && (has-selection || (native-backend && !needs-folder)): HorizontalLayout {
-                spacing: 5px;
-                if has-selection: Button { text: "Full path"; clicked => { open-path(); } }
-                if native-backend && !needs-folder: Button { text: "Manage folders"; clicked => { folders-open = !folders-open; } }
+            if filters-open && !launcher-view: ScrollView {
+                height: max(40px, 38px * Theme.text-scale);
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Button { text: "File format"; active: filter-kind == "ext"; clicked => { open-filter("ext", self.text); } }
+                    Button { text: "In folder"; active: filter-kind == "in"; clicked => { open-filter("in", self.text); } }
+                    Button { text: "Exclude"; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
+                    Button { text: "Modified"; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
+                }
             }
-
-            if native-backend && !needs-folder && !launcher-view: HorizontalLayout {
+            if filters-open && filter-kind != "" && !launcher-view: VerticalLayout {
                 spacing: 5px;
-                if has-selection: Button { text: "Search here"; clicked => { scope-requested(detail.id); } }
-                Button { text: "Saved"; accessible-name: "Saved searches"; clicked => { saved-open = !saved-open; } }
-                Button { text: "Syntax"; accessible-name: "Search syntax"; clicked => { syntax-open = !syntax-open; } }
-                if project-scope != "": Button { text: "Clear scope"; clicked => { scope-requested(-1); } }
-                if project-scope != "" && wide: Text {
+                if filter-kind != "modified" || date-entry-open: HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    filter-edit := SearchField {
+                        text <=> filter-value;
+                        label: filter-label;
+                        placeholder: filter-kind == "ext" ? "Extensions, e.g. pdf, docx" :
+                            filter-kind == "in" ? "Folder name or full path" :
+                            filter-kind == "exclude" ? "Text to exclude from names" : "Date or range, e.g. YYYY-MM-DD";
+                        submitted => { submit-filter(filter-kind, filter-value); }
+                        dismissed => { close-filter(); }
+                        init => { self.edit(); }
+                        changed label => { self.edit(); }
+                    }
+                    Button { text: "Apply"; primary: true; clicked => { submit-filter(filter-kind, filter-value); } }
+                    Button { text: "Cancel"; quiet: true; clicked => { close-filter(); } }
+                }
+                if filter-kind == "ext": HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "PDF"; quiet: true; clicked => { submit-filter("ext", "pdf"); } }
+                    Button { text: "Images"; quiet: true; clicked => { submit-filter("ext", "jpg,jpeg,png,gif,webp,bmp,tif,tiff"); } }
+                    Button { text: "Word documents"; quiet: true; clicked => { submit-filter("ext", "doc,docx"); } }
+                }
+                if filter-kind == "modified": HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "Today"; quiet: true; clicked => { submit-filter("modified", "today"); } }
+                    Button { text: "Last week"; quiet: true; clicked => { submit-filter("modified", "last week"); } }
+                    Button {
+                        text: "Calendar"; active: calendar-open;
+                        clicked => {
+                            calendar-open = !calendar-open;
+                            date-entry-open = false;
+                            if calendar-open { calendar-requested(); }
+                        }
+                    }
+                    Button {
+                        text: "Type dates"; quiet: true; active: date-entry-open;
+                        clicked => { date-entry-open = !date-entry-open; calendar-open = false; }
+                    }
+                }
+                if filter-kind == "modified" && calendar-open: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 340px;
+                        height: min(calendar-space, 326px * Theme.text-scale);
+                        border-radius: 6px; background: Theme.surface; clip: true;
+                        ScrollView {
+                            width: parent.width; height: parent.height;
+                            VerticalLayout {
+                                padding: 8px; spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    Button { text: "‹"; accessible-name: "Previous month"; quiet: true; clicked => { calendar-move-month(-1); } }
+                                    Text {
+                                        text: calendar-month; color: Theme.ink;
+                                        font-size: 15px * Theme.text-scale; font-weight: 650;
+                                        horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center;
+                                        accessible-live-region: polite;
+                                    }
+                                    Button { text: "›"; accessible-name: "Next month"; quiet: true; clicked => { calendar-move-month(1); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 3px;
+                                    for name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]: Text {
+                                        horizontal-stretch: 1;
+                                        text: name; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                        horizontal-alignment: center; overflow: elide;
+                                    }
+                                }
+                                for week in calendar-weeks: HorizontalLayout {
+                                    spacing: 3px;
+                                    for day in week.days: Button {
+                                        min-width: 0px; horizontal-stretch: 1;
+                                        text: day.label;
+                                        accessible-name: day.description + (day.today ? ", today" : "");
+                                        enabled: day.current-month;
+                                        primary: day.endpoint;
+                                        filter: true; active: day.selected;
+                                        quiet: !day.today;
+                                        clicked => { calendar-select(day.value); }
+                                        if day.today && !day.endpoint: Rectangle {
+                                            x: parent.width - 8px; y: 5px; width: 3px; height: 3px;
+                                            border-radius: 2px; background: Theme.accent;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: calendar-summary; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                    wrap: word-wrap; accessible-live-region: polite;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px; alignment: end;
+                                    Button { text: "Cancel"; quiet: true; clicked => { calendar-open = false; } }
+                                    Button {
+                                        text: "Apply dates"; primary: true; enabled: calendar-value != "";
+                                        clicked => { submit-filter("modified", calendar-value); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if filter-error != "": Text {
+                    text: filter-error; color: Theme.danger; wrap: word-wrap;
+                    font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                }
+            }
+            if shortcut-open: VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    shortcut-edit := SearchField {
+                        text <=> shortcut-value;
+                        label: "Global shortcut";
+                        placeholder: "Alt+Space";
+                        submitted => { save-shortcut(shortcut-value); }
+                        dismissed => { close-shortcut-settings(); }
+                        init => { self.edit(); }
+                    }
+                    Button { text: "Save"; accessible-name: "Save shortcut"; primary: true; clicked => { save-shortcut(shortcut-value); } }
+                    Button { text: "Close"; quiet: true; clicked => { close-shortcut-settings(); } }
+                }
+                Text {
+                    text: shortcut-status == "" ? "Use a modifier plus a key, for example Ctrl+Shift+F9." : shortcut-status;
+                    color: shortcut-failed ? Theme.danger : Theme.muted;
+                    font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite;
+                }
+            }
+            if filters-open && project-scope != "" && !launcher-view: HorizontalLayout {
+                spacing: 6px;
+                Text {
                     text: "In " + project-scope;
                     color: Theme.muted; font-size: 12px * Theme.text-scale;
                     vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
                     accessible-live-region: polite;
                 }
-            }
-            if !wide && project-scope != "" && !launcher-view: Text {
-                text: "In " + project-scope; color: Theme.muted;
-                font-size: 12px * Theme.text-scale; overflow: elide;
-                accessible-live-region: polite;
-            }
-            if native-backend && has-selection && history-writable: HorizontalLayout {
-                Button { text: "Pin folder"; clicked => { pin-selected(detail.id); input.focus-input(); } }
+                Button { text: "Clear scope"; quiet: true; clicked => { scope-requested(-1); } }
             }
             if quick-message != "" && (quick-view || has-selection): Text {
                 text: quick-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
             }
-            if syntax-open || operator-suggestions.length > 0: QueryActions {
-                actions: operator-suggestions.length > 0 ? operator-suggestions : operator-menu;
+            if operator-suggestions.length > 0 && filter-kind == "" && !launcher-view: QueryActions {
+                actions: operator-suggestions;
                 applied(expression) => { restore-search(expression, result-filter); }
             }
             if syntax-hint != "": Text {
                 text: syntax-hint; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
             }
-            if query-filters.length > 0: QueryActions {
+            if filters-open && !launcher-view && visual-filter-actions.length > 0: QueryActions {
+                actions: visual-filter-actions; remove-mark: true;
+                applied(expression) => { visual-filters = expression; refresh-search(); }
+            }
+            if filters-open && !launcher-view && query-filters.length > 0: QueryActions {
                 actions: query-filters; remove-mark: true;
                 applied(expression) => { restore-search(expression, result-filter); }
             }
@@ -586,44 +907,8 @@ export component SearchBar inherits Window {
             }
             if translated-query != "": HorizontalLayout {
                 spacing: 5px;
-                Text {
-                    text: translated-query; horizontal-stretch: 1; wrap: word-wrap;
-                    font-size: 12px * Theme.text-scale; color: Theme.ink;
-                    accessible-label: "Proposed filters " + translated-query;
-                }
-                Button { text: "Apply filters"; clicked => { restore-search(translated-query, result-filter); } }
-            }
-            if saved-open: VerticalLayout {
-                spacing: 4px;
-                HorizontalLayout {
-                    Button {
-                        text: "Save this search";
-                        enabled: save-search-enabled && (query != "" || project-scope != "");
-                        clicked => { save-search(query); }
-                    }
-                }
-                if saved-message != "": Text {
-                    text: saved-message; color: Theme.danger; wrap: word-wrap;
-                    font-size: 12px * Theme.text-scale; accessible-live-region: polite;
-                }
-                if saved-searches.length > 0: ScrollView {
-                    height: min(96px * Theme.text-scale, saved-searches.length * 34px * Theme.text-scale);
-                    VerticalLayout {
-                        for item[index] in saved-searches: HorizontalLayout {
-                            spacing: 5px;
-                            Button {
-                                text: item.query == "" ? "Search this folder" : item.query;
-                                accessible-name: self.text + ", " + item.scope_label;
-                                clicked => { load-search(index); }
-                            }
-                            Text {
-                                text: item.scope_label; horizontal-stretch: 1; overflow: elide;
-                                color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center;
-                            }
-                            Button { text: "Remove"; accessible-name: "Remove " + item.query; clicked => { remove-search(index); } }
-                        }
-                    }
-                }
+                alignment: start;
+                Button { text: "Apply filters"; clicked => { apply-translation(); } }
             }
 
             if event-coverage != "": Text {
@@ -646,12 +931,14 @@ export component SearchBar inherits Window {
                 vertical-stretch: 1;
                 min-height: 0px;
                 table := Rectangle {
+                    visible: wide || !show-saved-panel;
+                    max-width: wide || !show-saved-panel ? 10000px : 0px;
                     property <length> name-column: self.width * 0.48 - 38px;
-                    property <length> header-height: wide ? 30px * Theme.text-scale : 0px;
-                    background: Theme.surface;
+                    property <length> header-height: wide && search-results.length > 0 && !quick-view && !launcher-view ? 30px * Theme.text-scale : 0px;
+                    background: quick-view && quick-items.length == 0 ? Theme.canvas : Theme.surface;
                     horizontal-stretch: 1;
                     clip: true;
-                    if wide: Rectangle {
+                    if table.header-height > 0px: Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: table.header-height;
                         background: Theme.canvas;
                         Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
@@ -659,6 +946,7 @@ export component SearchBar inherits Window {
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
                     results := ListView {
+                        visible: !quick-view && !launcher-view && search-results.length > 0;
                         y: table.header-height;
                         width: parent.width;
                         height: max(0px, parent.height - table.header-height);
@@ -734,30 +1022,52 @@ export component SearchBar inherits Window {
                         }
                     }
                     VerticalLayout {
-                        visible: quick-view;
-                        padding: 8px; spacing: 5px;
-                        HorizontalLayout {
-                            spacing: 5px;
-                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; enabled: history-writable; clicked => { recent-action(true); } }
-                            if recent-enabled: Button { text: "Clear recents"; enabled: history-writable; clicked => { recent-action(false); } }
+                        visible: quick-view && !(filters-open && filter-kind == "modified" && calendar-open);
+                        width: parent.width; height: parent.height;
+                        padding: 16px; spacing: 10px;
+                        alignment: quick-items.length == 0 ? center : start;
+                        Text {
+                            text: quick-items.length == 0 ? "Find a file or folder" : "Quick access";
+                            color: Theme.ink;
+                            font-size: (quick-items.length == 0 ? 22px : 15px) * Theme.text-scale;
+                            font-weight: 650;
+                            horizontal-alignment: quick-items.length == 0 ? center : left;
+                            wrap: word-wrap;
+                        }
+                        if quick-items.length == 0: Text {
+                            text: "Search by name, then narrow it down with Filters.";
+                            color: Theme.muted; font-size: 13px * Theme.text-scale;
+                            horizontal-alignment: center; wrap: word-wrap;
                         }
                         HorizontalLayout {
+                            alignment: quick-items.length == 0 ? center : start;
+                            spacing: 6px;
+                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: true; enabled: history-writable; clicked => { recent-action(true); } }
                             Button {
                                 text: launcher-enabled ? "Launcher" : "Enable launcher";
-                                enabled: history-writable;
+                                quiet: true; enabled: history-writable;
                                 clicked => {
                                     if launcher-enabled { restore-search(">", result-filter); }
                                     else { launcher-setting(true); }
                                 }
                             }
+                            if recent-enabled && wide: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
+                        }
+                        if recent-enabled && !wide: HorizontalLayout {
+                            alignment: quick-items.length == 0 ? center : start;
+                            Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
                         }
                         quick-list := ListView {
+                            vertical-stretch: 1;
+                            min-height: 0px;
+                            max-height: quick-items.length == 0 ? 0px : 10000px;
                             accessible-role: list; accessible-label: "Pinned folders and recent files";
                             for item[index] in quick-items: HorizontalLayout {
                                 height: 34px * Theme.text-scale;
                                 spacing: 5px;
                                 Button {
                                     text: item.label; active: quick-selected == index;
+                                    min-width: 112px; preferred-width: 200px;
                                     accessible-name: (item.pinned ? "Pinned folder " : "Recent file ") + item.path;
                                     clicked => { quick-action(index, false); }
                                 }
@@ -771,16 +1081,13 @@ export component SearchBar inherits Window {
                                 }
                             }
                         }
-                        if quick-items.length == 0: Text {
-                            text: "Pin a folder from a search result for quick access.";
-                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
-                        }
                     }
                     VerticalLayout {
                         visible: launcher-view;
-                        padding: 8px; spacing: 5px;
+                        width: parent.width; height: parent.height;
+                        padding: 14px; spacing: 8px;
                         HorizontalLayout {
-                            spacing: 5px;
+                            alignment: start; spacing: 6px;
                             Button {
                                 text: launcher-enabled ? "Turn off launcher" : "Enable launcher";
                                 enabled: history-writable;
@@ -796,12 +1103,14 @@ export component SearchBar inherits Window {
                             font-size: 12px * Theme.text-scale; accessible-live-region: polite;
                         }
                         launcher-list := ListView {
+                            vertical-stretch: 1;
                             accessible-role: list; accessible-label: "Launcher results";
                             for item[index] in launcher-items: HorizontalLayout {
                                 height: 34px * Theme.text-scale;
                                 spacing: 5px;
                                 Button {
                                     text: item.title; active: launcher-selected == index;
+                                    min-width: 112px; preferred-width: 200px;
                                     accessible-name: item.title + ", " + item.description;
                                     clicked => { launch-item(index); }
                                 }
@@ -813,8 +1122,9 @@ export component SearchBar inherits Window {
                         }
                     }
                     if search-results.length == 0 && !quick-view && !launcher-view: VerticalLayout {
+                        width: parent.width; height: parent.height;
                         alignment: center; padding: 14px; spacing: 8px;
-                        if query == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
+                        if query == "" && visual-filters == "" && project-scope == "" && !searching && !failed && !Theme.high-contrast && Theme.text-scale < 1.5: HorizontalLayout {
                             alignment: center;
                             UiverseFolderCard {
                                 height: min(224px, max(0px, table.height - table.header-height - (needs-folder ? 130px : 66px)));
@@ -863,7 +1173,149 @@ export component SearchBar inherits Window {
                     }
                 }
 
-                if wide && has-selection: Rectangle {
+                if show-saved-panel && wide: Rectangle {
+                    width: 12px;
+                    min-height: 0px;
+                    vertical-stretch: 1;
+                    horizontal-stretch: 0;
+                    accessible-role: button;
+                    accessible-label: "Resize saved searches sidebar";
+                    accessible-description: "Drag to resize or use Left and Right. Press Enter to reset the width.";
+                    accessible-action-default => { resize-saved-panel(300px); }
+                    forward-focus: sidebar-keys;
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        width: 1px; height: parent.height; background: Theme.line;
+                    }
+                    Rectangle {
+                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                        width: 3px; height: 32px; border-radius: 2px;
+                        background: sidebar-grip.has-hover || sidebar-keys.has-focus ? Theme.accent : Theme.muted;
+                    }
+                    sidebar-grip := TouchArea {
+                        property <length> grab-x;
+                        property <length> grab-width;
+                        mouse-cursor: ew-resize;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                sidebar-keys.focus();
+                                grab-x = self.absolute-position.x + self.pressed-x;
+                                grab-width = saved-panel-size;
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                resize-saved-panel(grab-width + grab-x - (self.absolute-position.x + self.mouse-x));
+                            }
+                        }
+                    }
+                    sidebar-keys := FocusScope {
+                        focus-on-click: false;
+                        key-pressed(event) => {
+                            if event.text == Key.LeftArrow { resize-saved-panel(saved-panel-size + 24px); return accept; }
+                            if event.text == Key.RightArrow { resize-saved-panel(saved-panel-size - 24px); return accept; }
+                            if event.text == Key.Return { resize-saved-panel(300px); return accept; }
+                            return reject;
+                        }
+                    }
+                }
+                if show-saved-panel: Rectangle {
+                    min-width: wide ? saved-panel-size : 0px;
+                    max-width: wide ? saved-panel-size : 10000px;
+                    horizontal-stretch: wide ? 0 : 1;
+                    background: Theme.canvas;
+                    clip: true;
+                    VerticalLayout {
+                        width: parent.width; height: parent.height;
+                        padding: 12px; spacing: 8px;
+                        HorizontalLayout {
+                            height: max(32px, 30px * Theme.text-scale);
+                            spacing: 6px;
+                            Text {
+                                text: "Saved searches"; color: Theme.ink;
+                                font-size: 15px * Theme.text-scale; font-weight: 650;
+                                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                            }
+                            Button { text: "Close"; accessible-name: "Close saved searches"; quiet: true; clicked => { close-saved-panel(); } }
+                        }
+                        if !quick-view: HorizontalLayout {
+                            height: max(34px, 32px * Theme.text-scale);
+                            alignment: start;
+                            Button {
+                                text: "Save search";
+                                primary: true;
+                                enabled: save-search-enabled && !failed && translated-query == ""
+                                    && (query != "" || visual-filters != "" || project-scope != "");
+                                clicked => { save-search(query); }
+                            }
+                        }
+                        Text {
+                            text: saved-message != "" ? saved-message :
+                                saved-confirmation != "" ? saved-confirmation :
+                                translated-query != "" ? "Apply the suggested filters before saving." :
+                                failed ? "Fix the search before saving it." :
+                                query == "" && visual-filters == "" && project-scope == "" ?
+                                    (saved-searches.length == 0 ? "No saved searches yet. Enter a search or apply a filter to save it." :
+                                        "Run a saved search below, or enter a new search to save it.") :
+                                    "Save your search text, filters, and folder to run it again later.";
+                            color: saved-message != "" ? Theme.danger : saved-confirmation != "" ? Theme.ink : Theme.muted;
+                            wrap: word-wrap;
+                            font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+                        }
+                        if saved-searches.length > 0: ListView {
+                            min-height: 0px; vertical-stretch: 1;
+                            accessible-role: list; accessible-label: "Saved searches";
+                            for item[index] in saved-searches: HorizontalLayout {
+                                height: 46px * Theme.text-scale;
+                                spacing: 6px;
+                                Rectangle {
+                                    min-width: 0px; horizontal-stretch: 1;
+                                    border-radius: 4px;
+                                    background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : Theme.surface;
+                                    border-width: saved-keys.has-focus ? 2px : 0px;
+                                    border-color: Theme.accent;
+                                    accessible-role: button;
+                                    accessible-label: "Run saved search " + item.title;
+                                    accessible-description: item.scope_label;
+                                    accessible-action-default => { load-search(index); }
+                                    HorizontalLayout {
+                                        padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                        VerticalLayout {
+                                            min-width: 0px; horizontal-stretch: 1;
+                                            Text {
+                                                text: item.title; color: Theme.ink; overflow: elide;
+                                                font-size: 13px * Theme.text-scale; font-weight: 650;
+                                                accessible-role: none;
+                                            }
+                                            Text {
+                                                text: item.scope_label; color: Theme.muted; overflow: elide;
+                                                font-size: 12px * Theme.text-scale;
+                                                accessible-role: none;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Run"; color: Theme.accent;
+                                            font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                    saved-hit := TouchArea { mouse-cursor: pointer; clicked => { load-search(index); } }
+                                    forward-focus: saved-keys;
+                                    saved-keys := FocusScope {
+                                        width: 0px; height: 0px;
+                                        key-pressed(event) => {
+                                            if event.text == Key.Return || event.text == Key.Space { load-search(index); return accept; }
+                                            return reject;
+                                        }
+                                    }
+                                }
+                                Button { text: "Remove"; quiet: true; accessible-name: "Remove saved search " + item.title; clicked => { remove-search(index); } }
+                            }
+                        }
+                    }
+                }
+
+                if wide && has-selection && !show-saved-panel: Rectangle {
                     width: 248px;
                     background: Theme.surface;
                     clip: true;
@@ -889,11 +1341,20 @@ export component SearchBar inherits Window {
                         Text {
                             text: detail.path; font-size: 13px * Theme.text-scale; color: Theme.muted; wrap: char-wrap; overflow: elide; max-height: 80px;
                         }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "Full path"; quiet: true; clicked => { open-path(); } }
+                        }
+                        if native-backend: HorizontalLayout {
+                            alignment: start; spacing: 6px;
+                            Button { text: "Search here"; quiet: true; clicked => { scope-requested(detail.id); } }
+                            if history-writable: Button { text: "Pin folder"; quiet: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
+                        }
                     }
                 }
             }
 
-            if can-load-more: HorizontalLayout {
+            if can-load-more && (wide || !show-saved-panel): HorizontalLayout {
                 alignment: end;
                 Button {
                     text: loading-next-page ? "Loading more…" : next-page-label;
@@ -918,8 +1379,18 @@ export component SearchBar inherits Window {
                 }
             }
 
+            if !wide && has-selection && !show-saved-panel: ScrollView {
+                height: max(36px, 34px * Theme.text-scale);
+                HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "Full path"; quiet: true; clicked => { open-path(); } }
+                    if native-backend: Button { text: "Search here"; quiet: true; clicked => { scope-requested(detail.id); } }
+                    if native-backend && history-writable: Button { text: "Pin folder"; quiet: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
+                }
+            }
             HorizontalLayout {
                 visible: revealed-path != "";
+                height: revealed-path == "" ? 0px : max(32px, 34px * Theme.text-scale);
                 spacing: 8px;
                 Rectangle {
                     height: 30px * Theme.text-scale;
@@ -947,101 +1418,131 @@ export component SearchBar inherits Window {
                 Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
-            HorizontalLayout {
+            if (wide || !show-saved-panel) && (has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != "")): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: status-text != "" && !searching && !failed ? status-text :
                         result-position != "" ? result-position + (wide && show-shortcuts ? "     ↑ ↓  Select     Enter  Open" : "") :
-                        wide && show-shortcuts ? hotkey-hint + "  Show search     ↑ ↓  Select     Enter  Open" : "";
+                        wide && show-shortcuts && hotkey-hint != "" ? hotkey-hint + "  Show search" : "";
                     color: failed ? Theme.danger : Theme.muted;
                     accessible-live-region: polite;
                     accessible-label: selection-announcement != "" && status-text == "" ? selection-announcement : self.text;
                     font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
-                Button { text: "Open containing folder"; enabled: has-selection; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
-                Button { text: "Open"; primary: true; enabled: has-selection; clicked => { result-opened(detail.id); input.focus-input(); } }
+                if has-selection: Button { text: "Open containing folder"; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
+                if has-selection: Button { text: "Open"; primary: true; clicked => { result-opened(detail.id); input.focus-input(); } }
             }
 
-            if coverage != "": Rectangle { height: 1px; background: Theme.line; }
+            if coverage != "" && !folders-open: Rectangle { height: 1px; background: Theme.line; }
             if index-message != "": Text { text: index-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
-            HorizontalLayout {
-                visible: shortcut-open;
-                spacing: 8px;
+            if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
+            if folders-open && !needs-folder: VerticalLayout {
+                height: folder-tray-size;
+                vertical-stretch: 0;
+                spacing: 6px;
                 Rectangle {
-                    height: 30px * Theme.text-scale;
-                    horizontal-stretch: 1;
-                    background: Theme.surface;
-                    border-color: shortcut-edit.has-focus ? Theme.accent : Theme.line;
-                    border-width: shortcut-edit.has-focus ? 2px : 1px;
-                    shortcut-edit := TextInput {
-                        x: 8px; width: parent.width - 16px; height: parent.height;
-                        enabled: shortcut-open;
-                        single-line: true; vertical-alignment: center;
-                        text <=> shortcut-value;
-                        color: Theme.ink; font-size: 13px * Theme.text-scale;
-                        selection-background-color: Theme.accent;
-                        selection-foreground-color: Theme.action-ink;
-                        accessible-role: text-input;
-                        accessible-label: "Global shortcut";
+                    height: 14px;
+                    accessible-role: button;
+                    accessible-label: "Resize folder tray";
+                    accessible-description: "Drag or press Up or Down to resize.";
+                    accessible-action-default => { resize-folder-tray(folder-tray-size < folder-tray-limit ? folder-tray-limit : folder-tray-default); }
+                    forward-focus: resize-keys;
+                    Rectangle { y: 0px; height: 1px; width: parent.width; background: Theme.line; }
+                    Rectangle {
+                        x: (parent.width - self.width) / 2; y: 5px;
+                        width: 38px; height: 3px; border-radius: 1px;
+                        background: resize-area.has-hover || resize-keys.has-focus ? Theme.accent : Theme.muted;
+                    }
+                    resize-area := TouchArea {
+                        property <length> grab-y;
+                        property <length> grab-height;
+                        mouse-cursor: ns-resize;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                resize-keys.focus();
+                                grab-y = self.absolute-position.y + self.pressed-y;
+                                grab-height = folder-tray-size;
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                resize-folder-tray(grab-height + grab-y - (self.absolute-position.y + self.mouse-y));
+                            }
+                        }
+                    }
+                    resize-keys := FocusScope {
+                        focus-on-click: false;
                         key-pressed(event) => {
-                            if event.text == Key.Return { save-shortcut(shortcut-value); return accept; }
-                            if event.text == Key.Escape { shortcut-open = false; input.focus-input(); return accept; }
+                            if event.text == Key.UpArrow { resize-folder-tray(folder-tray-size + 24px); return accept; }
+                            if event.text == Key.DownArrow { resize-folder-tray(folder-tray-size - 24px); return accept; }
                             return reject;
                         }
                     }
                 }
-                Button { text: "Save shortcut"; enabled: shortcut-open; clicked => { save-shortcut(shortcut-value); } }
-            }
-            if shortcut-open && shortcut-status != "": Text {
-                text: shortcut-status; color: shortcut-failed ? Theme.danger : Theme.muted;
-                font-size: 12px * Theme.text-scale; wrap: word-wrap;
-            }
-            if setup-message != "": Text { text: setup-message; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
-            if folders-open && !needs-folder: VerticalLayout {
-                spacing: 4px;
-                ListView {
-                    height: min(132px, folder-roots.length * 44px * Theme.text-scale);
-                    for folder[index] in folder-roots: HorizontalLayout {
-                        height: 44px * Theme.text-scale;
-                        spacing: 4px;
-                        VerticalLayout {
-                            Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
-                            Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
-                        }
-                        Button {
-                            text: folder.paused ? "Resume" : "Pause";
-                            accessible-name: self.text + " " + folder.path;
-                            enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
-                            clicked => { root-action(index, true); }
-                        }
-                        Button {
-                            text: "Retry"; accessible-name: self.text + " " + folder.path;
-                            enabled: !choosing-folder && !folder.paused && !index-paused && !index-command-pending;
-                            clicked => { root-action(index, false); }
-                        }
-                        Button { text: "Remove"; accessible-name: self.text + " " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
-                    }
-                }
                 HorizontalLayout {
-                    alignment: end;
-                    Button { text: "Add folder"; enabled: !choosing-folder; clicked => { change-folder(-1); } }
+                    height: max(34px, 32px * Theme.text-scale);
+                    spacing: 6px;
+                    Text {
+                        text: "Search folders"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 650;
+                        vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                    }
+                    Button { text: "Add folder"; primary: true; enabled: !choosing-folder; clicked => { change-folder(-1); } }
+                    Button { text: "Close"; quiet: true; clicked => { folders-open = false; input.focus-input(); } }
+                }
+                ListView {
+                    min-height: 0px;
+                    vertical-stretch: 1;
+                    accessible-role: list; accessible-label: "Search folders";
+                    for folder[index] in folder-roots: Rectangle {
+                        height: folder-row-height;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 6px;
+                            VerticalLayout {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
+                                Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
+                            }
+                            if !folder.skipped: Button {
+                                text: folder.paused ? "Resume" : "Pause"; quiet: true;
+                                accessible-name: self.text + " folder " + folder.path;
+                                enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
+                                clicked => { root-action(index, true); }
+                            }
+                            if !folder.skipped && !folder.scanning && !folder.paused: Button {
+                                text: folder.needs-retry ? "Retry" : "Reindex"; quiet: true;
+                                accessible-name: self.text + " folder " + folder.path;
+                                enabled: !choosing-folder && !index-paused && !index-command-pending;
+                                clicked => { root-action(index, false); }
+                            }
+                            Button { text: "Remove"; quiet: true; accessible-name: "Remove folder " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
+                    }
                 }
             }
             if coverage != "": HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: coverage; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    text: coverage-summary == "" ? coverage : coverage-summary;
+                    color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide;
+                    horizontal-stretch: 1; vertical-alignment: center;
                     accessible-live-region: polite;
                     accessible-label: scope-announcement == "" ? coverage : scope-announcement;
                 }
-                if native-backend && !wide: Button {
-                    text: index-controls-expanded ? "Hide actions" : "Index actions";
-                    filter: true;
-                    active: index-controls-expanded;
-                    clicked => { index-controls-expanded = !index-controls-expanded; }
+                if native-backend && !needs-folder && !folders-open: Button {
+                    text: "Manage folders"; quiet: true;
+                    clicked => { folders-open = true; }
                 }
-                if native-backend && (wide || index-controls-expanded): Button { text: index-paused ? "Resume" : "Pause"; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
-                if native-backend && (wide || index-controls-expanded): Button { text: index-needs-retry ? "Retry" : "Reindex"; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
+                if native-backend && folders-open: Button {
+                    text: low-impact-indexing ? "Low impact on" : "Low impact off";
+                    quiet: true;
+                    enabled: !choosing-folder;
+                    clicked => { toggle-low-impact(); }
+                }
+                if native-backend && folders-open: Button { text: index-paused ? "Resume all" : "Pause all"; quiet: true; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
+                if native-backend && folders-open: Button { text: index-needs-retry ? "Retry index" : "Reindex all"; quiet: true; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
             }
 
         }

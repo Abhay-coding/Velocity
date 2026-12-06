@@ -74,7 +74,7 @@ pub(crate) fn translate(
     }))
 }
 
-fn resolve_dates(text: &str, today: NaiveDate) -> Option<DateRange> {
+pub(crate) fn resolve_dates(text: &str, today: NaiveDate) -> Option<DateRange> {
     let monday =
         || today.checked_sub_days(Days::new(today.weekday().num_days_from_monday().into()));
     let month_start = || today.with_day(1);

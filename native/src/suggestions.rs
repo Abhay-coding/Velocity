@@ -32,7 +32,7 @@ pub(crate) async fn find(
         for entry in chunk {
             if !filters
                 .iter()
-                .all(|term| term.matches(&entry.name_key, &entry.path_key, entry.is_directory))
+                .all(|term| term.matches(entry))
             {
                 continue;
             }

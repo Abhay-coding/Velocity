@@ -22,8 +22,22 @@ struct SavedSearches {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedSearch {
     query: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    filters: String,
     kind: SearchKind,
     scope: Option<PathBuf>,
+}
+
+impl SavedSearch {
+    fn title(&self) -> &str {
+        if !self.query.is_empty() {
+            &self.query
+        } else if self.filters.is_empty() {
+            "Folder search"
+        } else {
+            "Filtered search"
+        }
+    }
 }
 
 impl SavedSearches {
@@ -64,10 +78,13 @@ impl SavedSearches {
                     SearchKind::Files => "Files",
                     SearchKind::Folders => "Folders",
                 };
-                SavedSearchItem {
-                    query: search.query.as_str().into(),
-                    scope_label: format!("{kind} · {location}").into(),
+                let (tokens, _) = velocity_core::query_syntax::tokenize(&search.filters);
+                let mut label = format!("{kind} · {location}");
+                for (operator, argument) in tokens.iter().filter_map(|token| token.filter()) {
+                    label.push_str(" · ");
+                    label.push_str(&operator.label(argument));
                 }
+                SavedSearchItem { title: search.title().into(), scope_label: label.into() }
             })
             .collect::<Vec<_>>();
         ui.set_saved_searches(ModelRc::new(VecModel::from(items)));
@@ -125,7 +142,10 @@ pub(crate) fn wire(
         let Some(search) = searches.searches.get(index as usize) else {
             return;
         };
+        ui.set_saved_confirmation("".into());
+        ui.invoke_close_saved_panel();
         set_scope(&ui, &load_scope, search.scope.clone());
+        ui.set_visual_filters(search.filters.as_str().into());
         ui.invoke_restore_search(search.query.as_str().into(), kind_index(search.kind));
     });
     let weak = ui.as_weak();
@@ -138,20 +158,30 @@ pub(crate) fn wire(
             return;
         }
         let query = query.trim();
-        if query.is_empty() && save_scope.borrow().is_none() {
+        let filters = ui.get_visual_filters().to_string();
+        if query.is_empty() && filters.is_empty() && save_scope.borrow().is_none() {
+            ui.set_saved_confirmation("Enter a search or apply a filter first.".into());
             return;
         }
-        let mut next = searches.borrow().clone();
-        next.remember(SavedSearch {
+        let search = SavedSearch {
             query: query.into(),
+            filters,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,
                 _ => SearchKind::All,
             },
             scope: save_scope.borrow().clone(),
-        });
-        persist(&ui, save_path.as_deref(), &searches, next);
+        };
+        let mut next = searches.borrow().clone();
+        if next.searches.contains(&search) {
+            ui.set_saved_message("".into());
+            ui.set_saved_confirmation("This search is already saved.".into());
+            return;
+        }
+        next.remember(search);
+        let confirmation = if save_path.is_some() { "Search saved." } else { "Search saved for this session." };
+        persist(&ui, save_path.as_deref(), &searches, next, confirmation);
     });
     let weak = ui.as_weak();
     ui.on_remove_search(move |index| {
@@ -159,7 +189,7 @@ pub(crate) fn wire(
         let mut next = saved.borrow().clone();
         if (index as usize) < next.searches.len() {
             next.searches.remove(index as usize);
-            persist(&ui, path.as_deref(), &saved, next);
+            persist(&ui, path.as_deref(), &saved, next, "Saved search removed.");
         }
     });
     scope
@@ -189,11 +219,14 @@ fn persist(
     path: Option<&Path>,
     saved: &RefCell<SavedSearches>,
     next: SavedSearches,
+    confirmation: &str,
 ) {
     if let Err(error) = path.map(|path| folder_setup::save(path, &next)).transpose() {
+        ui.set_saved_confirmation("".into());
         ui.set_saved_message(format!("Could not save searches. {error}").into());
     } else {
         ui.set_saved_message("".into());
+        ui.set_saved_confirmation(confirmation.into());
         next.show(ui);
         *saved.borrow_mut() = next;
     }
@@ -212,6 +245,7 @@ mod tests {
         let mut searches = SavedSearches::default();
         let search = SavedSearch {
             query: "budget".into(),
+            filters: "ext:pdf".into(),
             kind: SearchKind::Files,
             scope: Some(PathBuf::from(r"C:\Acme")),
         };

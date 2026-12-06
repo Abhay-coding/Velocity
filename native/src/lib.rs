@@ -1,8 +1,10 @@
 mod folder;
+mod indexing_priority;
 mod monitor;
 mod modified;
 #[cfg(windows)]
 pub mod ntfs;
+mod path_key;
 mod query;
 mod suggestions;
 #[cfg(windows)]
@@ -23,7 +25,7 @@ use tracing::{debug, info};
 use velocity_core::{
     index_provider::{
         async_trait, EventQuery, IndexProvider, IndexStats, IndexingProgress, ProviderCapabilities,
-        SearchQuery, SearchResult, SearchResults,
+        SearchCompletion, SearchPageCallback, SearchQuery, SearchResult, SearchResults,
     },
     VelocityError, VelocityResult,
 };
@@ -32,14 +34,22 @@ use folder::Exclusions;
 use monitor::Pending;
 use query::Term;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Entry {
     parent: Arc<Path>,
     name: OsString,
     name_key: String,
-    path_key: String,
+    path_key: path_key::PathKey,
     is_directory: bool,
 }
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.parent == other.parent && self.name == other.name && self.is_directory == other.is_directory
+    }
+}
+
+impl Eq for Entry {}
 
 impl Entry {
     fn result(&self) -> SearchResult {
@@ -153,6 +163,7 @@ pub struct NativeStatus {
     pub scanning: bool,
     pub paused: bool,
     pub searchable: bool,
+    pub background_delayed: bool,
     pub indexed_entries: usize,
     pub roots: Vec<RootCoverage>,
 }
@@ -173,10 +184,26 @@ pub struct FolderProvider {
     paused: Arc<AtomicBool>,
     pause_epoch: Arc<AtomicU64>,
     rebuild: Arc<tokio::sync::Mutex<()>>,
+    narrowed: std::sync::Mutex<Option<Narrowed>>,
+    low_impact: AtomicBool,
     stopped: tokio::sync::Notify,
     ntfs_batch_bytes: Option<usize>,
     #[cfg(windows)]
     snapshot_cache: Option<Arc<ntfs::disk::Cache>>,
+    #[cfg(windows)]
+    preferred_startup_path: Option<PathBuf>,
+}
+
+// One complete candidate set costs at most 256 KiB. Broader queries use the
+// full snapshot, so a retained set can never silently omit the next match.
+const MAX_NARROWED: usize = 65_536;
+
+struct Narrowed {
+    revision: u64,
+    scope: Option<PathBuf>,
+    kind: velocity_core::index_provider::SearchKind,
+    term: String,
+    indices: Arc<[u32]>,
 }
 
 impl FolderProvider {
@@ -231,10 +258,14 @@ impl FolderProvider {
             paused: Arc::default(),
             pause_epoch: Arc::default(),
             rebuild: Arc::default(),
+            narrowed: Default::default(),
+            low_impact: AtomicBool::new(false),
             stopped: tokio::sync::Notify::new(),
             ntfs_batch_bytes: None,
             #[cfg(windows)]
             snapshot_cache: None,
+            #[cfg(windows)]
+            preferred_startup_path: None,
         })
     }
 
@@ -254,6 +285,27 @@ impl FolderProvider {
             self.snapshot_cache = Some(Arc::new(ntfs::disk::Cache::new(directory)));
         }
         self
+    }
+
+    /// Use an existing local recent path only to order whole-volume cache
+    /// validation. It never adds a root or bypasses a scope check.
+    #[cfg(windows)]
+    pub fn with_preferred_startup_path(mut self, path: Option<PathBuf>) -> Self {
+        self.preferred_startup_path = path.filter(|path| path.is_absolute());
+        self
+    }
+
+    pub fn with_low_impact(self, enabled: bool) -> Self {
+        self.set_low_impact(enabled);
+        self
+    }
+
+    pub fn set_low_impact(&self, enabled: bool) {
+        self.low_impact.store(enabled, Ordering::Release);
+    }
+
+    pub fn low_impact(&self) -> bool {
+        self.low_impact.load(Ordering::Acquire)
     }
 
     pub fn status(&self) -> NativeStatus {
@@ -314,7 +366,7 @@ impl FolderProvider {
             if root.root == path && !root.paused { Pending::Scan } else { Pending::Clean }
         }).collect::<Vec<_>>();
         if pending.iter().any(|root| matches!(root, Pending::Scan)) {
-            self.rebuild_roots(Some(pending), false).await?;
+            self.rebuild_roots(Some(pending), false, false).await?;
         }
         Ok(())
     }
@@ -334,7 +386,7 @@ impl FolderProvider {
             })
             .collect::<Vec<_>>();
         if pending.iter().any(|root| matches!(root, Pending::Scan)) {
-            self.rebuild_roots(Some(pending), false).await?;
+            self.rebuild_roots(Some(pending), false, false).await?;
         }
         Ok(())
     }
@@ -347,6 +399,7 @@ impl FolderProvider {
         &self,
         dirty: Option<Vec<Pending>>,
         #[cfg_attr(not(windows), allow(unused_variables))] startup: bool,
+        background: bool,
     ) -> VelocityResult<()> {
         let guard = self.rebuild.clone().lock_owned().await;
         if self.stop.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
@@ -366,7 +419,11 @@ impl FolderProvider {
         let ntfs_batch_bytes = self.ntfs_batch_bytes;
         #[cfg(windows)]
         let snapshot_cache = self.snapshot_cache.clone();
+        #[cfg(windows)]
+        let preferred_startup_path = self.preferred_startup_path.clone();
+        let low_priority = self.low_impact() && background;
         tokio::task::spawn_blocking(move || {
+            let _priority = indexing_priority::Background::enter(low_priority);
             let _guard = guard;
             let cancelled =
                 || stop.load(Ordering::Acquire) || epoch.load(Ordering::Acquire) != starting_epoch;
@@ -387,7 +444,8 @@ impl FolderProvider {
             if let (true, Some(cache), Some(batch_bytes)) = (startup, snapshot_cache.as_deref(), ntfs_batch_bytes) {
                 let mut restored = HashSet::new();
                 if coverage.iter().all(|root| root.state == RootState::Scanning) {
-                    for (index, root) in roots.iter().enumerate() {
+                    for index in startup_restore_order(&roots, preferred_startup_path.as_deref()) {
+                        let root = &roots[index];
                         if cancelled() { break; }
                         if coverage[index].paused { continue; }
                         match ntfs::disk::restore(&cache.directory, root, &exclusions, batch_bytes, &restored, cancelled) {
@@ -399,15 +457,16 @@ impl FolderProvider {
                                 coverage[index] = projected;
                                 restored_indices.insert(index);
                                 if needs_save { save.insert(index); }
+                                if restored_indices.len() == 1 && !cancelled() {
+                                    publish(&state, coverage.clone(), by_root.clone(), true, true, cancelled, started);
+                                }
                             }
                             Ok(None) => {}
                             Err(error) => debug!(root = %root.display(), %error, "Could not restore NTFS snapshot"),
                         }
                     }
                 }
-                if !restored.is_empty() && !cancelled() {
-                    // A valid volume is searchable before we enumerate any
-                    // other volume whose snapshot could not be restored.
+                if restored_indices.len() > 1 && !cancelled() {
                     publish(&state, coverage.clone(), by_root.clone(), true, true, cancelled, started);
                 }
             }
@@ -570,6 +629,28 @@ impl FolderProvider {
     }
 }
 
+#[cfg(windows)]
+fn startup_restore_order(roots: &[PathBuf], preferred_path: Option<&Path>) -> Vec<usize> {
+    let mut order: Vec<_> = (0..roots.len()).collect();
+    if let Some(path) = preferred_path.map(folder::path_key) {
+        if let Some(index) = roots.iter().position(|root| {
+            root.has_root() && root.parent().is_none() && path.starts_with(&folder::path_key(root))
+        }) {
+            order[..=index].rotate_right(1);
+        }
+    }
+    order
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn recent_paths_prioritize_only_configured_whole_volumes() {
+    let roots = [PathBuf::from(r"C:\"), PathBuf::from(r"D:\"), PathBuf::from(r"D:\work")];
+    assert_eq!(startup_restore_order(&roots, Some(Path::new(r"d:\work\report.txt"))), [1, 0, 2]);
+    assert_eq!(startup_restore_order(&roots, Some(Path::new(r"E:\report.txt"))), [0, 1, 2]);
+    assert_eq!(startup_restore_order(&roots[2..], Some(Path::new(r"D:\work\report.txt"))), [0]);
+}
+
 fn now_unix() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs())
 }
@@ -583,9 +664,13 @@ fn publish(
     cancelled: impl Fn() -> bool,
     started: Instant,
 ) {
+    let merge_started = Instant::now();
     let merged = (changed && !cancelled()).then(|| {
-        if let [entries] = by_root.as_slice() {
-            return entries.clone();
+        let mut populated = by_root.iter().filter(|entries| !entries.is_empty());
+        match (populated.next(), populated.next()) {
+            (None, _) => return Arc::default(),
+            (Some(entries), None) => return entries.clone(),
+            _ => {}
         }
         let mut entries: Vec<_> = by_root
             .iter()
@@ -595,6 +680,8 @@ fn publish(
         entries.dedup();
         Arc::new(entries)
     });
+    let merge_us = merge_started.elapsed().as_micros();
+    let publish_started = Instant::now();
     let mut state = state.write().unwrap();
     let scanning = coverage
         .iter()
@@ -610,7 +697,11 @@ fn publish(
         .zip(&coverage)
         .any(|(previous, next)| !previous.same_coverage(next));
     state.status.roots = coverage.clone();
-    state.status.searchable = coverage.iter().any(|root| root.state == RootState::Ready);
+    let searchable = coverage.iter().any(|root| root.state == RootState::Ready);
+    if searchable && !state.status.searchable {
+        info!(elapsed_us = started.elapsed().as_micros(), "First searchable root published");
+    }
+    state.status.searchable = searchable;
     state.published_roots = coverage;
     let previous_snapshots = merged.map(|entries| {
         (
@@ -632,13 +723,18 @@ fn publish(
         state.status.revision = state.status.revision.wrapping_add(1);
     }
     drop(state);
+    let publish_us = publish_started.elapsed().as_micros();
+    let reclaim_started = Instant::now();
     drop(previous_snapshots);
+    if changed {
+        debug!(merge_us, publish_us, reclaim_us = reclaim_started.elapsed().as_micros(), "Measured index publication");
+    }
 }
 
 fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
     a.name_key
         .cmp(&b.name_key)
-        .then_with(|| a.path_key.cmp(&b.path_key))
+        .then_with(|| a.path_key.compare(&a.name_key, &b.path_key, &b.name_key))
         .then_with(|| a.parent.cmp(&b.parent))
         .then_with(|| a.name.cmp(&b.name))
 }
@@ -668,7 +764,7 @@ async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQu
             observed.push(snapshot.activity.observation(&root));
             if query.kind.directory() != Some(true) {
                 matches.extend(snapshot.activity.matches(&root, snapshot.checkpoint.volume_serial, &event)
-                    .into_iter().filter(|(entry, _)| scope.as_ref().is_none_or(|term| term.matches(&entry.name_key, &entry.path_key, false))));
+                    .into_iter().filter(|(entry, _)| scope.as_ref().is_none_or(|term| term.matches(entry))));
             }
         }
         matches.sort_by(|(left, _), (right, _)| compare_entries(left, right));
@@ -691,21 +787,22 @@ async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQu
     }).await.map_err(|error| VelocityError::IndexProvider(error.to_string()))
 }
 
-#[async_trait]
-impl IndexProvider for FolderProvider {
-    async fn initialize(&self) -> VelocityResult<()> {
-        self.rebuild_roots(None, true).await
-    }
-
-    async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+impl FolderProvider {
+    async fn find(
+        &self,
+        query: SearchQuery,
+        first_page: Option<SearchPageCallback>,
+    ) -> VelocityResult<SearchCompletion> {
+        let previous = if query.offset == 0 { self.narrowed.lock().unwrap().take() } else { None };
         #[cfg(windows)]
         if let Some(event) = EventQuery::parse(&query.text)? {
-            return search_events(&self.state, query, event).await;
+            return search_events(&self.state, query, event).await.map(SearchCompletion::Page);
         }
         #[cfg(not(windows))]
         EventQuery::reject_if_unsupported(&query.text)?;
         let started = Instant::now();
         let mut terms = Term::parse(&query.text)?;
+        let simple = matches!(terms.as_slice(), [Term::Name { quoted: false, .. }]);
         if let Some(scope) = query.scope.as_deref() {
             terms.insert(0, Term::scope(scope)?);
         }
@@ -748,8 +845,22 @@ impl IndexProvider for FolderProvider {
             _ => None,
         }).collect::<Vec<_>>();
         if !dates.is_empty() {
-            return modified::search(&terms, &dates, &entries, revision, &query, started).await;
+            return modified::search(&terms, &dates, &entries, revision, &query, started)
+                .await.map(SearchCompletion::Page);
         }
+        #[cfg(windows)]
+        let simple = simple && sources.is_empty();
+        let cache_term = (simple && query.offset == 0 && entries.len() <= u32::MAX as usize
+            && query.text.len() <= 256).then(|| query.text.trim().to_lowercase());
+        let candidates = cache_term.as_ref().and_then(|term| {
+            let previous = previous.as_ref()?;
+            (previous.revision == revision
+                && previous.scope == query.scope
+                && previous.kind == query.kind
+                && term.len() > previous.term.len()
+                && term.starts_with(&previous.term))
+                .then(|| previous.indices.clone())
+        });
         #[cfg(windows)]
         let (terms, previous_names) = if sources.is_empty() {
             (terms, Vec::new())
@@ -775,43 +886,108 @@ impl IndexProvider for FolderProvider {
         let mut previous_names = previous_names.into_iter().peekable();
         let mut total_count = 0;
         let mut page = Vec::new();
-        for (chunk_index, chunk) in entries.chunks(4096).enumerate() {
-            for (index, entry) in chunk.iter().enumerate() {
-                let previous_name = previous_names.next_if(|(position, _)| *position == chunk_index * 4096 + index);
-                if previous_name.is_none() && !terms
-                    .iter()
-                    .all(|term| term.matches(&entry.name_key, &entry.path_key, entry.is_directory))
-                {
-                    continue;
+        let mut first_page = first_page.filter(|_| query.offset == 0 && query.max_results > 0);
+        let mut delivered = false;
+        let mut complete_candidates = cache_term.as_ref().map(|_| Vec::new());
+        let mut visit = |index: usize, entry: &Entry| {
+            let previous_name = previous_names.next_if(|(position, _)| *position == index);
+            if previous_name.is_none() && !terms
+                .iter()
+                .all(|term| term.matches(entry))
+            {
+                return;
+            }
+            if let Some(indices) = complete_candidates.as_mut() {
+                if indices.len() == MAX_NARROWED {
+                    complete_candidates = None;
+                } else {
+                    indices.push(index as u32);
                 }
-                if total_count >= query.offset && page.len() < query.max_results {
+            }
+            if total_count >= query.offset {
+                if total_count - query.offset < query.max_results {
                     let mut result = entry.result();
                     result.previous_name = previous_name.map(|(_, name)| name);
                     page.push(result);
+                } else if let Some(deliver) = first_page.take() {
+                    deliver(SearchResults {
+                        results: std::mem::take(&mut page),
+                        snapshot_revision: Some(revision),
+                        total_count: None,
+                        query_time_ms: started.elapsed().as_millis() as u64,
+                        partial: true,
+                        observed: Vec::new(),
+                    });
+                    delivered = true;
                 }
-                total_count += 1;
             }
-            // Cooperate with task cancellation without blocking other async work.
-            tokio::task::yield_now().await;
+            total_count += 1;
+        };
+        if let Some(candidates) = &candidates {
+            for chunk in candidates.chunks(4096) {
+                for &index in chunk {
+                    visit(index as usize, &entries[index as usize]);
+                }
+                tokio::task::yield_now().await;
+            }
+        } else {
+            for (chunk_index, chunk) in entries.chunks(4096).enumerate() {
+                for (index, entry) in chunk.iter().enumerate() {
+                    visit(chunk_index * 4096 + index, entry);
+                }
+                // Cooperate with task cancellation without blocking other async work.
+                tokio::task::yield_now().await;
+            }
+        }
+        if let Some((term, indices)) = cache_term.zip(complete_candidates) {
+            *self.narrowed.lock().unwrap() = Some(Narrowed {
+                revision, scope: query.scope.clone(), kind: query.kind, term, indices: indices.into(),
+            });
         }
         if total_count == 0 && query.offset == 0 && query.max_results > 0 {
             page = suggestions::find(&terms, &entries, query.max_results).await;
         }
         debug!(
             matched = total_count,
-            page = page.len(),
+            page = if delivered { query.max_results } else { page.len() },
             elapsed_us = started.elapsed().as_micros(),
             checked_previous_names = found_previous_names,
-            "Native first page ready"
+            candidate_count = candidates.as_ref().map(|indices| indices.len()),
+            "Native search count ready"
         );
-        Ok(SearchResults {
+        if delivered {
+            return Ok(SearchCompletion::Count { revision, total: total_count });
+        }
+        Ok(SearchCompletion::Page(SearchResults {
             partial: query.offset.saturating_add(page.len()) < total_count,
             results: page,
             snapshot_revision: Some(revision),
             total_count: Some(total_count),
             query_time_ms: started.elapsed().as_millis() as u64,
             observed: Vec::new(),
-        })
+        }))
+    }
+}
+
+#[async_trait]
+impl IndexProvider for FolderProvider {
+    async fn initialize(&self) -> VelocityResult<()> {
+        self.rebuild_roots(None, true, false).await
+    }
+
+    async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
+        match self.find(query, None).await? {
+            SearchCompletion::Page(page) => Ok(page),
+            SearchCompletion::Count { .. } => unreachable!("no first-page callback"),
+        }
+    }
+
+    async fn search_progressive(
+        &self,
+        query: SearchQuery,
+        first_page: SearchPageCallback,
+    ) -> VelocityResult<SearchCompletion> {
+        self.find(query, Some(first_page)).await
     }
 
     async fn stats(&self) -> VelocityResult<IndexStats> {
@@ -848,7 +1024,7 @@ impl IndexProvider for FolderProvider {
     }
 
     async fn reindex(&self) -> VelocityResult<()> {
-        self.rebuild_roots(None, false).await
+        self.rebuild_roots(None, false, false).await
     }
 
     async fn pause_indexing(&self) -> VelocityResult<()> {

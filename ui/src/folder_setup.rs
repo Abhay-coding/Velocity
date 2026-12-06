@@ -32,6 +32,8 @@ pub struct FolderSettings {
     folder: Option<PathBuf>,
     added: Vec<PathBuf>,
     removed: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_impact: Option<bool>,
 }
 
 impl FolderSettings {
@@ -87,11 +89,7 @@ mod tests {
 }
 
 pub fn settings_path(filename: &str) -> VelocityResult<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let directory = exe
-        .parent()
-        .ok_or_else(|| VelocityError::Config("Cannot locate the app folder".into()))?;
-    Ok(directory.join(filename))
+    Ok(velocity_core::Config::settings_directory()?.join(filename))
 }
 
 pub fn load(path: &Path) -> VelocityResult<FolderSettings> {

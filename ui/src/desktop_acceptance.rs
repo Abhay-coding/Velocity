@@ -40,6 +40,7 @@ struct Observation {
     first_frame: Option<(Duration, bool, bool)>,
     painted_generation: Option<i32>,
     stale_frames: usize,
+    first_count: Option<Duration>,
 }
 
 pub(crate) fn start_ntfs(
@@ -140,6 +141,8 @@ pub(crate) struct Run {
     observation: Mutex<Observation>,
     benchmark_root: Option<PathBuf>,
     compare_debounce: bool,
+    compare_count: bool,
+    exact_first_page: AtomicBool,
     debounce_ms: AtomicU64,
     last_frame_blank: AtomicBool,
 }
@@ -169,6 +172,8 @@ impl Run {
             observation: Mutex::default(),
             benchmark_root: std::env::var_os("VELOCITY_TYPING_BENCHMARK_ROOT").map(PathBuf::from),
             compare_debounce: std::env::var_os("VELOCITY_TYPING_COMPARE_DEBOUNCE").is_some(),
+            compare_count: std::env::var_os("VELOCITY_TYPING_COMPARE_COUNT").is_some(),
+            exact_first_page: AtomicBool::new(false),
             debounce_ms: AtomicU64::new(crate::SEARCH_DELAY.as_millis() as u64),
             last_frame_blank: AtomicBool::new(true),
         })))
@@ -176,6 +181,10 @@ impl Run {
 
     pub(crate) fn search_delay(&self) -> Duration {
         Duration::from_millis(self.debounce_ms.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn progressive_search(&self) -> bool {
+        !self.exact_first_page.load(Ordering::Relaxed)
     }
 
     pub(crate) fn after_rendering(&self, ui: &SearchBar) {
@@ -198,6 +207,17 @@ impl Run {
             return;
         }
         let row = model.row_data(0).unwrap();
+        if self.compare_count {
+            if model.row_count() == 100 && row.name.starts_with("budget-report-") {
+                observed.first_frame.get_or_insert_with(|| (started.elapsed(), false, true));
+                if ui.get_result_summary().as_str().starts_with("100 of ") {
+                    observed.first_count.get_or_insert_with(|| started.elapsed());
+                }
+            } else {
+                observed.stale_frames += 1;
+            }
+            return;
+        }
         if model.row_count() != 1 || row.name != EXPECTED {
             observed.stale_frames += 1;
         } else {
@@ -258,6 +278,9 @@ impl Run {
                 failure("The debounce comparison requires a prepared M11 benchmark corpus")
             })?;
             return self.compare_typing(ui, &root).await;
+        }
+        if self.compare_count {
+            return self.compare_first_page_count(ui).await;
         }
         if let Some(root) = self.benchmark_root.clone() {
             return self.benchmark_paint(ui, root).await;
@@ -333,6 +356,64 @@ impl Run {
             latencies[self.trials.div_ceil(2) - 1],
             latencies[(self.trials * 95).div_ceil(100) - 1]
         );
+        Ok(())
+    }
+
+    async fn compare_first_page_count(self: &Arc<Self>, ui: &Weak<SearchBar>) -> VelocityResult<()> {
+        for trial in 0..=self.trials {
+            for slot in 0..2 {
+                let exact = (trial + slot) % 2 == 0;
+                self.exact_first_page.store(exact, Ordering::Relaxed);
+                let run = self.clone();
+                on_ui(ui, move |ui| {
+                    controls::enter_query(&ui, "budget-report");
+                    *run.observation.lock().unwrap() = Observation {
+                        started: Some(Instant::now()),
+                        ..Observation::default()
+                    };
+                }).await?;
+                wait_for("the broad page and its exact count to paint", || {
+                    let observed = self.observation.lock().unwrap();
+                    observed.first_frame.is_some() && observed.first_count.is_some()
+                }).await?;
+                let observed = std::mem::take(&mut *self.observation.lock().unwrap());
+                if observed.stale_frames != 0 {
+                    return Err(failure("A stale or incomplete broad page painted"));
+                }
+                if trial != 0 {
+                    println!("count-comparison exact={exact} trial={trial} paint_us={} count_us={}",
+                        observed.first_frame.unwrap().0.as_micros(),
+                        observed.first_count.unwrap().as_micros());
+                }
+            }
+        }
+        // Supersede a broad edit with the only matching exact filename.
+        self.exact_first_page.store(false, Ordering::Relaxed);
+        on_ui(ui, |ui| {
+            controls::enter_query(&ui, "budget-report");
+        }).await?;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if on_ui(ui, |ui| {
+                    if ui.get_search_results().row_count() != 100 { return false; }
+                    controls::enter_query(&ui, EXPECTED);
+                    true
+                }).await? { return Ok::<_, VelocityError>(()); }
+                sleep(Duration::from_millis(2)).await;
+            }
+        }).await.map_err(|_| failure("The broad first page was not visible"))??;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if on_ui(ui, |ui| ui.get_result_summary() == "1 result"
+                    && ui.get_search_results().row_data(0).is_some_and(|row| row.name == EXPECTED)).await? {
+                    sleep(Duration::from_millis(100)).await;
+                    return on_ui(ui, |ui| ui.get_result_summary() == "1 result").await;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        }).await.map_err(|_| failure("A superseding query did not finish"))??
+            .then_some(()).ok_or_else(|| failure("The broad count overwrote the superseding query"))?;
+        println!("Superseding the broad page kept the new exact result and count");
         Ok(())
     }
 

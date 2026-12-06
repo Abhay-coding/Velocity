@@ -6,6 +6,7 @@ use velocity_core::{
     query_syntax::{tokenize, Operator, Token},
     VelocityError, VelocityResult,
 };
+use crate::Entry;
 
 pub(crate) enum Term {
     Name {
@@ -114,23 +115,23 @@ impl Term {
         }
     }
 
-    pub(crate) fn matches(&self, name_key: &str, path_key: &str, is_directory: bool) -> bool {
+    pub(crate) fn matches(&self, entry: &Entry) -> bool {
+        let name_key = entry.name_key.as_str();
         match self {
             Self::Name { finder, .. } => finder.find(name_key.as_bytes()).is_some(),
-            Self::Path(term) => term.find(path_key.as_bytes()).is_some(),
-            Self::Scope(prefix) => path_key.starts_with(prefix),
-            Self::Folder(name) => path_key
-                .rsplit_once('/')
-                .is_some_and(|(parent, _)| parent.split('/').any(|component| component == name)),
+            Self::Path(term) => entry.path_key.contains(name_key, term),
+            Self::Scope(prefix) => entry.path_key.starts_with(prefix),
+            Self::Folder(name) => entry.path_key.directory_and_name(name_key).0
+                .split('/').any(|component| component == name),
             Self::Exclude(term) => term.find(name_key.as_bytes()).is_none(),
             Self::Modified(_) => true, // Checked against live metadata after the index filters.
             Self::Extension(extensions) => {
-                !is_directory
+                !entry.is_directory
                     && name_key.rsplit_once('.').is_some_and(|(stem, ext)| {
                         !stem.is_empty() && extensions.iter().any(|term| ext == term)
                     })
             }
-            Self::Kind { directory } => is_directory == *directory,
+            Self::Kind { directory } => entry.is_directory == *directory,
         }
     }
 
@@ -138,14 +139,11 @@ impl Term {
     pub(crate) fn matches_previous_name(
         &self,
         old_name: &str,
-        current_name: &str,
-        current_path: &str,
+        entry: &Entry,
     ) -> bool {
-        let name = if matches!(self, Self::Name { .. }) {
-            old_name
-        } else {
-            current_name
-        };
-        self.matches(name, current_path, false)
+        match self {
+            Self::Name { finder, .. } => finder.find(old_name.as_bytes()).is_some(),
+            _ => self.matches(entry),
+        }
     }
 }

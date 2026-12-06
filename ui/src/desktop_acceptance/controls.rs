@@ -99,6 +99,15 @@ async fn verify(
             && ui.get_coverage().contains("unavailable")
     })
     .await?;
+    for expected in [true, false] {
+        on_ui(ui, |ui| ui.invoke_toggle_low_impact()).await?;
+        let shown = on_ui(ui, |ui| ui.get_low_impact_indexing()).await?;
+        let saved = crate::folder_setup::load(&stage.join("search-folder.toml"))?;
+        if shown != expected || native.low_impact() != expected || saved.low_impact != Some(expected) {
+            return Err(failure("Low-impact indexing did not update the app and saved setting"));
+        }
+    }
+    println!("Low-impact indexing toggled and saved from Manage folders");
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")
@@ -136,6 +145,7 @@ async fn verify(
     println!("Empty-result recovery distinguished an offline folder, an excluded folder, a true miss, and a type filter");
     verify_suggestions(ui, &stage.join("healthy")).await?;
     verify_query_syntax(ui).await?;
+    verify_filter_controls(ui).await?;
     verify_plain_filters(ui).await?;
     verify_quick_access(ui, stage, &trigger).await?;
     verify_launcher(ui).await?;
@@ -145,7 +155,7 @@ async fn verify(
         .ok_or_else(|| failure("The recovered folder did not appear in Manage folders"))? as i32;
     on_ui(ui, move |ui| ui.invoke_root_action(folder, true)).await?;
     ui_wait(ui, "the selected root paused with a last update", move |ui| {
-        ui.get_folder_roots().row_data(folder as usize).is_some_and(|row| row.paused && !row.status.contains("Never indexed"))
+        ui.get_folder_roots().row_data(folder as usize).is_some_and(|row| row.paused && row.status.contains(" · Updated "))
     }).await?;
     fs::write(missing.join("after-folder-resume.txt"), "Per-root resume fixture")?;
     search(ui, "after-folder-resume").await?;
@@ -906,6 +916,29 @@ async fn verify_quick_access(ui: &Weak<SearchBar>, stage: &Path, trigger: &impl 
     Ok(())
 }
 
+async fn verify_filter_controls(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    search(ui, "plan").await?;
+    on_ui(ui, |ui| {
+        ui.invoke_submit_filter("in".into(), "alpha".into());
+        ui.invoke_submit_filter("ext".into(), "txt".into());
+        ui.invoke_submit_filter("ext".into(), ".pdf, docx".into());
+        ui.invoke_submit_filter("exclude".into(), "draft".into());
+    }).await?;
+    ui_wait(ui, "the visual filters selecting the intended PDF", |ui| {
+        ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
+            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text() == "plan"
+    }).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_submit_filter("modified".into(), "01/12/2026".into());
+    }).await?;
+    ui_wait(ui, "an invalid date keeping the current search", |ui| {
+        ui.get_filter_error().contains("Enter a date") && ui.get_visual_filter_actions().row_count() == 3
+    }).await?;
+    on_ui(ui, |ui| ui.invoke_restore_filters("".into())).await?;
+    println!("Built-in filters kept the filename text, applied folder, format and exclusion, and rejected an ambiguous date");
+    Ok(())
+}
+
 async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     use chrono::{Datelike, Days, Local};
     let today = Local::now().date_naive();
@@ -922,11 +955,14 @@ async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     press(ui, Key::Return).await?;
     ui_wait(ui, "the plain query applying all three filters", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
-            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text().is_empty()
     }).await?;
     let natural_ms = natural.elapsed().as_millis();
     let manual_start = Instant::now();
-    on_ui(ui, move |ui| enter_query(&ui, &manual)).await?;
+    on_ui(ui, move |ui| {
+        ui.invoke_restore_filters("".into());
+        enter_query(&ui, &manual);
+    }).await?;
     ui_wait(ui, "the manual filters finding the same file", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
     }).await?;

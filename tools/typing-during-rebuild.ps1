@@ -5,11 +5,13 @@ param(
     [int]$Trials = 10,
     [string]$ExistingRoot,
     [switch]$SkipBuild,
-    [switch]$CompareDebounce
+    [switch]$CompareDebounce,
+    [switch]$CompareCount
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CompareDebounce -and !$ExistingRoot) { throw 'Prepare an M11 corpus and pass it with -ExistingRoot.' }
+if (($CompareDebounce -or $CompareCount) -and !$ExistingRoot) { throw 'Prepare an M11 corpus and pass it with -ExistingRoot.' }
+if ($CompareDebounce -and $CompareCount) { throw 'Choose one desktop comparison at a time.' }
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repo
 try {
@@ -26,6 +28,7 @@ try {
     $oldLog = $env:RUST_LOG
     $previousBenchmarkRoot = $env:VELOCITY_TYPING_BENCHMARK_ROOT
     $previousCompareDebounce = $env:VELOCITY_TYPING_COMPARE_DEBOUNCE
+    $previousCompareCount = $env:VELOCITY_TYPING_COMPARE_COUNT
     try {
         $null = [IO.Directory]::CreateDirectory($fixture)
         if ($ExistingRoot) {
@@ -48,8 +51,9 @@ try {
 
         $env:VELOCITY_TYPING_ACCEPTANCE = $Trials.ToString()
         $env:VELOCITY_TYPING_COMPARE_DEBOUNCE = if ($CompareDebounce) { '1' } else { $null }
+        $env:VELOCITY_TYPING_COMPARE_COUNT = if ($CompareCount) { '1' } else { $null }
         $env:SLINT_BACKEND = 'winit-femtovg'
-        $env:RUST_LOG = if ($CompareDebounce) { 'warn' } else { 'velocity=debug,info' }
+        $env:RUST_LOG = if ($CompareDebounce -or $CompareCount) { 'warn' } else { 'velocity=debug,info' }
         "corpus_files=$Entries renderer=winit-femtovg"
         & (Join-Path $fixture 'velocity-ui.exe')
         if ($LASTEXITCODE) { throw "Desktop acceptance exited with code $LASTEXITCODE" }
@@ -59,6 +63,7 @@ try {
         $env:RUST_LOG = $oldLog
         $env:VELOCITY_TYPING_BENCHMARK_ROOT = $previousBenchmarkRoot
         $env:VELOCITY_TYPING_COMPARE_DEBOUNCE = $previousCompareDebounce
+        $env:VELOCITY_TYPING_COMPARE_COUNT = $previousCompareCount
         if (Test-Path -LiteralPath $fixture) {
             $resolved = (Resolve-Path -LiteralPath $fixture).Path
             if ($resolved -ine $fixture -or [IO.Path]::GetDirectoryName($resolved) -ine $target) {

@@ -10,3 +10,8 @@ theme = "dark"
 max_results = 100
 # Restore on the monitor with the active window when the global shortcut is pressed.
 # placement = "active_monitor"
+
+# Coalesce background changes and use lower I/O priority.
+# Reindex in Manage folders to scan one folder immediately.
+# [indexing]
+# low_impact = true

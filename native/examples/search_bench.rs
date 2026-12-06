@@ -6,6 +6,7 @@ use std::{
 };
 
 use velocity_core::{IndexProvider, SearchQuery};
+use velocity_core::index_provider::SearchCompletion;
 use velocity_native::FolderProvider;
 
 const SAMPLES: usize = 100;
@@ -81,6 +82,72 @@ fn report(label: &str, durations: &mut [u128]) -> u128 {
         durations.len()
     );
     p95
+}
+
+#[cfg(windows)]
+async fn profile_phase_five(provider: &FolderProvider) {
+    let broad = query("budget-report", PAGE_SIZE);
+    let expected = provider.search(broad.clone()).await.unwrap();
+    assert!(expected.partial);
+    let mut exact = Vec::new();
+    let mut first = Vec::new();
+    let mut final_count = Vec::new();
+    let mut fresh = Vec::new();
+    let mut narrowed = Vec::new();
+    let mut fresh_cpu = Vec::new();
+    let mut narrowed_cpu = Vec::new();
+    let mut cache_payload = 0;
+    for sample in 0..=40 {
+        for slot in 0..2 {
+            if (sample + slot) % 2 == 0 {
+                let started = Instant::now();
+                std::hint::black_box(provider.search(broad.clone()).await.unwrap());
+                if sample > 0 { exact.push(started.elapsed().as_micros()); }
+            } else {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let started = Instant::now();
+                let complete = provider.search_progressive(broad.clone(), Box::new(move |page| {
+                    send.send((started.elapsed(), page)).unwrap();
+                })).await.unwrap();
+                let finished = started.elapsed();
+                let (elapsed, page) = receive.await.unwrap();
+                assert_eq!(page.snapshot_revision, expected.snapshot_revision);
+                assert_eq!(page.results.iter().map(|row| &row.path).collect::<Vec<_>>(),
+                    expected.results.iter().map(|row| &row.path).collect::<Vec<_>>());
+                assert!(matches!(complete, SearchCompletion::Count { revision, total }
+                    if Some(revision) == expected.snapshot_revision && Some(total) == expected.total_count));
+                if sample > 0 { first.push(elapsed.as_micros()); final_count.push(finished.as_micros()); }
+            }
+        }
+        let mut reference = None;
+        for slot in 0..2 {
+            let reuse = (sample + slot) % 2 == 0;
+            // The quoted seed has identical exact matches but cannot prime a
+            // simple-name candidate set. The measured query is identical.
+            let seed = if reuse { "budget-report-000" } else { "\"budget-report-000\"" };
+            let seed = provider.search(query(seed, PAGE_SIZE)).await.unwrap();
+            if reuse { cache_payload = seed.total_count.unwrap() * size_of::<u32>(); }
+            let before = thread_cpu_ticks();
+            let started = Instant::now();
+            let page = provider.search(query("budget-report-0001", PAGE_SIZE)).await.unwrap();
+            let elapsed = started.elapsed().as_micros();
+            let cpu = u128::from(thread_cpu_ticks().saturating_sub(before) / 10);
+            let comparable = (page.total_count, page.results.into_iter().map(|row| row.path).collect::<Vec<_>>());
+            if let Some(reference) = reference.take() { assert_eq!(comparable, reference); }
+            else { reference = Some(comparable); }
+            if sample > 0 {
+                if reuse { narrowed.push(elapsed); narrowed_cpu.push(cpu); }
+                else { fresh.push(elapsed); fresh_cpu.push(cpu); }
+            }
+        }
+    }
+    for (label, durations) in [
+        ("combined-page-count", &mut exact), ("progressive-page", &mut first),
+        ("progressive-count", &mut final_count), ("fresh-narrow-query", &mut fresh),
+        ("cached-narrow-query", &mut narrowed), ("fresh-thread-cpu", &mut fresh_cpu),
+        ("cached-thread-cpu", &mut narrowed_cpu),
+    ] { report(label, durations); }
+    println!("narrow-cache,seed_payload_bytes={cache_payload},maximum_payload_bytes={}", 65_536 * size_of::<u32>());
 }
 
 #[cfg(windows)]
@@ -289,7 +356,7 @@ async fn main() -> io::Result<()> {
             );
             return Ok(());
         }
-        Some("--folder" | "--ntfs") => None,
+        Some("--folder" | "--ntfs" | "--phase5") => None,
         None => {
             let corpus = build_corpus(&fs::canonicalize(&parent)?, count)?;
             println!(
@@ -298,7 +365,7 @@ async fn main() -> io::Result<()> {
             );
             Some(corpus)
         }
-        _ => panic!("supported modes are --prepare, --folder and --ntfs"),
+        _ => panic!("supported modes are --prepare, --folder, --ntfs and --phase5"),
     };
     let root = corpus
         .as_ref()
@@ -321,6 +388,13 @@ async fn main() -> io::Result<()> {
     println!("initial_index,ms={}", started.elapsed().as_millis());
     #[cfg(windows)]
     report_memory("memory_after_initial_index");
+    #[cfg(windows)]
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--phase5")) {
+        profile_phase_five(&provider).await;
+        provider.shutdown().await.unwrap();
+        monitor.await.unwrap();
+        return Ok(());
+    }
     if let Some(cache) = cache {
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {

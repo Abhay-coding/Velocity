@@ -17,7 +17,7 @@ pub fn temporary_folder() -> Option<PathBuf> {
 
 pub fn show(error: VelocityError) -> VelocityResult<()> {
     let exe = std::env::current_exe()?;
-    let settings = exe.with_file_name("config.toml");
+    let settings = folder_setup::settings_path("config.toml")?;
     let ui = ConfigRecovery::new()?;
     let weak = ui.as_weak();
     let _appearance = desktop_appearance::watch(move |appearance| {

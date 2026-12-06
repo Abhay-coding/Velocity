@@ -8,7 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><strong>Build for Windows</strong></a> ·
+  <a href="docs/download.md"><strong>Windows downloads</strong></a> ·
+  <a href="#get-started">Build from source</a> ·
   <a href="#search-examples">Try a search</a> ·
   <a href="#benchmarks">See the benchmarks</a> ·
   <a href="#development">Explore the Rust workspace</a>
@@ -64,9 +65,9 @@ Start with part of a name, then narrow the result set with phrases, extensions, 
 
 If native search finds no exact match, a query such as `quaterly budg ext:pdf` can show up to five suggestions with matching letters highlighted. Path, file type, and extension filters still apply. Use the arrow keys to select a suggestion before pressing Enter.
 
-Choose **Search here** on a result to limit the current search to that folder. Press **Ctrl+Shift+L** to widen the search again. **Saved** keeps up to 20 searches with their folder and type in `saved-searches.toml` beside the executable.
+Choose **Search here** on a result to limit the current search to that folder. Press **Ctrl+Shift+L** to widen the search again. Toggle **Saved searches** to open or close the sidebar. In a wide window, drag its left edge to resize it. Choose **Save search** to keep the current search text, filters, and folder, or click a saved name to run it. Velocity keeps up to 20 searches in `saved-searches.toml` beside the executable.
 
-Open **Syntax** to insert an operator. Velocity suggests likely corrections as you type and shows each active operator as a removable filter below the search box.
+Open **Filters** to narrow results by file format, folder, excluded filename text, or modification date. Under **Modified**, choose **Calendar**, select one day or two dates for a range, and apply the selection. The search box keeps your search text, and **Filters** shows how many filters are active. Open it again to remove a filter. You can also type operators directly and use the suggested corrections.
 
 Try `PDFs in Downloads modified last week`. Velocity previews the filters and their local dates. Press **Enter** or choose **Apply filters** to run and edit the resulting query. You can also enter `modified:2026-12-01..2026-12-05` directly. The dates are inclusive and use the file's actual last modification time.
 

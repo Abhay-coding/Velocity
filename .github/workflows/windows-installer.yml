@@ -1,0 +1,35 @@
+name: Verify Windows installer
+
+on:
+  pull_request:
+    paths:
+      - '**/*.rs'
+      - '**/*.toml'
+      - '**/*.slint'
+      - 'Cargo.lock'
+      - 'README.md'
+      - 'docs/download.md'
+      - 'tools/*installer*.ps1'
+      - '.github/workflows/windows-installer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-pilot:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Velopack
+        shell: pwsh
+        run: dotnet tool install vpk --version 1.2.161 --tool-path target/vpk
+      - name: Build and verify the test installer
+        shell: pwsh
+        run: |
+          ./tools/package-installer.ps1 -LocalTest -Version 0.1.0 -Vpk ./target/vpk/vpk.exe -OutputDirectory target/ci-installer
+          ./tools/verify-installer-artifacts.ps1 -LocalTest -Version 0.1.0 -Directory target/ci-installer
+          if (!(Test-Path -LiteralPath docs/download.md)) { throw 'Missing Windows download page.' }

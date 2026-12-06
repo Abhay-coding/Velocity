@@ -15,12 +15,13 @@ use tray_icon::{
 use velocity_core::{
     config::{Config, SearchBackend, SearchPlacement},
     error::{VelocityError, VelocityResult},
-    index_provider::{IndexProvider, NameSpan, SearchKind, SearchQuery, SearchResults},
+    index_provider::{IndexProvider, NameSpan, SearchCompletion, SearchKind, SearchQuery, SearchResults},
 };
 #[cfg(feature = "everything")]
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
+mod calendar;
 mod config_recovery;
 mod desktop_appearance;
 mod folder_setup;
@@ -79,7 +80,7 @@ fn format_timestamp(unix_secs: u64) -> String {
         .unwrap_or_default()
 }
 
-fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
+fn show_result_count(ui: &SearchBar, state: &SearchState) {
     let shown = state.page.len();
     let suggestions = !state.highlights.is_empty();
     let summary = match state.total {
@@ -98,6 +99,10 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
     ui.set_position_total(
         if suggestions { Some(shown) } else { state.total }.map(|total| total.to_string()).unwrap_or_default().into(),
     );
+}
+
+fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
+    show_result_count(ui, state);
     ui.set_page_selection(selection.map_or(-1, |index| index as i32));
     ui.set_suggestion_highlights(ModelRc::new(VecModel::from(
         state.highlights.iter().map(|spans| SuggestionHighlights {
@@ -176,7 +181,6 @@ fn receive_page(
     results: VelocityResult<SearchResults>,
     refresh_limit: Option<usize>,
 ) {
-    state.pending = None;
     ui.set_searching(false);
     ui.set_refreshing(false);
     match results {
@@ -243,6 +247,8 @@ fn coverage_text(status: &NativeStatus) -> String {
         } else {
             " · Paused"
         });
+    } else if status.background_delayed && status.searchable {
+        text.push_str(" · Low-impact indexing · Showing last index");
     } else if status.scanning && status.searchable {
         text.push_str(" · Updating · Showing last index");
     }
@@ -335,12 +341,27 @@ fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
 }
 
 fn main() -> VelocityResult<()> {
+    // Velopack calls these hooks synchronously and continues once we exit.
+    // Launching Velocity never checks, downloads or applies a package.
+    if matches!(
+        std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str),
+        Some("--veloapp-install" | "--veloapp-obsolete" | "--veloapp-updated" | "--veloapp-uninstall")
+    ) {
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "velocity=debug,info".into()),
         )
         .init();
+
+    // Child processes launched through the shell can inherit our working directory.
+    // Keep installed launches outside the directory the updater replaces.
+    let settings_directory = Config::settings_directory()?;
+    if std::env::current_exe()?.parent() != Some(settings_directory.as_path()) {
+        std::env::set_current_dir(settings_directory)?;
+    }
 
     let temporary_folder = config_recovery::temporary_folder();
     let temporary = temporary_folder.is_some();
@@ -394,6 +415,7 @@ fn main() -> VelocityResult<()> {
                 Default::default()
             }).unwrap_or_default();
             let effective = saved.roots(&roots);
+            let low_impact = saved.low_impact.unwrap_or(config.indexing.low_impact);
             folder_settings = Some((settings, roots, saved));
             let native = FolderProvider::new(
                 effective,
@@ -402,9 +424,15 @@ fn main() -> VelocityResult<()> {
                 } else {
                     &[]
                 },
-            )?;
+            )?.with_low_impact(low_impact);
             let native = Arc::new(if config.search.ntfs_snapshots {
-                let native = native.with_ntfs_snapshots(velocity_native::ntfs::DEFAULT_BATCH_BYTES);
+                let preferred = if temporary {
+                    None
+                } else {
+                    quick_access::QuickAccess::preferred_startup_path(&folder_setup::settings_path("history.toml")?)
+                };
+                let native = native.with_ntfs_snapshots(velocity_native::ntfs::DEFAULT_BATCH_BYTES)
+                    .with_preferred_startup_path(preferred);
                 if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
                     native.with_snapshot_cache(
                         PathBuf::from(local_data).join("Velocity").join("index"),
@@ -431,6 +459,8 @@ fn main() -> VelocityResult<()> {
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
+    query_help::wire(&ui);
+    calendar::wire(&ui);
     query_help::update(&ui, "");
     if temporary {
         ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
@@ -483,6 +513,25 @@ fn main() -> VelocityResult<()> {
         let monitor = monitor.clone();
         let handle = runtime.handle().clone();
         let saved = Rc::new(RefCell::new(saved));
+        ui.set_low_impact_indexing(native.low_impact());
+        let (mode_ui, mode_native, mode_settings, mode_saved) =
+            (weak.clone(), native.clone(), settings.clone(), saved.clone());
+        ui.on_toggle_low_impact(move || {
+            let Some(ui) = mode_ui.upgrade() else { return };
+            if ui.get_choosing_folder() { return; }
+            let enabled = !mode_native.low_impact();
+            let mut next = mode_saved.borrow().clone();
+            next.low_impact = Some(enabled);
+            let persisted = mode_settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
+            *mode_saved.borrow_mut() = next;
+            mode_native.set_low_impact(enabled);
+            ui.set_low_impact_indexing(enabled);
+            if persisted.is_err() {
+                ui.set_index_message("Low-impact indexing applies to this session. Velocity could not save the setting.".into());
+            } else {
+                ui.set_index_message("".into());
+            }
+        });
         ui.on_change_folder(move |index| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_choosing_folder() || ui.get_index_command_pending() || ui.get_pause_command_pending() {
@@ -657,7 +706,8 @@ fn main() -> VelocityResult<()> {
                 return;
             }
         }
-        if text.chars().count() < 2 && (scope.is_none() || !text.is_empty()) {
+        let effective_query = query_help::combine(text, &ui.get_visual_filters());
+        if effective_query.chars().count() < 2 && (scope.is_none() || !effective_query.is_empty()) {
             ui.set_status_text(
                 if text.is_empty() {
                     ""
@@ -678,7 +728,7 @@ fn main() -> VelocityResult<()> {
         }
         let query = SearchQuery {
             scope,
-            text: text.to_owned(),
+            text: effective_query,
             max_results,
             offset: 0,
             kind: match ui.get_result_filter() {
@@ -704,42 +754,76 @@ fn main() -> VelocityResult<()> {
             .map_or(SEARCH_DELAY, |run| run.search_delay());
         #[cfg(not(feature = "desktop-acceptance"))]
         let delay = SEARCH_DELAY;
+        #[cfg(feature = "desktop-acceptance")]
+        let progressive = typing_run.as_ref().is_none_or(|run| run.progressive_search());
+        #[cfg(not(feature = "desktop-acceptance"))]
+        let progressive = true;
         state.pending = Some(handle.spawn(async move {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            let outcome = provider.search(query).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                // Aborting the task cannot retract a completion already queued on the UI thread.
-                if ui.get_search_generation() != generation {
-                    return;
-                }
-                ui.set_status_text("".into());
-                let open = {
-                    let mut state = result_state.lock().unwrap();
-                    let open = state.pending_open.take();
-                    receive_page(&ui, &mut state, outcome, refresh_limit);
-                    open
-                };
-                if let Some(first) = ui.get_search_results().row_data(0) {
-                    if paint_supported && ui.window().is_visible() {
-                        *first_paint.lock().unwrap() = Some((generation, edited));
+            let count_target = (weak.clone(), result_state.clone());
+            let deliver_page = move |outcome, complete| {
+                let (weak, result_state, first_paint) = (weak.clone(), result_state.clone(), first_paint.clone());
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    // Aborting the task cannot retract a completion already queued on the UI thread.
+                    if ui.get_search_generation() != generation {
+                        return;
                     }
-                    debug!(
-                        generation,
-                        elapsed_us = edited.elapsed().as_micros(),
-                        "First search page delivered to UI"
-                    );
-                    if let Some(parent) = open.filter(|_| !first.suggested && ui.window().is_visible()) {
-                        if parent {
-                            ui.invoke_result_opened_folder(first.id);
-                        } else {
-                            ui.invoke_result_opened(first.id);
+                    ui.set_status_text("".into());
+                    let open = {
+                        let mut state = result_state.lock().unwrap();
+                        if complete { state.pending = None; }
+                        let open = state.pending_open.take();
+                        receive_page(&ui, &mut state, outcome, refresh_limit);
+                        // Paging can start as soon as the exact count arrives.
+                        if !complete { ui.set_can_load_more(false); }
+                        open
+                    };
+                    if let Some(first) = ui.get_search_results().row_data(0) {
+                        if paint_supported && ui.window().is_visible() {
+                            *first_paint.lock().unwrap() = Some((generation, edited));
+                        }
+                        debug!(
+                            generation,
+                            elapsed_us = edited.elapsed().as_micros(),
+                            "First search page delivered to UI"
+                        );
+                        if let Some(parent) = open.filter(|_| !first.suggested && ui.window().is_visible()) {
+                            if parent {
+                                ui.invoke_result_opened_folder(first.id);
+                            } else {
+                                ui.invoke_result_opened(first.id);
+                            }
                         }
                     }
+                });
+            };
+            let outcome = if progressive && refresh_limit.is_none() {
+                let first = deliver_page.clone();
+                provider.search_progressive(query, Box::new(move |page| first(Ok(page), false))).await
+            } else {
+                provider.search(query).await.map(SearchCompletion::Page)
+            };
+            match outcome {
+                Ok(SearchCompletion::Page(page)) => deliver_page(Ok(page), true),
+                Err(error) => deliver_page(Err(error), true),
+                Ok(SearchCompletion::Count { revision, total }) => {
+                    let (weak, result_state) = count_target;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        if ui.get_search_generation() != generation { return; }
+                        let mut state = result_state.lock().unwrap();
+                        if state.snapshot_revision != Some(revision) { return; }
+                        state.pending = None;
+                        state.total = Some(total);
+                        show_result_count(&ui, &state);
+                        ui.set_can_load_more(total > state.page.len());
+                        debug!(generation, elapsed_us = edited.elapsed().as_micros(), total, "Exact search count delivered to UI");
+                    });
                 }
-            });
+            }
         }));
     });
     let pending_open = state.clone();
@@ -811,11 +895,23 @@ fn main() -> VelocityResult<()> {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
                 let roots = status.roots.iter().map(|root| {
-                    let last_update = root.last_successful_update.map(format_timestamp).unwrap_or_else(|| "Never indexed".into());
+                    let skipped = root.state == RootState::Skipped;
+                    let mut label = if skipped {
+                        "Skipped · Already covered, excluded, or a folder link".to_owned()
+                    } else {
+                        root_label(root)
+                    };
+                    if let Some(updated) = root.last_successful_update {
+                        label.push_str(" · Updated ");
+                        label.push_str(&format_timestamp(updated));
+                    }
                     FolderItem {
                         path: root.root.to_string_lossy().into_owned().into(),
-                        status: format!("{}  ·  Last update {last_update}", root_label(root)).into(),
+                        status: label.into(),
                         paused: root.paused,
+                        skipped,
+                        scanning: root.state == RootState::Scanning,
+                        needs_retry: matches!(root.state, RootState::AccessDenied | RootState::Unavailable),
                     }
                 }).collect::<Vec<_>>();
                 let rows = ui.get_folder_roots();
@@ -828,6 +924,7 @@ fn main() -> VelocityResult<()> {
                 }
                 let coverage = coverage_text(&status);
                 if ui.get_coverage() != coverage.as_str() {
+                    ui.set_coverage_summary(coverage.lines().next().unwrap_or_default().into());
                     ui.set_coverage(coverage.into());
                 }
                 if ui.get_index_paused() != status.paused {
@@ -883,6 +980,9 @@ fn main() -> VelocityResult<()> {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_choosing_folder() { return; }
             let Some(root) = native.status().roots.into_iter().nth(index as usize) else { return };
+            if root.state == RootState::Skipped || (!toggle_pause && (root.state == RootState::Scanning || root.paused)) {
+                return;
+            }
             if toggle_pause && !root.paused {
                 if let Err(err) = native.set_root_paused(&root.root, true) {
                     ui.set_index_message(err.to_string().into());
@@ -1202,11 +1302,22 @@ fn configure_shortcut(
             Some(registration)
         }
         Err(err) => {
-            ui.set_hotkey_hint("Shortcut unavailable".into());
-            ui.set_shortcut_status(shortcut_error(&err).into());
-            ui.set_shortcut_failed(true);
-            ui.invoke_open_shortcut_settings();
-            None
+            tracing::warn!(shortcut = %chosen, %err, "Could not register the preferred shortcut");
+            let fallback = [configured, "Alt+Space", "Ctrl+Shift+Space"]
+                .into_iter()
+                .filter(|candidate| !candidate.eq_ignore_ascii_case(&chosen))
+                .find_map(|key| register_shortcut(ui, key, placement).ok().map(|registration| (key, registration)));
+            if let Some((key, registration)) = fallback {
+                ui.set_shortcut_value(key.into());
+                ui.set_hotkey_hint(key.into());
+                ui.set_shortcut_status(format!("Using {key}. Choose another shortcut here if you prefer.").into());
+                Some(registration)
+            } else {
+                ui.set_hotkey_hint("".into());
+                ui.set_shortcut_status(shortcut_error(&err).into());
+                ui.set_shortcut_failed(true);
+                None
+            }
         }
     };
     let active = Rc::new(RefCell::new(registration));
@@ -1243,6 +1354,9 @@ fn configure_shortcut(
 }
 
 fn shortcut_error(err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::InvalidInput {
+        return "Use a modifier followed by a key, for example Alt+Space or Ctrl+Shift+F9.".into();
+    }
     match err.raw_os_error() {
         Some(1409) => "That shortcut is already in use. Choose another combination.".into(),
         _ => format!("Windows could not register the shortcut. {err}"),
@@ -1269,6 +1383,7 @@ fn show_window(ui: SearchBar) {
 }
 
 fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) {
+    ui.invoke_collapse_folder_tray();
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
