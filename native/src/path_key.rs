@@ -1,0 +1,74 @@
+use std::{cmp::Ordering, sync::Arc};
+
+use memchr::memmem::Finder;
+
+/// Folder walks already share each raw parent path. Share its normalized
+/// prefix too, while retaining the existing representation for NTFS.
+#[derive(Debug)]
+pub(crate) enum PathKey {
+    Full(String),
+    Shared(Arc<str>),
+}
+
+impl PathKey {
+    pub(crate) fn directory_and_name<'a>(&'a self, name: &'a str) -> (&'a str, &'a str) {
+        match self {
+            Self::Full(path) => split(path),
+            Self::Shared(parent) => (parent, name),
+        }
+    }
+
+    pub(crate) fn starts_with(&self, prefix: &str) -> bool {
+        debug_assert!(prefix.ends_with('/'));
+        match self {
+            Self::Full(path) => path.starts_with(prefix),
+            Self::Shared(parent) => parent.starts_with(prefix),
+        }
+    }
+
+    pub(crate) fn contains(&self, name: &str, finder: &Finder<'_>) -> bool {
+        match self {
+            Self::Full(path) => finder.find(path.as_bytes()).is_some(),
+            Self::Shared(parent) => {
+                if finder.find(parent.as_bytes()).is_some() {
+                    return true;
+                }
+                // A path term has a separator. If it crosses into the filename,
+                // its last separator must coincide with the parent boundary.
+                let needle = finder.needle();
+                let Some(boundary) = memchr::memrchr(b'/', needle).map(|index| index + 1) else {
+                    return false;
+                };
+                parent.as_bytes().ends_with(&needle[..boundary])
+                    && name.as_bytes().starts_with(&needle[boundary..])
+            }
+        }
+    }
+
+    pub(crate) fn compare(&self, name: &str, other: &Self, other_name: &str) -> Ordering {
+        match (self, other) {
+            (Self::Full(left), Self::Full(right)) => left.cmp(right),
+            (Self::Shared(left), Self::Shared(right)) if Arc::ptr_eq(left, right) => {
+                name.cmp(other_name)
+            }
+            _ => {
+                let (left, left_suffix) = self.parts(name);
+                let (right, right_suffix) = other.parts(other_name);
+                left.bytes()
+                    .chain(left_suffix.bytes())
+                    .cmp(right.bytes().chain(right_suffix.bytes()))
+            }
+        }
+    }
+
+    fn parts<'a>(&'a self, name: &'a str) -> (&'a str, &'a str) {
+        match self {
+            Self::Full(path) => (path, ""),
+            Self::Shared(parent) => (parent, name),
+        }
+    }
+}
+
+pub(crate) fn split(path: &str) -> (&str, &str) {
+    path.split_at(path.rfind('/').map_or(0, |index| index + 1))
+}

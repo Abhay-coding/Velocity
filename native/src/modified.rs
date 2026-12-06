@@ -33,7 +33,7 @@ pub(crate) async fn search(
         for entry in chunk {
             if terms
                 .iter()
-                .all(|term| term.matches(&entry.name_key, &entry.path_key, entry.is_directory))
+                .all(|term| term.matches(entry))
             {
                 pending.push(entry.clone());
                 if pending.len() == 64 {

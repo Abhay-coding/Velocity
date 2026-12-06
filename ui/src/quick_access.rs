@@ -42,6 +42,11 @@ pub(crate) struct QuickAccess {
 }
 
 impl QuickAccess {
+    pub(crate) fn preferred_startup_path(path: &Path) -> Option<PathBuf> {
+        let history = load(path).ok()?;
+        if history.recent_enabled { history.recent.into_iter().next() } else { None }
+    }
+
     pub(crate) fn wire(
         ui: &SearchBar,
         provider: Arc<FolderProvider>,

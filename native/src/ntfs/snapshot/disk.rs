@@ -271,11 +271,15 @@ pub(crate) fn restore(
         return Ok(None);
     };
     let started = Instant::now();
-    let saved = read_file(file)?.into_snapshot(root, exclusions)?;
-    let decode_ms = started.elapsed().as_millis();
+    let saved = read_file(file)?;
+    let decode_us = started.elapsed().as_micros();
+    let projection = Instant::now();
+    let saved = saved.into_snapshot(root, exclusions)?;
+    let projection_us = projection.elapsed().as_micros();
     let mut coverage = RootCoverage::new(root.to_path_buf(), RootState::Ready);
     coverage.canonical = Some(canonical);
     coverage.volume = Some(reader.volume.clone());
+    let validation = Instant::now();
     let (next, mut coverage) = advance(
         &reader,
         &saved,
@@ -286,8 +290,10 @@ pub(crate) fn restore(
         true,
     )?
     .ok_or_else(|| invalid("could not validate saved NTFS scope"))?;
+    let validation_us = validation.elapsed().as_micros();
     let changed = !next.same_projection(&saved);
-    tracing::info!(root = %root.display(), decode_ms, restore_ms = started.elapsed().as_millis(), "Restored NTFS snapshot");
+    tracing::info!(root = %root.display(), decode_us, projection_us, validation_us,
+        restore_us = started.elapsed().as_micros(), "Restored NTFS snapshot");
     coverage.ntfs = Some(Arc::new(next));
     coverage.ntfs_restored = true;
     Ok(Some((coverage, changed)))

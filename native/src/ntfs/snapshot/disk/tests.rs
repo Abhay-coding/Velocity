@@ -78,6 +78,10 @@ fn fixture() -> (PathBuf, PathBuf, PathBuf) {
 }
 
 fn provider(cache: &Path, roots: &[PathBuf], extra_exclusion: Option<&str>) -> Arc<FolderProvider> {
+    Arc::new(configured_provider(cache, roots, extra_exclusion))
+}
+
+fn configured_provider(cache: &Path, roots: &[PathBuf], extra_exclusion: Option<&str>) -> FolderProvider {
     let exclusions: Vec<_> = [
         "**/System Volume Information/**",
         "**/$RECYCLE.BIN/**",
@@ -87,12 +91,10 @@ fn provider(cache: &Path, roots: &[PathBuf], extra_exclusion: Option<&str>) -> A
     .map(str::to_owned)
     .chain(extra_exclusion.map(|directory| format!("**/{directory}/**")))
     .collect();
-    Arc::new(
-        FolderProvider::new(roots.to_vec(), &exclusions)
-            .unwrap()
-            .with_ntfs_snapshots(super::super::super::DEFAULT_BATCH_BYTES)
-            .with_snapshot_cache(cache.to_path_buf()),
-    )
+    FolderProvider::new(roots.to_vec(), &exclusions)
+        .unwrap()
+        .with_ntfs_snapshots(super::super::super::DEFAULT_BATCH_BYTES)
+        .with_snapshot_cache(cache.to_path_buf())
 }
 
 fn coverage(provider: &FolderProvider, root: &Path) -> RootCoverage {
@@ -173,6 +175,55 @@ async fn restart(
     provider
 }
 
+async fn measure_warm_open(
+    cache: &Path,
+    roots: &[PathBuf],
+    expected: &Path,
+    preferred: Option<PathBuf>,
+    forbidden: Option<&Path>,
+) -> Arc<FolderProvider> {
+    let prefer_recent = preferred.is_some();
+    let provider = Arc::new(configured_provider(cache, roots, None).with_preferred_startup_path(preferred));
+    let started = Instant::now();
+    let init = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.initialize().await }
+    });
+    let query_for = |file: &Path| SearchQuery {
+        scope: None,
+        text: file.file_stem().unwrap().to_string_lossy().into_owned(),
+        max_results: 100,
+        offset: 0,
+        kind: Default::default(),
+    };
+    let (first, opened) = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut first = None;
+        loop {
+            if provider.status().searchable {
+                let first = *first.get_or_insert_with(|| started.elapsed().as_micros());
+                if let Some(path) = forbidden {
+                    let inaccessible = provider.search(query_for(path)).await.unwrap();
+                    assert!(inaccessible.results.iter().all(|row| row.path != path));
+                }
+                let page = provider.search(query_for(expected)).await.unwrap();
+                if let Some(row) = page.results.iter().find(|row| row.path == expected) {
+                    File::open(&row.path).unwrap();
+                    break (first, started.elapsed().as_micros());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }).await.expect("a readable item should appear during warm startup");
+    init.await.unwrap().unwrap();
+    if let Some(path) = forbidden {
+        let page = provider.search(query_for(path)).await.unwrap();
+        assert!(page.results.iter().all(|row| row.path != path));
+        assert!(coverage(&provider, &roots[0]).ntfs.as_ref().unwrap().file_reference(path).is_none());
+    }
+    println!("warm-open,preferred={prefer_recent},first_root_us={first},open_us={opened},revoked={}", forbidden.is_some());
+    provider
+}
+
 #[test]
 #[ignore = "child fixture used by the NTFS persistence acceptance test"]
 fn interrupt_snapshot_write_child() {
@@ -213,6 +264,13 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
         .iter()
         .all(|root| root.ntfs_restored));
     drop(ordinary);
+    let second_file = b.join("fixture/alpha/budget-shared.txt");
+    for sample in 0..6 {
+        for slot in 0..2 {
+            let prefer = (sample + slot) % 2 == 0;
+            measure_warm_open(&cache, &roots, &second_file, prefer.then(|| second_file.clone()), None).await;
+        }
+    }
     let status = Command::new(std::env::current_exe().unwrap())
         .args([
             "ntfs::snapshot::disk::tests::interrupt_snapshot_write_child",
@@ -232,7 +290,7 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
 
     let offline = a.join("fixture/alpha/offline-雪.txt");
     fs::rename(a.join("fixture/alpha/budget-shared.txt"), &offline).unwrap();
-    let catch_up = restart(&cache, &roots, None).await;
+    let catch_up = measure_warm_open(&cache, &roots, &offline, Some(offline.clone()), None).await;
     assert!(catch_up
         .status()
         .roots
@@ -254,6 +312,7 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
         assert!(status.success());
     };
     acl(&["/deny", &format!("{trustee}:(RD)")]);
+    measure_warm_open(&cache, &roots, &second_file, Some(offline.clone()), Some(&offline)).await;
     let denied = restart(&cache, &roots, None).await;
     assert!(coverage(&denied, &a)
         .ntfs

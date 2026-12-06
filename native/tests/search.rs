@@ -8,6 +8,7 @@ use std::{
 
 use serde_json::Value;
 use velocity_core::{IndexProvider, SearchQuery, VelocityError};
+use velocity_core::index_provider::SearchCompletion;
 use velocity_native::{FolderProvider, RootState};
 
 struct Fixture(PathBuf);
@@ -40,6 +41,71 @@ async fn wait_for(mut predicate: impl AsyncFnMut() -> bool) {
     })
     .await
     .expect("folder monitor should settle");
+}
+
+#[tokio::test]
+async fn progressive_page_matches_the_exact_page_and_uses_the_same_revision() {
+    let fixture = Fixture::new();
+    for index in 0..8 {
+        fixture.file(&format!("folder/report-{index}.txt"));
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    let query = query("report", 0, 3);
+    let exact = provider.search(query.clone()).await.unwrap();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let completed = provider.search_progressive(query, Box::new(move |page| {
+        send.send(page).unwrap();
+    })).await.unwrap();
+    let first = receive.await.unwrap();
+    assert_eq!(first.snapshot_revision, exact.snapshot_revision);
+    assert_eq!(first.total_count, None);
+    assert!(first.partial);
+    assert_eq!(
+        first.results.iter().map(|row| &row.path).collect::<Vec<_>>(),
+        exact.results.iter().map(|row| &row.path).collect::<Vec<_>>()
+    );
+    assert!(matches!(completed, SearchCompletion::Count { revision, total: 8 }
+        if Some(revision) == first.snapshot_revision));
+}
+
+#[tokio::test]
+async fn narrowing_keeps_matches_beyond_the_first_page_and_drops_older_revisions() {
+    let fixture = Fixture::new();
+    for file in ["deep/a/ab-first.txt", "deep/a/ab-second.txt", "deep/b/one/two/three/four/five/abcd-final.txt", "deep/b/one/two/three/four/five/abcd-next.pdf"] {
+        fixture.file(file);
+    }
+    let provider = Arc::new(FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap());
+    let monitor = provider.start_monitor();
+    wait_for(async || provider.status().searchable).await;
+    let fresh = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    fresh.initialize().await.unwrap();
+    for (text, kind) in [
+        ("ab", Default::default()), ("abc", Default::default()),
+        ("abcd", Default::default()), ("ab", Default::default()),
+        ("abcd", velocity_core::index_provider::SearchKind::Files),
+        ("abcd ext:pdf", Default::default()), ("abcd", Default::default()),
+    ] {
+        let mut request = query(text, 0, 1);
+        request.kind = kind;
+        let page = provider.search(request.clone()).await.unwrap();
+        let expected = fresh.search(request).await.unwrap();
+        assert_eq!(page.total_count, expected.total_count);
+        assert_eq!(page.results[0].path, expected.results[0].path);
+    }
+    let old = provider.search(query("ab", 0, 1)).await.unwrap();
+    fs::rename(fixture.0.join("deep/b/one/two/three/four/five/abcd-final.txt"), fixture.0.join("deep/b/one/two/three/four/five/abc-new.txt")).unwrap();
+    wait_for(async || provider.status().revision != old.snapshot_revision.unwrap()).await;
+    let narrowed = provider.search(query("abc-n", 0, 1)).await.unwrap();
+    assert_eq!(narrowed.total_count, Some(1));
+    assert!(narrowed.results[0].path.ends_with("deep/b/one/two/three/four/five/abc-new.txt"));
+    fs::rename(fixture.0.join("deep/b"), fixture.0.join("deep/renamed")).unwrap();
+    wait_for(async || provider.status().revision != narrowed.snapshot_revision.unwrap()).await;
+    let by_path = provider.search(query("deep\\renamed\\one\\two\\three\\four\\five\\abc-new", 0, 10)).await.unwrap();
+    assert_eq!(by_path.total_count, Some(1));
+    assert!(by_path.results[0].path.ends_with("deep/renamed/one/two/three/four/five/abc-new.txt"));
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
 }
 
 #[tokio::test]

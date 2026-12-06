@@ -68,6 +68,15 @@ pub struct SearchResults {
     pub observed: Vec<Observation>,
 }
 
+/// A progressive search either returns a complete response or finishes the
+/// exact count for the preliminary page it already delivered.
+pub enum SearchCompletion {
+    Page(SearchResults),
+    Count { revision: u64, total: usize },
+}
+
+pub type SearchPageCallback = Box<dyn FnOnce(SearchResults) + Send>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileEventKind {
     Appeared,
@@ -150,6 +159,15 @@ pub trait IndexProvider: Send + Sync {
 
     /// Search for files matching the query
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults>;
+    /// Optionally deliver a page whose order and revision are already final,
+    /// then return its exact count. Providers may return a complete page instead.
+    async fn search_progressive(
+        &self,
+        query: SearchQuery,
+        _first_page: SearchPageCallback,
+    ) -> VelocityResult<SearchCompletion> {
+        self.search(query).await.map(SearchCompletion::Page)
+    }
 
     /// Get index statistics
     async fn stats(&self) -> VelocityResult<IndexStats>;
