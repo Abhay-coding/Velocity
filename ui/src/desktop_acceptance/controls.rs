@@ -99,6 +99,15 @@ async fn verify(
             && ui.get_coverage().contains("unavailable")
     })
     .await?;
+    for expected in [true, false] {
+        on_ui(ui, |ui| ui.invoke_toggle_low_impact()).await?;
+        let shown = on_ui(ui, |ui| ui.get_low_impact_indexing()).await?;
+        let saved = crate::folder_setup::load(&stage.join("search-folder.toml"))?;
+        if shown != expected || native.low_impact() != expected || saved.low_impact != Some(expected) {
+            return Err(failure("Low-impact indexing did not update the app and saved setting"));
+        }
+    }
+    println!("Low-impact indexing toggled and saved from Manage folders");
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")

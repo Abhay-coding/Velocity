@@ -58,7 +58,55 @@ A separate desktop runner sends Ctrl+Shift+F9 through Windows, types the fixture
 
 The standalone build also passed an automatic sign-in run after reboot in the Windows 11 IoT Enterprise LTSC evaluation guest (build 26100.1742), using the standard account, the folder backend and software rendering. The shortcut-to-open time was 5,965.6 ms at sign-in and 5,495.3 ms on the subsequent offline-rename pass. The first searchable root appeared 66.1 ms and 57.9 ms after provider start, respectively. The sign-in task reached its first shortcut 260.8 seconds after Explorer started in the software-emulated guest. This records the fresh-sign-in flow with its automation and emulation delay. Stopwatch timing starts at shortcut injection, after that delay.
 
+## 5.5 Stay responsive under churn
+
+The folder-provider workload created 2,056 files in eight batches and moved a directory with 1,024 indexed files. Searches ran against a separate healthy root while mutations were in flight. The final manifest had zero missing, extra or duplicate paths. Eight normal-mode marker samples gave 90.6 ms event-to-visible p95. The directory move converged in 91.4 ms. Healthy-root query p95 was 1.18 ms. Idle process CPU was 15.6 ms across a 2.0 s window.
+
+Multi-root merging took about 2–3 ms per measured publication. Swapping the snapshot under the write lock took about 20–35 µs. Leave the sorted merge unchanged for this workload. In a separate elevated SMB test, the healthy root kept updating while the share was disconnected, the share remained paused on reconnect, and resuming only that root found the offline rename with exact counts. The million-entry desktop run measured 102.3 ms first-paint p95 at idle and 130.2 ms during repeated live creates and deletes. Eight samples per mode produced zero stale frames. Snapshot reclamation in the live run took around 11 ms outside the publication lock.
+
+## 5.6 Rare substring matches
+
+The million-entry folder scan measured 28.27 ms p95 for a rare substring, 30.16 ms for a common query, and 26.11 ms for a miss over 100 samples per query. The manifest matched the disk throughout the comparison. The rare scan remained within the 30 ms provider budget used for this experiment. Defer a trigram index and its memory and update costs until a representative corpus exceeds that budget.
+
+## 5.7 Low-impact indexing
+
+Manage folders exposes **Low impact**. The preference persists with folder settings, and a starting default is available through `[indexing] low_impact = true`. When enabled, filesystem notifications coalesce for 500 ms. Windows reduces CPU, memory and I/O priority for background reconciliation. Search continues on the last snapshot and the status bar shows the delay. The per-folder **Reindex** action skips the background delay and runs at normal priority.
+
+| Churn metric | Normal | Low impact |
+| --- | ---: | ---: |
+| Healthy-root query p95 | 1.18 ms | 1.17 ms |
+| Event-to-visible p95 | 90.6 ms | 499.0 ms |
+| Directory move to full manifest | 91.4 ms | 513.7 ms |
+| Process CPU across the burst | 641 ms | 781 ms |
+| Process write bytes across the burst | 18,046 | 81,021 |
+| Idle CPU over two seconds | 15.6 ms | 15.6 ms |
+
+CPU and logical I/O include the fixture writer, tracing and search polling. The longer low-impact run also polled more times. The test confirms the freshness trade-off and unchanged query responsiveness. Battery energy and physical disk traffic under external load remain unmeasured on this host.
+
+## 5.8 Local speed test
+
+`./tools/speed-test.ps1` launches two isolated desktop passes over a synthetic corpus, then exports JSON with first useful frame and exact-count frame samples, percentiles, state, renderer, tab count and preview mode. Every pass starts a fresh process and folder index. Each timed set follows warm-up, with the Windows file cache uncontrolled. Two ten-sample runs at 100,000 entries measured first-frame p95 of 56.8 and 56.9 ms and exact-count frame p95 of 62.6 and 56.9 ms.
+
+## 5.9 Windows installer
+
+The [Windows download page](../download.md) links from the README. The per-user Velopack test package uses an isolated app identifier and a pilot channel. The artifact verifier checks Windows x64 setup, package version, feed hashes and SHA-256 for the setup and portable files. The Windows CI job runs the unsigned build and checks without uploading assets. Signed builds require Authenticode verification against a supplied publisher subject.
+
+## 5.10 Velopack pilot
+
+The application recognizes Velopack lifecycle hooks and stores installed settings outside the directory replaced during upgrades. The local pilot stages packages with checksum verification, deliberately invokes the updater, and tests configuration preservation and uninstall. The installed and portable applications leave automatic updates disabled. A trusted signer, signed update verification, a signed GitHub test feed and the failed-launch recovery gate are required before a public rollout.
+
 ## Reproduce
+
+Use new fixture paths for the churn comparison.
+
+```powershell
+cargo build --locked --release -p velocity-native --example index_churn
+$env:RUST_LOG = 'velocity_native=debug,warn'
+& target/release/examples/index_churn.exe target/churn-normal
+& target/release/examples/index_churn.exe target/churn-low-impact --low-impact
+./tools/speed-test.ps1
+```
+
 
 ```powershell
 cargo test --locked --workspace --all-features

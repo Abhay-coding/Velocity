@@ -411,6 +411,7 @@ export component SearchBar inherits Window {
         folder-tray-height > 0px ? folder-tray-height : folder-tray-default);
     in property <string> backend-name;
     in property <bool> index-paused;
+    in property <bool> low-impact-indexing;
     in property <bool> index-needs-retry;
     in property <bool> index-scanning;
     in property <bool> index-command-pending;
@@ -478,6 +479,7 @@ export component SearchBar inherits Window {
     callback details-requested(int);
     callback retry-requested();
     callback pause-requested();
+    callback toggle-low-impact();
     callback escape-pressed();
 
     public function focus-search() { input.focus-input(); }
@@ -1532,6 +1534,12 @@ export component SearchBar inherits Window {
                 if native-backend && !needs-folder && !folders-open: Button {
                     text: "Manage folders"; quiet: true;
                     clicked => { folders-open = true; }
+                }
+                if native-backend && folders-open: Button {
+                    text: low-impact-indexing ? "Low impact on" : "Low impact off";
+                    quiet: true;
+                    enabled: !choosing-folder;
+                    clicked => { toggle-low-impact(); }
                 }
                 if native-backend && folders-open: Button { text: index-paused ? "Resume all" : "Pause all"; quiet: true; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
                 if native-backend && folders-open: Button { text: index-needs-retry ? "Retry index" : "Reindex all"; quiet: true; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }

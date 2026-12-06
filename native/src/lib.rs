@@ -1,4 +1,5 @@
 mod folder;
+mod indexing_priority;
 mod monitor;
 mod modified;
 #[cfg(windows)]
@@ -162,6 +163,7 @@ pub struct NativeStatus {
     pub scanning: bool,
     pub paused: bool,
     pub searchable: bool,
+    pub background_delayed: bool,
     pub indexed_entries: usize,
     pub roots: Vec<RootCoverage>,
 }
@@ -183,6 +185,7 @@ pub struct FolderProvider {
     pause_epoch: Arc<AtomicU64>,
     rebuild: Arc<tokio::sync::Mutex<()>>,
     narrowed: std::sync::Mutex<Option<Narrowed>>,
+    low_impact: AtomicBool,
     stopped: tokio::sync::Notify,
     ntfs_batch_bytes: Option<usize>,
     #[cfg(windows)]
@@ -256,6 +259,7 @@ impl FolderProvider {
             pause_epoch: Arc::default(),
             rebuild: Arc::default(),
             narrowed: Default::default(),
+            low_impact: AtomicBool::new(false),
             stopped: tokio::sync::Notify::new(),
             ntfs_batch_bytes: None,
             #[cfg(windows)]
@@ -289,6 +293,19 @@ impl FolderProvider {
     pub fn with_preferred_startup_path(mut self, path: Option<PathBuf>) -> Self {
         self.preferred_startup_path = path.filter(|path| path.is_absolute());
         self
+    }
+
+    pub fn with_low_impact(self, enabled: bool) -> Self {
+        self.set_low_impact(enabled);
+        self
+    }
+
+    pub fn set_low_impact(&self, enabled: bool) {
+        self.low_impact.store(enabled, Ordering::Release);
+    }
+
+    pub fn low_impact(&self) -> bool {
+        self.low_impact.load(Ordering::Acquire)
     }
 
     pub fn status(&self) -> NativeStatus {
@@ -349,7 +366,7 @@ impl FolderProvider {
             if root.root == path && !root.paused { Pending::Scan } else { Pending::Clean }
         }).collect::<Vec<_>>();
         if pending.iter().any(|root| matches!(root, Pending::Scan)) {
-            self.rebuild_roots(Some(pending), false).await?;
+            self.rebuild_roots(Some(pending), false, false).await?;
         }
         Ok(())
     }
@@ -369,7 +386,7 @@ impl FolderProvider {
             })
             .collect::<Vec<_>>();
         if pending.iter().any(|root| matches!(root, Pending::Scan)) {
-            self.rebuild_roots(Some(pending), false).await?;
+            self.rebuild_roots(Some(pending), false, false).await?;
         }
         Ok(())
     }
@@ -382,6 +399,7 @@ impl FolderProvider {
         &self,
         dirty: Option<Vec<Pending>>,
         #[cfg_attr(not(windows), allow(unused_variables))] startup: bool,
+        background: bool,
     ) -> VelocityResult<()> {
         let guard = self.rebuild.clone().lock_owned().await;
         if self.stop.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
@@ -403,7 +421,9 @@ impl FolderProvider {
         let snapshot_cache = self.snapshot_cache.clone();
         #[cfg(windows)]
         let preferred_startup_path = self.preferred_startup_path.clone();
+        let low_priority = self.low_impact() && background;
         tokio::task::spawn_blocking(move || {
+            let _priority = indexing_priority::Background::enter(low_priority);
             let _guard = guard;
             let cancelled =
                 || stop.load(Ordering::Acquire) || epoch.load(Ordering::Acquire) != starting_epoch;
@@ -644,6 +664,7 @@ fn publish(
     cancelled: impl Fn() -> bool,
     started: Instant,
 ) {
+    let merge_started = Instant::now();
     let merged = (changed && !cancelled()).then(|| {
         let mut populated = by_root.iter().filter(|entries| !entries.is_empty());
         match (populated.next(), populated.next()) {
@@ -659,6 +680,8 @@ fn publish(
         entries.dedup();
         Arc::new(entries)
     });
+    let merge_us = merge_started.elapsed().as_micros();
+    let publish_started = Instant::now();
     let mut state = state.write().unwrap();
     let scanning = coverage
         .iter()
@@ -700,7 +723,12 @@ fn publish(
         state.status.revision = state.status.revision.wrapping_add(1);
     }
     drop(state);
+    let publish_us = publish_started.elapsed().as_micros();
+    let reclaim_started = Instant::now();
     drop(previous_snapshots);
+    if changed {
+        debug!(merge_us, publish_us, reclaim_us = reclaim_started.elapsed().as_micros(), "Measured index publication");
+    }
 }
 
 fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
@@ -944,7 +972,7 @@ impl FolderProvider {
 #[async_trait]
 impl IndexProvider for FolderProvider {
     async fn initialize(&self) -> VelocityResult<()> {
-        self.rebuild_roots(None, true).await
+        self.rebuild_roots(None, true, false).await
     }
 
     async fn search(&self, query: SearchQuery) -> VelocityResult<SearchResults> {
@@ -996,7 +1024,7 @@ impl IndexProvider for FolderProvider {
     }
 
     async fn reindex(&self) -> VelocityResult<()> {
-        self.rebuild_roots(None, false).await
+        self.rebuild_roots(None, false, false).await
     }
 
     async fn pause_indexing(&self) -> VelocityResult<()> {

@@ -131,6 +131,8 @@ pub struct IndexingConfig {
     pub interval_secs: u64,     // Re-index interval
     pub show_progress: bool,
     pub partial_search_allowed: bool,
+    #[serde(default)]
+    pub low_impact: bool,
 }
 
 impl IndexingConfig {
@@ -237,6 +239,7 @@ impl Default for Config {
                 interval_secs: 300,
                 show_progress: true,
                 partial_search_allowed: true,
+                low_impact: false,
             },
             ui: UiConfig {
                 theme: "system".to_string(),
@@ -295,11 +298,30 @@ impl Config {
         Ok(config)
     }
 
+    /// Store installed settings outside the directory replaced during an upgrade.
+    /// A portable copy keeps its settings beside its executable.
+    pub fn settings_directory() -> VelocityResult<PathBuf> {
+        let executable = std::env::current_exe()?;
+        let directory = executable.parent().ok_or_else(|| VelocityError::Config("No exe parent".into()))?;
+        #[cfg(windows)]
+        if let Some(install) = directory.parent().filter(|install| {
+            directory.file_name().is_some_and(|name| name.eq_ignore_ascii_case("current"))
+                && directory.join("sq.version").is_file()
+                && install.join("Update.exe").is_file()
+        }) {
+            let base = std::env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| VelocityError::Config("Cannot locate local application data".into()))?;
+            let name = install.file_name()
+                .ok_or_else(|| VelocityError::Config("Cannot locate the installation name".into()))?;
+            let settings = PathBuf::from(base).join("Velocity").join("settings").join(name);
+            std::fs::create_dir_all(&settings)?;
+            return Ok(settings);
+        }
+        Ok(directory.to_path_buf())
+    }
+
     pub fn load() -> VelocityResult<Self> {
-        let exe_dir = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| VelocityError::Config("No exe parent".to_string()))?
-            .to_path_buf();
+        let exe_dir = Self::settings_directory()?;
 
         // Try to load config.toml for all settings
         let config_path = exe_dir.join("config.toml");
@@ -369,12 +391,10 @@ impl Config {
 
     /// Save all configuration to config.toml
     pub fn save_config(&self, exe_dir: Option<PathBuf>) -> VelocityResult<()> {
-        let dir = exe_dir.unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
+        let dir = match exe_dir {
+            Some(directory) => directory,
+            None => Self::settings_directory()?,
+        };
         let config_path = dir.join("config.toml");
         let content = toml::to_string_pretty(self)
             .map_err(|e| VelocityError::Config(format!("Failed to serialize config: {}", e)))?;

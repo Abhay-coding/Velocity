@@ -66,6 +66,7 @@ struct StopOnDrop(Arc<Signals>);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.stop.store(true, Ordering::Release);
+        self.0.provider.state.write().unwrap().status.background_delayed = false;
     }
 }
 
@@ -139,7 +140,16 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
         }
         tokio::select! {
             _ = provider.stopped.notified() => break,
-            _ = signals.changed.notified() => tokio::time::sleep(Duration::from_millis(80)).await,
+            _ = signals.changed.notified() => {
+                let delay = if provider.low_impact() { 500 } else { 80 };
+                if provider.low_impact() && !provider.paused.load(Ordering::Acquire) {
+                    provider.state.write().unwrap().status.background_delayed = true;
+                }
+                tokio::select! {
+                    _ = provider.stopped.notified() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+                }
+            },
             _ = journal_tick.tick(), if cfg!(windows) && provider.ntfs_batch_bytes.is_some() => {},
             _ = fallback_tick.tick(), if !polling.is_empty() => {
                 for &index in &polling {
@@ -170,7 +180,7 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
             let affected = dirty.iter().enumerate().filter_map(|(index, pending)| {
                 (!matches!(pending, Pending::Clean)).then_some(index)
             }).collect::<Vec<_>>();
-            if let Err(error) = provider.rebuild_roots(Some(dirty), false).await {
+            if let Err(error) = provider.rebuild_roots(Some(dirty), false, true).await {
                 warn!(%error, "Could not reconcile changed folders");
             }
             if provider.pause_epoch.load(Ordering::Acquire) != epoch {
@@ -181,6 +191,9 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
                     }
                 }
             }
+        }
+        if status.background_delayed {
+            provider.state.write().unwrap().status.background_delayed = false;
         }
     }
 }

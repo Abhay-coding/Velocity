@@ -8,7 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><strong>Build for Windows</strong></a> ·
+  <a href="docs/download.md"><strong>Windows downloads</strong></a> ·
+  <a href="#get-started">Build from source</a> ·
   <a href="#search-examples">Try a search</a> ·
   <a href="#benchmarks">See the benchmarks</a> ·
   <a href="#development">Explore the Rust workspace</a>

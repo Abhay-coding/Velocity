@@ -247,6 +247,8 @@ fn coverage_text(status: &NativeStatus) -> String {
         } else {
             " · Paused"
         });
+    } else if status.background_delayed && status.searchable {
+        text.push_str(" · Low-impact indexing · Showing last index");
     } else if status.scanning && status.searchable {
         text.push_str(" · Updating · Showing last index");
     }
@@ -339,6 +341,14 @@ fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
 }
 
 fn main() -> VelocityResult<()> {
+    // Velopack calls these hooks synchronously and continues once we exit.
+    // Launching Velocity never checks, downloads or applies a package.
+    if matches!(
+        std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str),
+        Some("--veloapp-install" | "--veloapp-obsolete" | "--veloapp-updated" | "--veloapp-uninstall")
+    ) {
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -398,6 +408,7 @@ fn main() -> VelocityResult<()> {
                 Default::default()
             }).unwrap_or_default();
             let effective = saved.roots(&roots);
+            let low_impact = saved.low_impact.unwrap_or(config.indexing.low_impact);
             folder_settings = Some((settings, roots, saved));
             let native = FolderProvider::new(
                 effective,
@@ -406,7 +417,7 @@ fn main() -> VelocityResult<()> {
                 } else {
                     &[]
                 },
-            )?;
+            )?.with_low_impact(low_impact);
             let native = Arc::new(if config.search.ntfs_snapshots {
                 let preferred = if temporary {
                     None
@@ -495,6 +506,25 @@ fn main() -> VelocityResult<()> {
         let monitor = monitor.clone();
         let handle = runtime.handle().clone();
         let saved = Rc::new(RefCell::new(saved));
+        ui.set_low_impact_indexing(native.low_impact());
+        let (mode_ui, mode_native, mode_settings, mode_saved) =
+            (weak.clone(), native.clone(), settings.clone(), saved.clone());
+        ui.on_toggle_low_impact(move || {
+            let Some(ui) = mode_ui.upgrade() else { return };
+            if ui.get_choosing_folder() { return; }
+            let enabled = !mode_native.low_impact();
+            let mut next = mode_saved.borrow().clone();
+            next.low_impact = Some(enabled);
+            let persisted = mode_settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
+            *mode_saved.borrow_mut() = next;
+            mode_native.set_low_impact(enabled);
+            ui.set_low_impact_indexing(enabled);
+            if persisted.is_err() {
+                ui.set_index_message("Low-impact indexing applies to this session. Velocity could not save the setting.".into());
+            } else {
+                ui.set_index_message("".into());
+            }
+        });
         ui.on_change_folder(move |index| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_choosing_folder() || ui.get_index_command_pending() || ui.get_pause_command_pending() {
