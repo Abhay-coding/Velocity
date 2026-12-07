@@ -78,6 +78,8 @@ Choose **Enable launcher** on the blank search screen, then use `>` before an ap
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
+Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space</kbd> to preview the selected item. Use ↑ and ↓ in the preview to compare results, <kbd>Enter</kbd> to open the current item, or <kbd>Esc</kbd> to return to the selected row. Velocity previews local text, PNG, JPEG, and BMP files, lists the first 32 entries in ZIP archives up to 8 MiB, and shows the first frame of Motion JPEG AVI videos up to 24 MiB. Other items show available details. In the wide layout, choose **Show preview here** to preview beside the results.
+
 <details>
 <summary><strong>More shortcuts and the compact layout</strong></summary>
 

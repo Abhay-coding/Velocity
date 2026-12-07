@@ -30,6 +30,7 @@ mod launcher;
 mod launcher_catalog;
 mod locations;
 mod plain_search;
+mod preview;
 mod project_search;
 mod query_help;
 mod quick_access;
@@ -473,6 +474,14 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    ui.set_preview_enabled(config.ui.preview_enabled);
+    let preview_timing = if config.ui.preview_enabled {
+        let preview_state = state.clone();
+        Some(preview::connect(&ui, &runtime, config.ui.preview_max_size_mb, move |id| {
+            preview_state.lock().unwrap().paths.get(id as usize).cloned()
+        }))
+    } else { None };
+
     let project_scope = project_search::wire(
         &ui,
         state.clone(),
@@ -605,7 +614,8 @@ fn main() -> VelocityResult<()> {
     #[cfg(feature = "desktop-acceptance")]
     let acceptance = desktop_acceptance::Run::from_env(native.as_ref())?;
     #[cfg(feature = "desktop-acceptance")]
-    let (paint_observer, paint_window) = (acceptance.clone(), ui.as_weak());
+    let paint_observer = acceptance.clone();
+    let paint_window = ui.as_weak();
     let rendering_notifier = ui.window().set_rendering_notifier(move |state, _| {
         if matches!(state, slint::RenderingState::AfterRendering) {
             if let Some((generation, edited)) = render_time.lock().unwrap().take() {
@@ -615,9 +625,13 @@ fn main() -> VelocityResult<()> {
                     "First search page painted"
                 );
             }
-            #[cfg(feature = "desktop-acceptance")]
-            if let (Some(observer), Some(ui)) = (&paint_observer, paint_window.upgrade()) {
-                observer.after_rendering(&ui);
+            if let Some(ui) = paint_window.upgrade() {
+                if let Some(timing) = &preview_timing { timing.after_rendering(&ui); }
+                #[cfg(feature = "desktop-acceptance")]
+                {
+                    if let Some(observer) = &paint_observer { observer.after_rendering(&ui); }
+                    if ui.get_preview_open() { desktop_acceptance::record_preview_frame(&ui); }
+                }
             }
         }
     });
@@ -1174,10 +1188,13 @@ fn main() -> VelocityResult<()> {
     ui.on_escape_pressed(move || {
         pending_open.lock().unwrap().pending_open = None;
         if let Some(ui) = weak.upgrade() {
+            ui.invoke_dismiss_previews();
             let _ = ui.hide();
         }
     });
+    let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
+        if let Some(ui) = weak.upgrade() { ui.invoke_dismiss_previews(); }
         state.lock().unwrap().pending_open = None;
         slint::CloseRequestResponse::HideWindow
     });
