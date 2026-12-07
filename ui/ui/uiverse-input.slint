@@ -1,0 +1,22 @@
+// Input focus treatment adapted from "Command palette search input" by uiverse-astronaut.
+// Source: https://uiverse.io/uiverse-astronaut/orange-starfish-84 (MIT, see THIRD-PARTY-NOTICES.md).
+import { Theme } from "theme.slint";
+
+export component UiverseInputSurface inherits Rectangle {
+    in property <bool> focused;
+
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: focused ? Theme.accent : Theme.line;
+    background: Theme.canvas;
+    animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 120ms; }
+    clip: true;
+
+    Rectangle {
+        x: 1px; y: 1px; width: max(0px, parent.width - 2px); height: max(0px, parent.height - 2px);
+        border-radius: 5px; border-width: 1px; border-color: Theme.accent.with-alpha(0.32);
+        opacity: root.focused && !Theme.high-contrast ? 1 : 0;
+        animate opacity { duration: Theme.reduce-motion ? 0ms : 120ms; }
+    }
+    @children
+}

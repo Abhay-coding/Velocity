@@ -801,6 +801,7 @@ pub(super) fn entry(
             .unwrap_or_else(|| "File".into())
     };
     let row = WorkspaceRow {
+        category: crate::file_icon_category(&path).into(),
         kind: kind.into(),
         group: "".into(),
         marked: false,

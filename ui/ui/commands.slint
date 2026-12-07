@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
+import { Button, Glyph, SatinBackdrop, ShortcutKey, Theme } from "theme.slint";
+import { UiverseInputSurface } from "uiverse-input.slint";
 
 export struct CommandItem { label: string, detail: string, shortcut: string }
 
@@ -20,25 +21,26 @@ export global CommandState {
 export component CommandPalette inherits Rectangle {
     x: 0px; y: 0px;
     visible: CommandState.open;
-    background: #0b111b99;
+    background: #090b0bb8;
+    property <length> command-row-height: 36px * Theme.text-scale;
     property <int> cursor: 0;
     property <bool> shown: CommandState.open;
     changed shown => { if shown { entry.focus(); cursor = 0; } }
     property <bool> capturing: CommandState.capture;
     changed capturing => { if shown { entry.focus(); cursor = 0; } }
     TouchArea { clicked => { CommandState.dismiss(); } }
-    Rectangle {
-        width: min(560px, parent.width - 28px);
-        height: min(CommandState.capture ? 220px : 386px, parent.height - 32px);
+    SatinBackdrop {
+        width: min(576px, parent.width - 28px);
+        height: min(CommandState.capture ? 184px : 366px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: min(57px, (parent.height - self.height) / 2);
-        border-radius: 8px; background: Theme.surface;
+        border-radius: 9px;
         border-width: 1px; border-color: Theme.line; clip: true;
         accessible-role: groupbox; accessible-label: CommandState.title;
         TouchArea {}
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding: 12px; spacing: 7px;
+            padding: 12px; spacing: 8px;
             HorizontalLayout {
                 spacing: 8px; vertical-stretch: 0;
                 Text {
@@ -47,19 +49,23 @@ export component CommandPalette inherits Rectangle {
                 }
                 Button { text: "Close"; quiet: true; clicked => { CommandState.dismiss(); } }
             }
-            Rectangle {
-                height: max(33px, 29px * Theme.text-scale);
-                border-radius: 5px; border-width: 1px;
-                border-color: entry.has-focus ? Theme.accent : Theme.line; background: Theme.canvas;
+            UiverseInputSurface {
+                height: max(38px, 32px * Theme.text-scale);
+                focused: entry.has-focus;
+                Glyph {
+                    x: 10px; y: (parent.height - self.height) / 2;
+                    commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
+                    tint: entry.has-focus ? Theme.accent : Theme.icon;
+                }
                 Text {
-                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    x: 34px; width: max(0px, parent.width - 44px); height: parent.height;
                     visible: entry.text == "" || CommandState.capture;
                     text: CommandState.capture ? "Press a shortcut" : "Type to search";
                     color: Theme.muted; font-size: 13px * Theme.text-scale;
                     vertical-alignment: center;
                 }
                 entry := TextInput {
-                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    x: 34px; width: max(0px, parent.width - 44px); height: parent.height;
                     text <=> CommandState.query;
                     single-line: true; read-only: CommandState.capture;
                     color: Theme.ink; font-size: 13px * Theme.text-scale; vertical-alignment: center;
@@ -80,7 +86,7 @@ export component CommandPalette inherits Rectangle {
                         }
                         if event.text == Key.DownArrow || event.text == Key.UpArrow {
                             cursor = clamp(cursor + (event.text == Key.DownArrow ? 1 : -1), 0, max(0, CommandState.rows.length - 1));
-                            let row-height = 40px * Theme.text-scale;
+                            let row-height = root.command-row-height;
                             let y = cursor * row-height + list.content-y;
                             if y < 0px { list.content-y -= y; }
                             if y + row-height > list.visible-height { list.content-y -= y + row-height - list.visible-height; }
@@ -97,9 +103,10 @@ export component CommandPalette inherits Rectangle {
             list := ListView {
                 vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
                 for item[index] in CommandState.rows: Rectangle {
-                    height: 40px * Theme.text-scale;
-                    background: index == cursor ? Theme.selection : area.has-hover ? Theme.hover : transparent;
+                    height: root.command-row-height;
+                    background: area.pressed ? Theme.pressed : index == cursor ? Theme.selection : area.has-hover ? Theme.hover : Theme.surface;
                     border-radius: 4px;
+                    Rectangle { width: 2px; height: parent.height - 8px; x: 1px; y: 4px; background: index == cursor && !Theme.high-contrast ? Theme.accent : transparent; }
                     accessible-role: list-item;
                     accessible-label: item.label + " " + item.detail + " " + item.shortcut;
                     accessible-item-selected: index == cursor;
@@ -111,12 +118,12 @@ export component CommandPalette inherits Rectangle {
                             Text { text: item.label; color: index == cursor ? Theme.selection-ink : Theme.ink; font-size: 13px * Theme.text-scale; overflow: elide; }
                             if item.detail != "": Text { text: item.detail; color: index == cursor ? Theme.selection-ink : Theme.muted; font-size: 11px * Theme.text-scale; overflow: elide; }
                         }
-                        if item.shortcut != "": Text {
-                            text: item.shortcut; color: index == cursor ? Theme.selection-ink : Theme.muted;
-                            font-size: 11px * Theme.text-scale; vertical-alignment: center;
+                        if item.shortcut != "": VerticalLayout {
+                            alignment: center;
+                            ShortcutKey { text: item.shortcut; }
                         }
                     }
-                    area := TouchArea { clicked => { CommandState.choose(index); } }
+                    area := TouchArea { mouse-cursor: pointer; clicked => { CommandState.choose(index); } }
                 }
             }
         }

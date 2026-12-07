@@ -209,7 +209,7 @@ pub(super) async fn verify(
     })
     .await?;
     on_ui(workspace, |ui| shortcut(&ui, "w")).await?;
-    advanced_tabs(workspace, &outside).await?;
+    advanced_tabs(search_window, workspace, &outside).await?;
     save_split(search_window, workspace, &inside, &outside, inside_id).await?;
     on_ui(workspace, |ui| {
         shortcut(&ui, "w");
@@ -247,7 +247,11 @@ pub(super) async fn verify(
     Ok(())
 }
 
-async fn advanced_tabs(ui: &Weak<WorkspaceWindow>, outside: &str) -> VelocityResult<()> {
+async fn advanced_tabs(
+    search: &Weak<SearchBar>,
+    ui: &Weak<WorkspaceWindow>,
+    outside: &str,
+) -> VelocityResult<()> {
     on_ui(ui, |ui| ui.invoke_duplicate_tab()).await?;
     check_folder(ui, outside, 2).await?;
     let duplicated = on_ui(ui, |ui| {
@@ -280,6 +284,39 @@ async fn advanced_tabs(ui: &Weak<WorkspaceWindow>, outside: &str) -> VelocityRes
         },
     )
     .await?;
+    on_ui(ui, |_| {
+        crate::workspace::for_each_detached(WorkspaceWindow::invoke_return_to_search);
+    })
+    .await?;
+    ui_wait(search, "Search reopened from the detached workspace", |ui| {
+        ui.window().is_visible()
+    })
+    .await?;
+    let search_focused = on_ui(search, |ui| {
+        let query = ui.get_query_text();
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: "z".into() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: "z".into() });
+        let inserted = ui.get_query_text() != query;
+        ui.invoke_restore_search(query, ui.get_result_filter());
+        inserted
+    })
+    .await?;
+    if !search_focused {
+        return Err(failure("Returning to Search did not focus its query"));
+    }
+    let detached_kept_tab = on_ui(ui, |_| {
+        let mut retained = false;
+        crate::workspace::for_each_detached(|window| {
+            retained |= window.window().is_visible() && window.get_tabs().row_count() == 1
+                && window.get_selected_row() == 0;
+        });
+        retained
+    })
+    .await?;
+    if !detached_kept_tab {
+        return Err(failure("Returning to Search discarded the detached workspace"));
+    }
+    on_ui(search, |ui| { let _ = ui.hide(); }).await?;
     on_ui(ui, |ui| {
         crate::workspace::for_each_detached(|window| {
             window.invoke_close_tab(window.get_active_tab())

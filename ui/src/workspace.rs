@@ -63,6 +63,7 @@ pub(crate) struct Browser {
     state: Arc<Mutex<Workspace>>,
     services: Arc<Services>,
     detached: Option<u64>,
+    primary: slint::Weak<WorkspaceWindow>,
     positioned: Arc<AtomicBool>,
     commands: Commands,
     dock: dock::Dock,
@@ -94,6 +95,7 @@ impl Browser {
             }),
             None,
             commands,
+            ui.as_weak(),
         )
     }
 
@@ -102,6 +104,7 @@ impl Browser {
         services: Arc<Services>,
         detached: Option<u64>,
         commands: Commands,
+        primary: slint::Weak<WorkspaceWindow>,
     ) -> Self {
         ui.set_preview_enabled(services.preview.0);
         let browser = Self {
@@ -111,6 +114,7 @@ impl Browser {
             places: Arc::default(),
             services,
             detached,
+            primary,
             positioned: Arc::default(),
             commands,
         };
@@ -655,6 +659,10 @@ impl Browser {
                     .map(|place| WorkspacePlace {
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
+                        address: match &place.destination {
+                            places::Destination::Folder(path) => display(path).into(),
+                            _ => Default::default(),
+                        },
                     })
                     .collect::<Vec<_>>();
                 *state.lock().unwrap() = places;
@@ -906,7 +914,19 @@ impl Browser {
         });
         let Some(tab) = tab else { return };
         let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
-        let browser = Self::create(&new, self.services.clone(), Some(id), self.commands.clone());
+        let primary = self.primary.clone();
+        let browser = Self::create(
+            &new,
+            self.services.clone(),
+            Some(id),
+            self.commands.clone(),
+            primary.clone(),
+        );
+        new.on_return_to_search(move || {
+            if let Some(primary) = primary.upgrade() {
+                primary.invoke_return_to_search();
+            }
+        });
         new.set_dark(ui.get_dark());
         let source = ui.global::<Theme>();
         let target = new.global::<Theme>();

@@ -58,6 +58,19 @@ struct SearchState {
     snapshot_revision: Option<u64>,
 }
 
+fn file_icon_category(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif") => "image",
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "webm" | "avi") => "media",
+        _ => "",
+    }
+}
+
 fn format_bytes(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
     let mut size = bytes as f64;
@@ -145,6 +158,7 @@ fn update_page(
         if suggested { state.highlights.push(result.suggested_name); }
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
+            category: file_icon_category(&result.path).into(),
             name: result.name.into(),
             suggested,
             match_note: result.event.map(|event| {
