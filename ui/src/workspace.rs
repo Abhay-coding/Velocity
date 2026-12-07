@@ -1,234 +1,510 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::{runtime::Handle, sync::Semaphore};
+use velocity_core::{
+    index_provider::{SearchKind, SearchQuery},
+    IndexProvider,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
 
-use crate::{open_path, OpenError, WorkspaceTab, WorkspaceWindow};
+use crate::{
+    open_path, OpenError, Theme, WorkspaceCrumb, WorkspacePane, WorkspaceTab, WorkspaceWindow,
+};
 
 mod model;
-use model::{Pane, ReadRequest, Workspace};
+mod sessions;
+use model::{Location, Pane, ReadRequest, TabSnapshot, Workspace};
+use sessions::Sessions;
+
+thread_local! {
+    static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
+}
+static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn for_each_detached(mut update: impl FnMut(&WorkspaceWindow)) {
+    DETACHED.with_borrow(|windows| windows.values().for_each(&mut update));
+}
+
+struct Services {
+    runtime: Handle,
+    slots: Arc<Semaphore>,
+    index: Arc<dyn IndexProvider>,
+    index_revision: AtomicU64,
+    sessions: Sessions,
+}
 
 #[derive(Clone)]
 pub(crate) struct Browser {
     state: Arc<Mutex<Workspace>>,
-    runtime: Handle,
-    slots: Arc<Semaphore>,
+    services: Arc<Services>,
+    detached: Option<u64>,
 }
 
 impl Browser {
-    pub(crate) fn new(ui: &WorkspaceWindow, runtime: Handle) -> Self {
+    pub(crate) fn new(
+        ui: &WorkspaceWindow,
+        runtime: Handle,
+        index: Arc<dyn IndexProvider>,
+        path: Option<PathBuf>,
+    ) -> Self {
+        Self::create(
+            ui,
+            Arc::new(Services {
+                runtime,
+                index,
+                index_revision: AtomicU64::new(0),
+                slots: Arc::new(Semaphore::new(4)),
+                sessions: Sessions::new(path),
+            }),
+            None,
+        )
+    }
+
+    fn create(ui: &WorkspaceWindow, services: Arc<Services>, detached: Option<u64>) -> Self {
         let browser = Self {
             state: Arc::default(),
-            runtime,
-            slots: Arc::new(Semaphore::new(4)),
+            services,
+            detached,
         };
         browser.wire(ui);
-        let state = browser.state.clone();
+        let this = browser.clone();
+        let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
-            state.lock().unwrap().close_all();
+            let mut state = this.state.lock().unwrap();
+            if let Some(ui) = weak.upgrade() {
+                save_scroll(&ui, &mut state);
+            }
+            state.close_all();
+            this.release_window();
             slint::CloseRequestResponse::HideWindow
         });
         browser
     }
 
+    fn release_window(&self) {
+        if let Some(id) = self.detached {
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                DETACHED.with_borrow_mut(|windows| {
+                    windows.remove(&id);
+                });
+            });
+        }
+    }
+
     pub(crate) fn open_tab(&self, ui: &WorkspaceWindow, path: PathBuf, dark: bool) {
-        {
-            let mut workspace = self.state.lock().unwrap();
-            save_scroll(ui, &mut workspace);
-            workspace.new_tab(path);
-        }
         ui.set_dark(dark);
-        self.begin_read(ui);
-        if let Err(error) = ui.show() {
-            tracing::error!(%error, "Could not show the browsing workspace");
-        } else if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
-            unsafe {
-                if IsIconic(hwnd) != 0 {
-                    ShowWindow(hwnd, SW_RESTORE);
-                }
-                SetForegroundWindow(hwnd);
-            }
+        self.add_tab(ui, TabSnapshot::at(Location::folder(path)));
+        show_window(ui);
+    }
+
+    pub(crate) fn show_sessions(&self, ui: &WorkspaceWindow, dark: bool) {
+        ui.set_dark(dark);
+        if self.state.lock().unwrap().active().is_none() {
+            self.add_tab(ui, TabSnapshot::at(Location::Indexed));
         }
+        show_window(ui);
+        ui.invoke_show_workspaces();
+    }
+
+    pub(crate) fn index_published(&self, ui: &WorkspaceWindow, revision: u64) {
+        if self
+            .services
+            .index_revision
+            .swap(revision, Ordering::Relaxed)
+            != revision
+        {
+            ui.invoke_index_published();
+            for_each_detached(WorkspaceWindow::invoke_index_published);
+        }
+    }
+
+    fn add_tab(&self, ui: &WorkspaceWindow, tab: TabSnapshot) {
+        self.edit(ui, |state| state.new_tab(tab));
+        self.present(ui, None);
         ui.invoke_focus_list();
     }
 
-    fn begin_read(&self, ui: &WorkspaceWindow) {
-        let request = {
+    fn edit<T>(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Workspace) -> T) -> T {
+        let mut state = self.state.lock().unwrap();
+        save_scroll(ui, &mut state);
+        action(&mut state)
+    }
+
+    fn present(&self, ui: &WorkspaceWindow, refresh: Option<usize>) {
+        let mut requests = Vec::new();
+        {
             let mut state = self.state.lock().unwrap();
+            let index = state.active;
             let Some(tab) = state.active_mut() else {
+                let _ = ui.hide();
+                self.release_window();
                 return;
             };
-            let request = tab.pane.read(tab.id);
-            show_active(ui, &state);
-            request
-        };
-        self.load(ui, request);
+            let count = if tab.split { 2 } else { 1 };
+            let revision = self.services.index_revision.load(Ordering::Relaxed);
+            for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
+                if pane.needs_read() || refresh == Some(slot) {
+                    pane.index_revision = revision;
+                    requests.push(pane.read(tab.id));
+                } else if pane.view().location == Location::Indexed
+                    && !pane.view().query.is_empty()
+                    && pane.index_revision != revision
+                {
+                    requests.push(pane.reload_index(tab.id, revision));
+                }
+            }
+            paint_tab(ui, tab);
+            ui.set_tabs(ModelRc::new(VecModel::from(
+                state.tabs.iter().map(tab_label).collect::<Vec<_>>(),
+            )));
+            ui.invoke_reveal_tab(index as i32);
+            ui.set_can_reopen(!state.closed.is_empty());
+        }
+        for request in requests {
+            self.load(ui, request);
+        }
     }
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
-        let (weak, state, slots) = (ui.as_weak(), self.state.clone(), self.slots.clone());
-        self.runtime.spawn(async move {
-            let Ok(slot) = slots.acquire_owned().await else {
-                return;
-            };
-            if request.cancelled.load(Ordering::Acquire) {
-                return;
-            }
+        let (weak, state, services) = (ui.as_weak(), self.state.clone(), self.services.clone());
+        self.services.runtime.spawn(async move {
             let key = request.key;
-            let listing = tokio::task::spawn_blocking(move || {
-                let _slot = slot;
-                model::list(&request)
-            })
-            .await
-            .unwrap_or_else(|error| Err(io::Error::other(error)));
+            let listing = if request.view.location == Location::Indexed {
+                if request.view.query.trim().is_empty() {
+                    Ok(model::Listing {
+                        entries: vec![],
+                        partial: false,
+                    })
+                } else {
+                    services
+                        .index
+                        .search(SearchQuery {
+                            scope: None,
+                            text: request.view.query,
+                            max_results: 1_000,
+                            offset: 0,
+                            kind: SearchKind::All,
+                        })
+                        .await
+                        .map(|results| model::indexed(results, request.descending))
+                        .map_err(io::Error::other)
+                }
+            } else {
+                let Ok(slot) = services.slots.clone().acquire_owned().await else {
+                    return;
+                };
+                if request.cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    model::list(&request)
+                })
+                .await
+                .unwrap_or_else(|error| Err(io::Error::other(error)))
+            };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let mut state = state.lock().unwrap();
-                if state.complete(key, listing) {
-                    show_active(&ui, &state);
+                if let Some(tab) = state.active_mut().filter(|tab| tab.id == key.tab) {
+                    for (slot, pane) in tab
+                        .panes
+                        .iter_mut()
+                        .take(if tab.split { 2 } else { 1 })
+                        .enumerate()
+                    {
+                        if pane.key(tab.id) == key && !pane.entries.is_empty() {
+                            pane.set_scroll(ui.invoke_pane_scroll(slot as i32));
+                        }
+                    }
+                }
+                if let Some(slot) = state.complete(key, listing) {
+                    let tab = state.active().unwrap();
+                    paint_pane(&ui, &tab.panes[slot], slot, true);
                 }
             });
         });
     }
 
-    fn navigate(&self, ui: &WorkspaceWindow, update: impl FnOnce(&mut Pane) -> bool) {
-        let changed = {
-            let mut state = self.state.lock().unwrap();
-            save_scroll(ui, &mut state);
-            state.active_mut().is_some_and(|tab| update(&mut tab.pane))
-        };
-        if changed {
-            self.begin_read(ui);
+    fn navigate(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Pane) -> bool) -> bool {
+        let slot = self.edit(ui, |state| {
+            let tab = state.active_mut()?;
+            action(tab.active_mut()).then_some(tab.active)
+        });
+        if let Some(slot) = slot {
+            self.present(ui, Some(slot));
             ui.invoke_focus_list();
         }
+        slot.is_some()
     }
 
     fn wire(&self, ui: &WorkspaceWindow) {
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_new_tab(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let path = this
+        macro_rules! handle {
+            ($event:ident, |$owner:ident, $window:ident $(, $arg:ident)*| $body:block) => {{
+                let ($owner, weak) = (self.clone(), ui.as_weak());
+                ui.$event(move |$($arg),*| {
+                    let Some($window) = weak.upgrade() else { return };
+                    $body
+                });
+            }};
+        }
+        handle!(on_new_tab, |this, ui| {
+            let location = this
                 .state
                 .lock()
                 .unwrap()
                 .active()
-                .map(|tab| tab.pane.location().to_path_buf());
-            if let Some(path) = path {
-                this.open_tab(&ui, path, ui.get_dark());
+                .map(|tab| tab.active().view().location.clone())
+                .unwrap_or(Location::Indexed);
+            this.add_tab(&ui, TabSnapshot::at(location));
+        });
+        handle!(on_new_search, |this, ui| {
+            this.add_tab(&ui, TabSnapshot::at(Location::Indexed));
+        });
+        handle!(on_duplicate_tab, |this, ui| {
+            let tab = this.edit(&ui, |state| state.active().map(model::Tab::snapshot));
+            if let Some(tab) = tab {
+                this.add_tab(&ui, tab);
             }
         });
-        let (weak, state) = (ui.as_weak(), self.state.clone());
-        ui.on_activate_tab(move |id| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut state = state.lock().unwrap();
-            save_scroll(&ui, &mut state);
-            state.activate(id);
-            show_active(&ui, &state);
+        handle!(on_reopen_tab, |this, ui| {
+            let closed = this.state.lock().unwrap().closed.pop();
+            if let Some(tab) = closed {
+                this.add_tab(&ui, tab);
+            }
+        });
+        handle!(on_detach_tab, |this, ui| {
+            this.detach(&ui);
+        });
+        handle!(on_activate_tab, |this, ui, id| {
+            this.edit(&ui, |state| state.activate(id));
+            this.present(&ui, None);
             ui.invoke_focus_list();
         });
-        let (weak, state) = (ui.as_weak(), self.state.clone());
-        ui.on_cycle_tab(move |backwards| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut state = state.lock().unwrap();
-            save_scroll(&ui, &mut state);
-            state.cycle(backwards);
-            show_active(&ui, &state);
+        handle!(on_cycle_tab, |this, ui, backwards| {
+            this.edit(&ui, |state| state.cycle(backwards));
+            this.present(&ui, None);
             ui.invoke_focus_list();
         });
-        let (weak, state) = (ui.as_weak(), self.state.clone());
-        ui.on_close_tab(move |id| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut state = state.lock().unwrap();
-            save_scroll(&ui, &mut state);
-            state.close(id);
-            if state.active().is_some() {
-                show_active(&ui, &state);
-                ui.invoke_focus_list();
-            } else {
-                let _ = ui.hide();
+        handle!(on_move_tab, |this, ui, left| {
+            this.edit(&ui, |state| state.move_tab(left));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_close_tab, |this, ui, id| {
+            this.edit(&ui, |state| state.close(id));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_toggle_split, |this, ui| {
+            this.edit(&ui, |state| {
+                if !state.split() {
+                    if let Some(tab) = state.active_mut() {
+                        tab.split = false;
+                        tab.active = 0;
+                    }
+                }
+            });
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_activate_pane, |this, ui, slot| {
+            let changed = this.edit(&ui, |state| {
+                let Some(tab) = state.active_mut() else {
+                    return false;
+                };
+                let slot = slot as usize;
+                if slot == tab.active || slot > usize::from(tab.split) {
+                    return false;
+                }
+                tab.active = slot;
+                true
+            });
+            if changed {
+                let state = this.state.lock().unwrap();
+                paint_navigation(&ui, state.active().unwrap());
             }
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_go_back(move || {
-            if let Some(ui) = weak.upgrade() {
-                this.navigate(&ui, Pane::back);
-            }
+        handle!(on_show_other, |this, ui| {
+            this.show_other(&ui);
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_go_forward(move || {
-            if let Some(ui) = weak.upgrade() {
-                this.navigate(&ui, Pane::forward);
-            }
+        handle!(on_go_back, |this, ui| {
+            this.navigate(&ui, Pane::back);
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_go_up(move || {
-            if let Some(ui) = weak.upgrade() {
-                this.navigate(&ui, |pane| {
-                    let Some(parent) = pane.location().parent().filter(|path| path.is_absolute())
-                    else {
-                        return false;
-                    };
-                    pane.visit(parent.to_path_buf());
-                    true
-                });
-            }
+        handle!(on_go_forward, |this, ui| {
+            this.navigate(&ui, Pane::forward);
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_refresh(move || {
-            if let Some(ui) = weak.upgrade() {
-                this.navigate(&ui, |_| true);
-            }
+        handle!(on_go_up, |this, ui| {
+            this.navigate(&ui, |pane| {
+                let Some(parent) = pane
+                    .view()
+                    .location
+                    .path()
+                    .and_then(Path::parent)
+                    .filter(|path| path.is_absolute())
+                else {
+                    return false;
+                };
+                pane.visit(parent.to_path_buf());
+                true
+            });
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_enter_address(move |address| {
-            let Some(ui) = weak.upgrade() else { return };
+        handle!(on_refresh, |this, ui| {
+            this.navigate(&ui, |_| true);
+        });
+        handle!(on_enter_address, |this, ui, address| {
             let path = PathBuf::from(address.trim());
             if path.is_absolute() {
-                ui.invoke_show_address(display(&path).into());
+                ui.invoke_close_address();
                 this.navigate(&ui, |pane| {
                     pane.visit(path);
                     true
                 });
             } else {
-                ui.set_problem("Enter an absolute folder path".into());
+                this.problem(&ui, "Enter an absolute folder path".into());
             }
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_change_sort(move || {
-            if let Some(ui) = weak.upgrade() {
-                this.navigate(&ui, |pane| {
-                    pane.descending = !pane.descending;
-                    true
-                });
+        handle!(on_enter_crumb, |this, ui, index| {
+            this.navigate(&ui, |pane| {
+                let Some(path) = pane.view().location.path().and_then(|path| {
+                    crumbs(path)
+                        .get(index as usize)
+                        .map(|path| path.to_path_buf())
+                }) else {
+                    return false;
+                };
+                pane.visit(path);
+                true
+            });
+        });
+        handle!(on_change_sort, |this, ui| {
+            this.navigate(&ui, |pane| {
+                pane.descending = !pane.descending;
+                true
+            });
+        });
+        handle!(on_apply_filter, |this, ui, query, recursive| {
+            this.navigate(&ui, |pane| pane.filter(query.trim().to_owned(), recursive));
+        });
+        handle!(on_clear_filter, |this, ui| {
+            this.navigate(&ui, Pane::clear_filter);
+        });
+        handle!(on_select_row, |this, ui, index| {
+            let mut state = this.state.lock().unwrap();
+            if let Some(tab) = state.active_mut() {
+                let slot = tab.active;
+                tab.active_mut().select(index as usize);
+                paint_pane(&ui, tab.active(), slot, false);
             }
         });
-        let (weak, state) = (ui.as_weak(), self.state.clone());
-        ui.on_select_row(move |index| {
-            let Some(ui) = weak.upgrade() else { return };
-            if let Some(tab) = state.lock().unwrap().active_mut() {
-                tab.pane.select(index as usize);
-                update_selection(&ui, &tab.pane);
+        handle!(on_open_row, |this, ui, index| {
+            this.open_row(&ui, index as usize);
+        });
+        handle!(on_refresh_workspaces, |this, ui| {
+            show_sessions(&ui, &this.services.sessions);
+        });
+        handle!(on_index_published, |this, ui| {
+            if ui.window().is_visible()
+                && [ui.get_first(), ui.get_second()]
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, pane)| {
+                        (slot == 0 || ui.get_split()) && pane.indexed && !pane.query.is_empty()
+                    })
+            {
+                this.edit(&ui, |_| ());
+                this.present(&ui, None);
             }
         });
-        let (weak, this) = (ui.as_weak(), self.clone());
-        ui.on_open_row(move |index| {
-            if let Some(ui) = weak.upgrade() {
-                this.open_row(&ui, index as usize);
+        handle!(on_save_workspace, |this, ui, name| {
+            this.save(&ui, name.trim().to_owned());
+        });
+        handle!(on_load_workspace, |this, ui, name| {
+            match this.services.sessions.get(name.as_str()) {
+                Ok(snapshot) => {
+                    this.edit(&ui, |state| state.restore(snapshot));
+                    this.present(&ui, None);
+                    ui.set_session_message(format!("Opened {name}").into());
+                    ui.invoke_focus_list();
+                }
+                Err(error) => ui.set_session_message(error.into()),
             }
         });
     }
 
+    fn detach(&self, ui: &WorkspaceWindow) {
+        let new = match WorkspaceWindow::new() {
+            Ok(window) => window,
+            Err(error) => {
+                self.problem(ui, format!("Could not open a window · {error}"));
+                return;
+            }
+        };
+        let tab = self.edit(ui, |state| {
+            let id = state.active()?.id;
+            state.remove(id)
+        });
+        let Some(tab) = tab else { return };
+        let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
+        let browser = Self::create(&new, self.services.clone(), Some(id));
+        new.set_dark(ui.get_dark());
+        let source = ui.global::<Theme>();
+        let target = new.global::<Theme>();
+        target.set_high_contrast(source.get_high_contrast());
+        target.set_reduce_motion(source.get_reduce_motion());
+        target.set_text_scale(source.get_text_scale());
+        target.set_system_canvas(source.get_system_canvas());
+        target.set_system_ink(source.get_system_ink());
+        target.set_system_highlight(source.get_system_highlight());
+        target.set_system_highlight_ink(source.get_system_highlight_ink());
+        browser.add_tab(&new, tab);
+        self.present(ui, None);
+        show_window(&new);
+        new.invoke_focus_list();
+        DETACHED.with_borrow_mut(|windows| {
+            windows.insert(id, new);
+        });
+    }
+
+    fn show_other(&self, ui: &WorkspaceWindow) {
+        let slot = self.edit(ui, |state| {
+            let tab = state.active_mut().filter(|tab| tab.split)?;
+            let pane = tab.active();
+            let entry = pane.entries.get(pane.selected()?)?;
+            let path = entry.path.clone();
+            let target = 1 - tab.active;
+            let other = &mut tab.panes[target];
+            if let Some(parent) = path.parent().filter(|path| path.is_absolute()) {
+                other.visit(parent.to_path_buf());
+                other.highlight(path);
+            } else {
+                other.visit(path);
+            }
+            Some(target)
+        });
+        if let Some(slot) = slot {
+            self.present(ui, Some(slot));
+        }
+    }
+
     fn open_row(&self, ui: &WorkspaceWindow, index: usize) {
         let target = self.state.lock().unwrap().active().and_then(|tab| {
-            let entry = tab.pane.entries.get(index)?;
-            Some((tab.pane.key(tab.id), entry.path.clone(), entry.row.folder))
+            let pane = tab.active();
+            let entry = pane.entries.get(index)?;
+            Some((pane.key(tab.id), entry.path.clone(), entry.row.folder))
         });
         let Some((key, path, folder)) = target else {
             return;
@@ -241,28 +517,72 @@ impl Browser {
             return;
         }
         let (weak, state) = (ui.as_weak(), self.state.clone());
-        self.runtime.spawn_blocking(move || {
+        self.services.runtime.spawn_blocking(move || {
             let problem = match open_from_worker(&path) {
-                Ok(()) => return,
+                Ok(()) => {
+                    #[cfg(feature = "desktop-acceptance")]
+                    crate::desktop_acceptance::record_open(&path);
+                    return;
+                }
                 Err(OpenError::Missing) => "This item is no longer available".into(),
                 Err(OpenError::Other(error)) => error,
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if state
-                    .lock()
-                    .unwrap()
-                    .active()
-                    .is_some_and(|tab| tab.pane.key(tab.id) == key)
+                let mut state = state.lock().unwrap();
+                if let Some(tab) = state
+                    .active_mut()
+                    .filter(|tab| tab.active().key(tab.id) == key)
                 {
-                    ui.set_problem(problem.into());
+                    let slot = tab.active;
+                    tab.active_mut().problem = problem;
+                    paint_pane(&ui, tab.active(), slot, false);
                 }
+            });
+        });
+    }
+
+    fn problem(&self, ui: &WorkspaceWindow, problem: String) {
+        if let Some(tab) = self.state.lock().unwrap().active_mut() {
+            let slot = tab.active;
+            tab.active_mut().problem = problem;
+            paint_pane(ui, tab.active(), slot, false);
+        }
+    }
+
+    fn save(&self, ui: &WorkspaceWindow, name: String) {
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            ui.set_session_message("Enter a workspace name of 1–80 characters".into());
+            return;
+        }
+        let snapshot = self.edit(ui, |state| state.snapshot());
+        if snapshot.tabs.is_empty() {
+            return;
+        }
+        let (weak, sessions) = (ui.as_weak(), self.services.sessions.clone());
+        self.services.runtime.spawn_blocking(move || {
+            let message = sessions.save(name, snapshot).unwrap_or_else(|error| error);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                show_sessions(&ui, &sessions);
+                ui.set_session_message(message.into());
             });
         });
     }
 }
 
+fn show_window(ui: &WorkspaceWindow) {
+    if let Err(error) = ui.show() {
+        tracing::error!(%error, "Could not show the browsing workspace");
+    } else if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 fn open_from_worker(path: &Path) -> Result<(), OpenError> {
-    // Shell extensions can require an STA. Balance the apartment on this worker.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
         .map_err(|error| OpenError::Other(error.to_string()))?;
     let result = open_path(path);
@@ -273,66 +593,106 @@ fn open_from_worker(path: &Path) -> Result<(), OpenError> {
 }
 
 fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
-    if let Some(tab) = state
-        .active_mut()
-        .filter(|tab| !tab.pane.loading() && tab.pane.problem.is_empty())
-    {
-        tab.pane.set_scroll(ui.invoke_list_scroll());
+    if let Some(tab) = state.active_mut() {
+        let count = if tab.split { 2 } else { 1 };
+        for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
+            if (!pane.loading() || !pane.entries.is_empty()) && pane.problem.is_empty() {
+                pane.set_scroll(ui.invoke_pane_scroll(slot as i32));
+            }
+        }
     }
 }
 
-fn show_active(ui: &WorkspaceWindow, state: &Workspace) {
-    let Some(tab) = state.active() else { return };
-    let pane = &tab.pane;
-    ui.set_tabs(ModelRc::new(VecModel::from(
-        state
-            .tabs
-            .iter()
-            .map(|tab| {
-                let path = tab.pane.location();
-                let name = path.file_name().unwrap_or(path.as_os_str());
-                WorkspaceTab {
-                    id: tab.id,
-                    name: name.to_string_lossy().into_owned().into(),
-                    address: display(path).into(),
-                }
+fn tab_label(tab: &model::Tab) -> WorkspaceTab {
+    let visit = tab.active().view();
+    let (name, address) = match visit.location.path() {
+        Some(path) => (
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            display(path),
+        ),
+        None if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
+        None => (
+            visit.query.clone(),
+            format!("Indexed search · {}", visit.query),
+        ),
+    };
+    WorkspaceTab {
+        id: tab.id,
+        name: name.into(),
+        address: address.into(),
+    }
+}
+
+fn display(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn crumbs(path: &Path) -> Vec<&Path> {
+    let mut paths: Vec<_> = path.ancestors().filter(|part| part.is_absolute()).collect();
+    paths.reverse();
+    paths
+}
+
+fn paint_tab(ui: &WorkspaceWindow, tab: &model::Tab) {
+    paint_navigation(ui, tab);
+    paint_pane(ui, &tab.panes[0], 0, true);
+    if tab.split {
+        paint_pane(ui, &tab.panes[1], 1, true);
+    }
+}
+
+fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
+    let pane = tab.active();
+    let path = pane.view().location.path();
+    ui.set_active_tab(tab.id);
+    ui.set_active_pane(tab.active as i32);
+    ui.set_split(tab.split);
+    ui.set_can_back(pane.can_back());
+    ui.set_can_forward(pane.can_forward());
+    ui.set_can_up(path.and_then(Path::parent).is_some_and(Path::is_absolute));
+    ui.set_crumbs(ModelRc::new(VecModel::from(
+        path.map(crumbs)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| WorkspaceCrumb {
+                name: path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+                address: display(path).into(),
             })
             .collect::<Vec<_>>(),
     )));
-    let location = display(pane.location());
-    if ui.get_active_tab() != tab.id || ui.get_location() != location.as_str() {
-        ui.set_location(location.as_str().into());
-        ui.invoke_show_address(location.into());
-    }
-    ui.set_active_tab(tab.id);
-    if let Some(index) = state
-        .tabs
-        .iter()
-        .position(|candidate| candidate.id == tab.id)
-    {
-        ui.invoke_reveal_tab(index as i32);
-    }
-    ui.set_can_back(pane.can_back());
-    ui.set_can_forward(pane.can_forward());
-    ui.set_can_up(pane.location().parent().is_some_and(Path::is_absolute));
-    ui.set_descending(pane.descending);
-    ui.set_problem(pane.problem.as_str().into());
-    ui.set_loading(pane.loading());
-    ui.set_items(ModelRc::new(VecModel::from(
-        pane.entries
-            .iter()
-            .map(|entry| entry.row.clone())
-            .collect::<Vec<_>>(),
-    )));
-    ui.invoke_restore_scroll(pane.scroll());
-    update_selection(ui, pane);
+    ui.invoke_show_address(path.map(display).unwrap_or_default().into());
 }
 
-fn update_selection(ui: &WorkspaceWindow, pane: &Pane) {
+fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
+    let previous = if slot == 0 {
+        ui.get_first()
+    } else {
+        ui.get_second()
+    };
+    let visit = pane.view();
+    let scope = match &visit.location {
+        Location::Indexed => "Indexed search",
+        Location::Folder { .. } if visit.recursive => "Folder and subfolders",
+        Location::Folder { .. } => "Current folder",
+    };
     let selected = pane.selected();
-    ui.set_selected_row(selected.map_or(-1, |index| index as i32));
     let status = if pane.loading() {
-        "Current folder · Reading items…".into()
+        let action = if pane.entries.is_empty() {
+            "Loading…"
+        } else {
+            "Updating…"
+        };
+        format!("{scope} · {action}")
+    } else if visit.location == Location::Indexed && visit.query.is_empty() {
+        "Enter a query to search indexed files".into()
     } else {
         let count = pane.entries.len();
         let selection = selected.map_or_else(String::new, |index| {
@@ -344,13 +704,60 @@ fn update_selection(ui: &WorkspaceWindow, pane: &Pane) {
             ""
         };
         format!(
-            "Current folder · {count} {}{partial}{selection}",
+            "{scope} · {count} {}{partial}{selection}",
             if count == 1 { "item" } else { "items" }
         )
     };
-    ui.set_status(status.into());
+    let model = WorkspacePane {
+        location: visit
+            .location
+            .path()
+            .map(display)
+            .unwrap_or_default()
+            .into(),
+        scope: scope.into(),
+        query: visit.query.as_str().into(),
+        status: status.into(),
+        problem: pane.problem.as_str().into(),
+        indexed: visit.location == Location::Indexed,
+        recursive: visit.recursive,
+        loading: pane.loading(),
+        descending: pane.descending,
+        selected: selected.map_or(-1, |index| index as i32),
+        rows: if rows_changed {
+            ModelRc::new(VecModel::from(
+                pane.entries
+                    .iter()
+                    .map(|entry| entry.row.clone())
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            previous.rows
+        },
+    };
+    if slot == 0 {
+        ui.set_first(model);
+    } else {
+        ui.set_second(model);
+    }
+    if rows_changed {
+        let offset = if pane.loading() && pane.entries.is_empty() {
+            0.
+        } else {
+            pane.scroll()
+        };
+        ui.invoke_restore_pane_scroll(slot as i32, offset);
+    }
 }
 
-fn display(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn show_sessions(ui: &WorkspaceWindow, sessions: &Sessions) {
+    match sessions.names() {
+        Ok(names) => ui.set_saved(ModelRc::new(VecModel::from(
+            names
+                .into_iter()
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        ))),
+        Err(error) => ui.set_session_message(error.into()),
+    }
 }

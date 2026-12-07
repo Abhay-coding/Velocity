@@ -2,211 +2,408 @@ import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Button, Theme } from "theme.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string }
+export struct WorkspaceCrumb { name: string, address: string }
+export struct WorkspacePane {
+    location: string, scope: string, query: string, status: string, problem: string,
+    indexed: bool, recursive: bool, loading: bool, descending: bool, selected: int,
+    rows: [WorkspaceRow],
+}
+
+component PanePanel inherits Rectangle {
+    in property <WorkspacePane> pane;
+    in property <bool> active;
+    in property <string> position-label;
+    property <length> row-height: 34px * Theme.text-scale;
+    property <bool> details: true;
+    changed width => { details = self.width >= 650px; }
+
+    callback activate();
+    callback select(int);
+    callback open(int);
+    callback change-sort();
+    callback submit(string, bool);
+    callback clear();
+
+    public function focus-list() { keys.focus(); }
+    public function focus-filter() { filter.focus(); filter.select-all(); }
+    public function list-scroll() -> float { return -entries.content-y / 1px; }
+    public function restore-scroll(offset: float) { entries.content-y = -offset * 1px; }
+    property <string> query: pane.query;
+    changed query => { filter.text = query; }
+    init => { filter.text = query; }
+
+    function move-selection(index: int) {
+        if pane.rows.length == 0 { return; }
+        let next = clamp(index, 0, pane.rows.length - 1);
+        select(next);
+        let y = next * row-height + entries.content-y;
+        if y < 0px { entries.content-y -= y; }
+        if y + row-height > entries.visible-height { entries.content-y -= y + row-height - entries.visible-height; }
+    }
+
+    background: Theme.surface; border-radius: 5px; clip: true;
+    border-width: active ? 2px : 1px;
+    border-color: active ? Theme.accent : Theme.line;
+    VerticalLayout {
+        padding: 3px;
+        HorizontalLayout {
+            padding-left: 9px; padding-right: 9px; spacing: 7px;
+            height: max(32px, 27px * Theme.text-scale);
+            if position-label != "": Button {
+                text: position-label; accessible-name: "Activate " + position-label + " pane";
+                quiet: true; active: root.active;
+                clicked => { activate(); keys.focus(); }
+            }
+            Text {
+                text: pane.scope;
+                color: active ? Theme.accent : Theme.muted;
+                font-size: 12px * Theme.text-scale; font-weight: 650; vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: pane.location; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center;
+                overflow: elide; accessible-label: pane.location;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 7px; padding-right: 7px; spacing: 6px; vertical-stretch: 0;
+            Rectangle {
+                min-height: 30px; horizontal-stretch: 1; border-radius: 4px; clip: true;
+                border-width: filter.has-focus ? 2px : 1px;
+                border-color: filter.has-focus ? Theme.accent : Theme.line;
+                Text {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    visible: filter.text == "" && !filter.has-focus;
+                    text: pane.indexed ? "Search indexed files" : "Filter by name";
+                    color: Theme.muted; font-size: 12px * Theme.text-scale;
+                    overflow: elide; vertical-alignment: center;
+                }
+                filter := TextInput {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    color: Theme.ink; font-size: 13px * Theme.text-scale;
+                    single-line: true; vertical-alignment: center;
+                    selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                    accessible-role: text-input;
+                    accessible-label: pane.indexed ? "Indexed search" : "Folder filter";
+                    accepted => { activate(); submit(self.text, pane.recursive); keys.focus(); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            activate(); self.text = ""; clear(); keys.focus(); return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+            if !pane.indexed: Button {
+                text: "Subfolders"; accessible-name: "Include subfolders";
+                filter: true; active: pane.recursive;
+                clicked => { activate(); submit(filter.text, !pane.recursive); keys.focus(); }
+            }
+            Button {
+                text: "Find";
+                clicked => { activate(); submit(filter.text, pane.recursive); keys.focus(); }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 10px; padding-right: 13px; spacing: 10px; vertical-stretch: 0;
+            Text { text: "Type"; width: 47px; color: Theme.muted; vertical-alignment: center; }
+            Button { text: pane.descending ? "Name ↓" : "Name ↑"; quiet: true; clicked => { activate(); change-sort(); } }
+            Rectangle { horizontal-stretch: 1; }
+            if details: Text { text: "Date modified"; width: 140px; color: Theme.muted; vertical-alignment: center; }
+            if details: Text { text: "Size"; width: 75px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            key-pressed(event) => {
+                if event.text == Key.DownArrow { move-selection(pane.selected + 1); return accept; }
+                if event.text == Key.UpArrow { move-selection(pane.selected - 1); return accept; }
+                if event.text == Key.Return && pane.selected >= 0 { open(pane.selected); return accept; }
+                if event.text == Key.Escape && (pane.query != "" || pane.recursive) { clear(); return accept; }
+                return reject;
+            }
+        }
+        entries := ListView {
+            vertical-stretch: 1;
+            for item[index] in pane.rows: Rectangle {
+                height: row-height;
+                background: index == pane.selected ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
+                accessible-item-selected: index == pane.selected;
+                accessible-action-default => { select(index); open(index); }
+                if index == pane.selected: Rectangle { width: keys.has-focus ? 3px : 1px; height: parent.height; background: Theme.accent; }
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 13px; spacing: 10px;
+                    Text {
+                        text: item.folder ? "Folder" : "File"; width: 47px;
+                        color: index == pane.selected ? Theme.selection-ink : Theme.muted;
+                        font-size: 11px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text {
+                            text: item.name;
+                            color: index == pane.selected ? Theme.selection-ink : Theme.ink;
+                            font-size: 13px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                        }
+                        if item.parent != "": Text {
+                            text: item.parent; color: index == pane.selected ? Theme.selection-ink : Theme.muted;
+                            font-size: 10px * Theme.text-scale; overflow: elide;
+                        }
+                    }
+                    if details: Text { text: item.modified; width: 140px; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
+                    if details: Text { text: item.size; width: 75px; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
+                }
+                row := TouchArea {
+                    clicked => { select(index); keys.focus(); }
+                    double-clicked => { select(index); open(index); keys.focus(); }
+                }
+            }
+        }
+        Text {
+            height: max(23px, 19px * Theme.text-scale);
+            text: pane.problem != "" ? "  " + pane.problem : "  " + pane.status;
+            color: pane.problem == "" ? Theme.muted : Theme.danger;
+            font-size: 12px * Theme.text-scale; vertical-alignment: center;
+            overflow: elide; accessible-live-region: polite;
+        }
+    }
+}
 
 export component WorkspaceWindow inherits Window {
     title: "Velocity Workspace";
-    preferred-width: 930px;
-    preferred-height: 590px;
-    min-width: 520px;
-    min-height: 360px;
+    preferred-width: 1000px; preferred-height: 650px;
+    min-width: 520px; min-height: 430px;
     background: Theme.canvas;
     default-font-family: "Segoe UI";
 
     in property <bool> dark: true;
-    function apply-theme() {
-        Theme.dark = dark;
-        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
-    }
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
     init => { apply-theme(); }
     changed dark => { apply-theme(); }
 
     in property <[WorkspaceTab]> tabs;
     in property <int> active-tab: -1;
-    in property <[WorkspaceRow]> items;
-    in property <int> selected-row: -1;
-    in property <string> location;
-    in property <string> status;
-    in property <string> problem;
-    in property <bool> loading;
+    in property <int> active-pane: 0;
+    in property <bool> split;
+    in property <WorkspacePane> first;
+    in property <WorkspacePane> second;
+    property <WorkspacePane> current: active-pane == 1 ? second : first;
+    out property <[WorkspaceRow]> items: current.rows;
+    out property <int> selected-row: current.selected;
+    out property <string> location: current.location;
+    out property <string> status: current.status;
+    out property <string> problem: current.problem;
+    in property <[WorkspaceCrumb]> crumbs;
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <bool> can-up;
-    in property <bool> descending;
-    property <bool> details: true;
-    changed width => { details = self.width >= 720px; }
-    property <length> row-height: 34px * Theme.text-scale;
+    in property <bool> can-reopen;
+    in property <[string]> saved;
+    in property <string> session-message;
+    property <bool> tab-menu;
+    property <bool> workspace-menu;
+    property <bool> editing-address;
+    out property <bool> stacked: false;
+    changed width => { stacked = self.width < 760px; }
 
     callback activate-tab(int);
     callback close-tab(int);
     callback cycle-tab(bool);
     callback new-tab();
+    callback new-search();
+    callback reopen-tab();
+    callback duplicate-tab();
+    callback move-tab(bool);
+    callback detach-tab();
     callback go-back();
     callback go-forward();
     callback go-up();
     callback refresh();
     callback enter-address(string);
+    callback enter-crumb(int);
     callback change-sort();
     callback select-row(int);
     callback open-row(int);
+    callback activate-pane(int);
+    callback toggle-split();
+    callback show-other();
+    callback apply-filter(string, bool);
+    callback clear-filter();
+    callback save-workspace(string);
+    callback load-workspace(string);
+    callback refresh-workspaces();
+    callback index-published();
 
-    public function list-scroll() -> float { return -entries.content-y / 1px; }
-    public function restore-scroll(offset: float) { entries.content-y = -offset * 1px; }
-    public function focus-list() { row-keys.focus(); }
+    public function list-scroll() -> float { return pane-scroll(active-pane); }
+    public function pane-scroll(slot: int) -> float { return slot == 1 ? right.list-scroll() : left.list-scroll(); }
+    public function restore-scroll(offset: float) { restore-pane-scroll(active-pane, offset); }
+    public function restore-pane-scroll(slot: int, offset: float) {
+        if slot == 1 { right.restore-scroll(offset); } else { left.restore-scroll(offset); }
+    }
+    public function focus-list() { if active-pane == 1 { right.focus-list(); } else { left.focus-list(); } }
     public function show-address(value: string) { address.text = value; }
+    public function show-workspaces() { workspace-menu = true; tab-menu = false; refresh-workspaces(); }
+    public function close-address() { editing-address = false; }
     public function reveal-tab(index: int) {
         let x = index * 164px + tab-scroll.content-x;
         if x < 0px { tab-scroll.content-x -= x; }
         if x + 158px > tab-scroll.visible-width { tab-scroll.content-x -= x + 158px - tab-scroll.visible-width; }
     }
 
-    function move-selection(index: int) {
-        if items.length == 0 { return; }
-        let next = clamp(index, 0, items.length - 1);
-        select-row(next);
-        let y = next * row-height + entries.content-y;
-        if y < 0px { entries.content-y -= y; }
-        if y + row-height > entries.visible-height { entries.content-y -= y + row-height - entries.visible-height; }
-    }
-
     keyboard := FocusScope {
         width: parent.width; height: parent.height;
         key-pressed(event) => {
-            if event.modifiers.control && (event.text == "t" || event.text == "T") { new-tab(); return accept; }
+            if event.modifiers.control && (event.text == "t" || event.text == "T") {
+                if event.modifiers.shift { reopen-tab(); } else { new-tab(); }
+                return accept;
+            }
             if event.modifiers.control && (event.text == "w" || event.text == "W") { close-tab(active-tab); return accept; }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
-            if event.modifiers.control && (event.text == "l" || event.text == "L") { address.focus(); address.select-all(); return accept; }
+            if event.modifiers.control && (event.text == "l" || event.text == "L") {
+                editing-address = true; address.focus(); address.select-all(); return accept;
+            }
+            if event.modifiers.control && (event.text == "f" || event.text == "F") {
+                if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); }
+                return accept;
+            }
             if event.modifiers.alt && event.text == Key.LeftArrow { go-back(); return accept; }
             if event.modifiers.alt && event.text == Key.RightArrow { go-forward(); return accept; }
             if event.modifiers.alt && event.text == Key.UpArrow { go-up(); return accept; }
             if event.text == Key.F5 { refresh(); return accept; }
+            if event.text == Key.F6 && split { activate-pane(1 - active-pane); focus-list(); return accept; }
             return reject;
         }
         VerticalLayout {
             width: parent.width; height: parent.height;
-            padding: 14px; spacing: 10px;
+            padding: 11px; spacing: 7px;
             HorizontalLayout {
-                spacing: 8px; vertical-stretch: 0;
+                spacing: 6px; vertical-stretch: 0;
                 tab-scroll := ScrollView {
-                    height: max(38px, 32px * Theme.text-scale);
-                    content-width: max(self.width, tabs.length * 164px);
-                    content-height: self.height;
+                    height: max(36px, 30px * Theme.text-scale);
+                    content-width: max(self.width, tabs.length * 164px); content-height: self.height;
                     horizontal-stretch: 1;
                     HorizontalLayout {
-                        width: parent.width; height: parent.height;
-                        spacing: 6px; alignment: start;
+                        width: parent.width; height: parent.height; spacing: 6px; alignment: start;
                         for tab in tabs: Rectangle {
                             width: 158px; border-radius: 5px;
                             background: tab.id == active-tab ? Theme.surface : transparent;
                             HorizontalLayout {
-                                padding-left: 4px; padding-right: 4px; spacing: 0px;
-                                Button {
-                                    text: tab.name; accessible-name: tab.address;
-                                    width: 114px;
-                                    filter: true; active: tab.id == active-tab;
-                                    clicked => { activate-tab(tab.id); }
-                                }
-                                Button {
-                                    text: "×"; accessible-name: "Close " + tab.name;
-                                    quiet: true; clicked => { close-tab(tab.id); }
-                                }
+                                padding-left: 4px; padding-right: 4px;
+                                Button { text: tab.name; accessible-name: tab.address; width: 114px; filter: true; active: tab.id == active-tab; clicked => { activate-tab(tab.id); } }
+                                Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; clicked => { close-tab(tab.id); } }
                             }
                         }
                     }
                 }
                 Button { text: "New tab"; clicked => { new-tab(); } }
+                Button { text: "Tabs"; filter: true; active: tab-menu; clicked => { tab-menu = !tab-menu; workspace-menu = false; } }
+                Button { text: "Workspaces"; filter: true; active: workspace-menu; clicked => { if workspace-menu { workspace-menu = false; } else { show-workspaces(); } } }
             }
+            if tab-menu: ScrollView {
+                height: max(34px, 31px * Theme.text-scale);
+                HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "New search tab"; clicked => { new-search(); tab-menu = false; } }
+                    Button { text: "Reopen closed tab"; enabled: can-reopen; clicked => { reopen-tab(); tab-menu = false; } }
+                    Button { text: "Duplicate"; enabled: active-tab >= 0; clicked => { duplicate-tab(); tab-menu = false; } }
+                    Button { text: "Move left"; enabled: tabs.length > 1; clicked => { move-tab(true); } }
+                    Button { text: "Move right"; enabled: tabs.length > 1; clicked => { move-tab(false); } }
+                    Button { text: "Detach"; enabled: active-tab >= 0; clicked => { detach-tab(); tab-menu = false; } }
+                }
+            }
+            if workspace-menu: HorizontalLayout {
+                spacing: 7px; vertical-stretch: 0;
+                Rectangle {
+                    min-height: 30px; min-width: 120px; horizontal-stretch: 1; border-radius: 4px;
+                    background: Theme.surface; border-width: 1px;
+                    border-color: session-name.has-focus ? Theme.accent : Theme.line;
+                    Text { x: 7px; width: parent.width - 14px; height: parent.height; text: "Workspace name"; visible: session-name.text == "" && !session-name.has-focus; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                    session-name := TextInput {
+                        x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink;
+                        single-line: true; vertical-alignment: center; accessible-label: "Workspace name"; accessible-role: text-input;
+                        accepted => { save-workspace(self.text); }
+                    }
+                }
+                Button { text: "Save"; accessible-name: "Save named workspace"; enabled: active-tab >= 0; clicked => { save-workspace(session-name.text); } }
+                ScrollView {
+                    height: max(34px, 31px * Theme.text-scale); horizontal-stretch: 1;
+                    HorizontalLayout {
+                        alignment: start; spacing: 6px;
+                        for name in saved: Button { text: name; accessible-name: "Open workspace " + name; clicked => { load-workspace(name); } }
+                    }
+                }
+            }
+            if workspace-menu && session-message != "": Text { text: session-message; color: Theme.muted; overflow: elide; accessible-live-region: polite; }
             HorizontalLayout {
-                spacing: 6px; vertical-stretch: 0;
+                spacing: 5px; vertical-stretch: 0;
                 Button { text: "Back"; enabled: can-back; clicked => { go-back(); } }
                 Button { text: "Forward"; enabled: can-forward; clicked => { go-forward(); } }
                 Button { text: "Up"; enabled: can-up; clicked => { go-up(); } }
                 Rectangle {
-                    min-height: 32px; horizontal-stretch: 1;
-                    border-width: address.has-focus ? 2px : 1px;
-                    border-color: address.has-focus ? Theme.accent : Theme.line;
-                    border-radius: 5px; background: Theme.surface; clip: true;
+                    min-width: 52px; min-height: 30px; horizontal-stretch: 1; border-radius: 5px;
+                    border-width: 1px; border-color: address.has-focus ? Theme.accent : Theme.line;
+                    background: Theme.surface; clip: true;
+                    bread-scroll := ScrollView {
+                        visible: !editing-address; width: parent.width; height: parent.height;
+                        HorizontalLayout {
+                            alignment: start; spacing: 0px;
+                            for crumb[index] in crumbs: Button {
+                                text: crumb.name + (index + 1 < crumbs.length ? " ›" : "");
+                                accessible-name: crumb.address;
+                                quiet: true; clicked => { enter-crumb(index); }
+                            }
+                            if crumbs.length == 0: Text { text: "  Indexed search"; color: Theme.muted; vertical-alignment: center; }
+                        }
+                    }
                     address := TextInput {
-                        x: 9px; width: parent.width - 18px; height: parent.height;
-                        color: Theme.ink; font-size: 14px * Theme.text-scale;
+                        visible: editing-address; x: 8px; width: parent.width - 16px; height: parent.height;
+                        color: Theme.ink; font-size: 13px * Theme.text-scale; single-line: true; vertical-alignment: center;
                         selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
-                        vertical-alignment: center; single-line: true;
                         accessible-role: text-input; accessible-label: "Folder address";
                         accepted => { enter-address(self.text); }
                         key-pressed(event) => {
-                            if event.text == Key.Escape { self.text = location; focus-list(); return accept; }
+                            if event.text == Key.Escape { editing-address = false; self.text = location; focus-list(); return accept; }
                             return reject;
                         }
                     }
                 }
-                Button { text: "Refresh"; clicked => { refresh(); } }
+                Button { text: "Path"; accessible-name: "Edit folder address"; clicked => { editing-address = true; address.focus(); address.select-all(); } }
+                Button { text: "↻"; accessible-name: "Refresh folder or results"; clicked => { refresh(); } }
+                Button { text: split ? "Unsplit" : "Split"; clicked => { toggle-split(); } }
+            }
+            if split: HorizontalLayout {
+                alignment: end; vertical-stretch: 0;
+                Button { text: "Show in other pane"; enabled: selected-row >= 0; clicked => { show-other(); } }
             }
             Rectangle {
-                background: Theme.surface; border-radius: 5px;
-                border-width: 1px; border-color: Theme.line; vertical-stretch: 1; clip: true;
-                VerticalLayout {
-                    HorizontalLayout {
-                        padding-left: 10px; padding-right: 14px; spacing: 12px; vertical-stretch: 0;
-                        Text { text: "Type"; width: 47px; color: Theme.muted; vertical-alignment: center; }
-                        Button { text: descending ? "Name ↓" : "Name ↑"; quiet: true; clicked => { change-sort(); } }
-                        Rectangle { horizontal-stretch: 1; }
-                        if details: Text { text: "Date modified"; width: 150px; color: Theme.muted; vertical-alignment: center; }
-                        if details: Text { text: "Size"; width: 84px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
-                    }
-                    Rectangle { height: 1px; background: Theme.line; }
-                    row-keys := FocusScope {
-                        width: 0px; height: 0px;
-                        key-pressed(event) => {
-                            if event.text == Key.DownArrow { move-selection(selected-row + 1); return accept; }
-                            if event.text == Key.UpArrow { move-selection(selected-row - 1); return accept; }
-                            if event.text == Key.Return && selected-row >= 0 { open-row(selected-row); return accept; }
-                            return reject;
-                        }
-                    }
-                    entries := ListView {
-                        vertical-stretch: 1;
-                        for item[index] in items: Rectangle {
-                            height: row-height;
-                            background: index == selected-row ? Theme.selection : row.has-hover ? Theme.hover : transparent;
-                            accessible-role: list-item;
-                            accessible-label: item.name + (item.folder ? ", Folder" : "");
-                            accessible-item-selected: index == selected-row;
-                            accessible-action-default => { select-row(index); open-row(index); }
-                            if index == selected-row: Rectangle { width: row-keys.has-focus ? 3px : 1px; height: parent.height; background: Theme.accent; }
-                            HorizontalLayout {
-                                padding-left: 12px; padding-right: 14px; spacing: 12px;
-                                Text {
-                                    text: item.folder ? "Folder" : "File"; width: 47px;
-                                    color: index == selected-row ? Theme.selection-ink : Theme.muted;
-                                    font-size: 11px * Theme.text-scale; overflow: elide; vertical-alignment: center;
-                                }
-                                Text {
-                                    text: item.name; horizontal-stretch: 1;
-                                    color: index == selected-row ? Theme.selection-ink : Theme.ink;
-                                    font-size: 14px * Theme.text-scale; overflow: elide; vertical-alignment: center;
-                                }
-                                if details: Text { text: item.modified; width: 150px; color: index == selected-row ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
-                                if details: Text { text: item.size; width: 84px; color: index == selected-row ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
-                            }
-                            row := TouchArea {
-                                clicked => { select-row(index); focus-list(); }
-                                double-clicked => { select-row(index); open-row(index); }
-                            }
-                        }
-                    }
+                vertical-stretch: 1;
+                left := PanePanel {
+                    width: split && !stacked ? (parent.width - 7px) / 2 : parent.width;
+                    height: split && stacked ? (parent.height - 7px) / 2 : parent.height;
+                    pane: first; active: active-pane == 0; position-label: split ? stacked ? "Top" : "Left" : "";
+                    activate => { activate-pane(0); }
+                    select(index) => { activate-pane(0); select-row(index); }
+                    open(index) => { activate-pane(0); open-row(index); }
+                    submit(text, recursive) => { apply-filter(text, recursive); }
+                    clear => { activate-pane(0); clear-filter(); }
+                    change-sort => { change-sort(); }
                 }
-                if items.length == 0 && !loading && problem == "": Text {
-                    text: "This folder is empty"; color: Theme.muted;
-                    font-size: 14px * Theme.text-scale;
-                    width: parent.width; height: parent.height;
-                    horizontal-alignment: center; vertical-alignment: center;
+                right := PanePanel {
+                    visible: split;
+                    x: stacked ? 0px : left.width + 7px; y: stacked ? left.height + 7px : 0px;
+                    width: left.width; height: left.height;
+                    pane: second; active: active-pane == 1; position-label: stacked ? "Bottom" : "Right";
+                    activate => { activate-pane(1); }
+                    select(index) => { activate-pane(1); select-row(index); }
+                    open(index) => { activate-pane(1); open-row(index); }
+                    submit(text, recursive) => { apply-filter(text, recursive); }
+                    clear => { activate-pane(1); clear-filter(); }
+                    change-sort => { change-sort(); }
                 }
-            }
-            Text {
-                text: problem != "" ? problem : status;
-                color: problem == "" ? Theme.muted : Theme.danger;
-                font-size: 12px * Theme.text-scale;
-                overflow: elide; accessible-live-region: polite;
             }
         }
     }

@@ -71,6 +71,14 @@ pub(crate) fn start_controls(
     let Some(stage) = std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE") else {
         return Ok(None);
     };
+    if std::env::var_os("VELOCITY_WORKSPACE_RESTART").is_some() {
+        let (search, workspace, stage) = (ui.as_weak(), workspace.as_weak(), PathBuf::from(stage));
+        return Ok(Some(runtime.spawn(async move {
+            let result = workspace_browsing::verify_restart(&search, &workspace, &stage).await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
     let native = native
         .cloned()
         .ok_or_else(|| failure("Desktop controls need the native provider"))?;

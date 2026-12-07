@@ -1,6 +1,6 @@
 use std::{
     fs, io,
-    os::windows::fs::FileTypeExt,
+    os::windows::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -8,6 +8,10 @@ use std::{
     },
     time::UNIX_EPOCH,
 };
+
+use serde::{Deserialize, Serialize};
+use velocity_core::index_provider::SearchResults;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use crate::{format_bytes, format_timestamp, WorkspaceRow};
 
@@ -20,9 +24,28 @@ pub(super) struct ReadKey {
     pub generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Location {
+    Folder { path: PathBuf },
+    Indexed,
+}
+
+impl Location {
+    pub fn folder(path: PathBuf) -> Self {
+        Self::Folder { path }
+    }
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Folder { path } => Some(path),
+            Self::Indexed => None,
+        }
+    }
+}
+
 pub(super) struct ReadRequest {
     pub key: ReadKey,
-    pub location: PathBuf,
+    pub view: Visit,
     pub descending: bool,
     pub cancelled: Arc<AtomicBool>,
 }
@@ -37,26 +60,53 @@ pub(super) struct Listing {
     pub partial: bool,
 }
 
-struct Visit {
-    location: PathBuf,
-    selected: Option<PathBuf>,
-    scroll: f32,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Visit {
+    pub location: Location,
+    pub query: String,
+    pub recursive: bool,
+    pub selected: Option<PathBuf>,
+    pub scroll: f32,
 }
 
 impl Visit {
-    fn new(location: PathBuf) -> Self {
+    fn new(location: Location) -> Self {
         Self {
             location,
+            query: String::new(),
+            recursive: false,
             selected: None,
             scroll: 0.,
         }
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct PaneSnapshot {
+    pub history: Vec<Visit>,
+    pub current: usize,
+    pub descending: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct TabSnapshot {
+    pub panes: Vec<PaneSnapshot>,
+    pub split: bool,
+    pub active: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Snapshot {
+    pub tabs: Vec<TabSnapshot>,
+    pub active: usize,
+}
+
 pub(super) struct Pane {
     id: u64,
     generation: u64,
     pending: Option<Arc<AtomicBool>>,
+    started: bool,
+    pub index_revision: u64,
     history: Vec<Visit>,
     current: usize,
     pub descending: bool,
@@ -66,28 +116,76 @@ pub(super) struct Pane {
 }
 
 impl Pane {
-    fn new(id: u64, location: PathBuf) -> Self {
+    fn restore(id: u64, snapshot: PaneSnapshot) -> Self {
         Self {
             id,
             generation: 0,
             pending: None,
-            history: vec![Visit::new(location)],
-            current: 0,
-            descending: false,
+            started: false,
+            index_revision: 0,
+            history: snapshot.history,
+            current: snapshot.current,
+            descending: snapshot.descending,
             entries: vec![],
             partial: false,
             problem: String::new(),
         }
     }
 
-    pub fn location(&self) -> &Path {
-        &self.history[self.current].location
+    pub fn snapshot(&self) -> PaneSnapshot {
+        PaneSnapshot {
+            history: self.history.clone(),
+            current: self.current,
+            descending: self.descending,
+        }
     }
+
+    pub fn view(&self) -> &Visit {
+        &self.history[self.current]
+    }
+    pub fn clear_filter(&mut self) -> bool {
+        let view = self.view();
+        if view.query.is_empty() && !view.recursive {
+            return false;
+        }
+        if let Some(index) = self.history[..self.current].iter().rposition(|visit| {
+            visit.location == view.location && visit.query.is_empty() && !visit.recursive
+        }) {
+            self.current = index;
+        } else {
+            self.push(Visit::new(view.location.clone()));
+        }
+        true
+    }
+
+    pub fn filter(&mut self, query: String, recursive: bool) -> bool {
+        let view = self.view();
+        let recursive = recursive && view.location.path().is_some();
+        if query.is_empty() && !recursive {
+            return self.clear_filter();
+        }
+        if query == view.query && recursive == view.recursive {
+            return false;
+        }
+        let mut next = Visit::new(view.location.clone());
+        next.query = query;
+        next.recursive = recursive;
+        self.push(next);
+        true
+    }
+
+    pub fn highlight(&mut self, path: PathBuf) {
+        self.history[self.current].selected = Some(path);
+    }
+
     pub fn scroll(&self) -> f32 {
         self.history[self.current].scroll
     }
     pub fn loading(&self) -> bool {
         self.pending.is_some()
+    }
+    pub fn needs_read(&self) -> bool {
+        !self.started
     }
     pub fn can_back(&self) -> bool {
         self.current > 0
@@ -111,11 +209,22 @@ impl Pane {
     }
 
     pub fn visit(&mut self, path: PathBuf) {
-        if self.location() != path {
-            self.history.truncate(self.current + 1);
-            self.history.push(Visit::new(path));
-            self.current += 1;
+        let location = Location::folder(path);
+        if self.view().location != location
+            || !self.view().query.is_empty()
+            || self.view().recursive
+        {
+            self.push(Visit::new(location));
         }
+    }
+
+    fn push(&mut self, visit: Visit) {
+        self.history.truncate(self.current + 1);
+        self.history.push(visit);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+        self.current = self.history.len() - 1;
     }
 
     pub fn back(&mut self) -> bool {
@@ -143,16 +252,28 @@ impl Pane {
     }
 
     pub fn read(&mut self, tab: i32) -> ReadRequest {
+        self.begin_read(tab, false)
+    }
+
+    pub fn reload_index(&mut self, tab: i32, revision: u64) -> ReadRequest {
+        self.index_revision = revision;
+        self.begin_read(tab, true)
+    }
+
+    fn begin_read(&mut self, tab: i32, preserve: bool) -> ReadRequest {
         self.cancel();
+        self.started = true;
         self.generation += 1;
-        self.entries.clear();
+        if !preserve {
+            self.entries.clear();
+        }
         self.problem.clear();
         self.partial = false;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancelled.clone());
         ReadRequest {
             key: self.key(tab),
-            location: self.location().to_path_buf(),
+            view: self.view().clone(),
             descending: self.descending,
             cancelled,
         }
@@ -173,19 +294,59 @@ impl Drop for Pane {
 
 pub(super) struct Tab {
     pub id: i32,
-    pub pane: Pane,
+    pub panes: Vec<Pane>,
+    pub active: usize,
+    pub split: bool,
+}
+
+impl Tab {
+    pub fn active(&self) -> &Pane {
+        &self.panes[self.active]
+    }
+    pub fn active_mut(&mut self) -> &mut Pane {
+        &mut self.panes[self.active]
+    }
+    pub fn snapshot(&self) -> TabSnapshot {
+        TabSnapshot {
+            panes: self.panes.iter().map(Pane::snapshot).collect(),
+            split: self.split,
+            active: self.active,
+        }
+    }
+}
+
+impl TabSnapshot {
+    pub fn at(location: Location) -> Self {
+        Self {
+            panes: vec![PaneSnapshot {
+                history: vec![Visit::new(location)],
+                current: 0,
+                descending: false,
+            }],
+            split: false,
+            active: 0,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Workspace {
     pub tabs: Vec<Tab>,
-    active: usize,
-    next_id: i32,
+    pub active: usize,
+    pub closed: Vec<TabSnapshot>,
+    next_id: u64,
 }
 
 impl Workspace {
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
     pub fn close_all(&mut self) {
-        self.tabs.clear();
+        self.closed
+            .extend(self.tabs.drain(..).map(|tab| tab.snapshot()));
+        self.trim_closed();
         self.active = 0;
     }
 
@@ -196,11 +357,18 @@ impl Workspace {
         self.tabs.get_mut(self.active)
     }
 
-    pub fn new_tab(&mut self, location: PathBuf) {
-        self.next_id += 1;
+    pub fn new_tab(&mut self, snapshot: TabSnapshot) {
+        let id = self.id() as i32;
+        let panes = snapshot
+            .panes
+            .into_iter()
+            .map(|pane| Pane::restore(self.id(), pane))
+            .collect();
         self.tabs.push(Tab {
-            id: self.next_id,
-            pane: Pane::new(self.next_id as u64, location),
+            id,
+            panes,
+            split: snapshot.split,
+            active: snapshot.active,
         });
         self.active = self.tabs.len() - 1;
     }
@@ -218,41 +386,96 @@ impl Workspace {
         }
     }
 
-    pub fn close(&mut self, id: i32) {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-            self.tabs.remove(index);
-            if index < self.active || self.active == self.tabs.len() {
-                self.active = self.active.saturating_sub(1);
-            }
+    pub fn move_tab(&mut self, left: bool) {
+        let to = if left {
+            self.active.checked_sub(1)
+        } else {
+            self.active.checked_add(1)
+        };
+        if let Some(to) = to.filter(|&to| to < self.tabs.len()) {
+            self.tabs.swap(self.active, to);
+            self.active = to;
         }
     }
 
-    pub fn complete(&mut self, key: ReadKey, listing: io::Result<Listing>) -> bool {
-        let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.pane.key(tab.id) == key && tab.pane.loading())
-        else {
+    pub fn remove(&mut self, id: i32) -> Option<TabSnapshot> {
+        let index = self.tabs.iter().position(|tab| tab.id == id)?;
+        let removed = self.tabs.remove(index).snapshot();
+        if index < self.active || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        Some(removed)
+    }
+
+    pub fn close(&mut self, id: i32) {
+        if let Some(tab) = self.remove(id) {
+            self.closed.push(tab);
+            self.trim_closed();
+        }
+    }
+
+    fn trim_closed(&mut self) {
+        let oldest = self.closed.len().saturating_sub(20);
+        self.closed.drain(..oldest);
+    }
+
+    pub fn split(&mut self) -> bool {
+        let Some(tab) = self.active() else {
             return false;
         };
-        tab.pane.pending = None;
+        if tab.split {
+            return false;
+        }
+        if tab.panes.len() == 1 {
+            let pane = tab.active().snapshot();
+            let id = self.id();
+            self.active_mut()
+                .unwrap()
+                .panes
+                .push(Pane::restore(id, pane));
+        }
+        self.active_mut().unwrap().split = true;
+        true
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            tabs: self.tabs.iter().map(Tab::snapshot).collect(),
+            active: self.active,
+        }
+    }
+
+    pub fn restore(&mut self, snapshot: Snapshot) {
+        self.close_all();
+        for tab in snapshot.tabs {
+            self.new_tab(tab);
+        }
+        self.active = snapshot.active;
+    }
+
+    pub fn complete(&mut self, key: ReadKey, listing: io::Result<Listing>) -> Option<usize> {
+        let index = self.tabs.iter().position(|tab| tab.id == key.tab)?;
+        let slot = self.tabs[index]
+            .panes
+            .iter()
+            .position(|pane| pane.key(key.tab) == key && pane.loading())?;
+        let tab = &mut self.tabs[index];
+        let pane = &mut tab.panes[slot];
+        pane.pending = None;
         match listing {
             Ok(listing) => {
-                tab.pane.entries = listing.entries;
-                tab.pane.partial = listing.partial;
-                if tab.pane.selected().is_none() {
-                    tab.pane.history[tab.pane.current].selected = None;
-                }
+                pane.entries = listing.entries;
+                pane.partial = listing.partial;
             }
             Err(error) => {
-                tab.pane.problem = match error.kind() {
+                pane.problem = match error.kind() {
                     io::ErrorKind::NotFound => "Folder is unavailable".into(),
                     io::ErrorKind::PermissionDenied => "Access to this folder was denied".into(),
-                    _ => format!("Could not read this folder · {error}"),
-                }
+                    _ => format!("Could not load this location · {error}"),
+                };
             }
         }
-        self.active().is_some_and(|active| active.id == key.tab)
+        (self.active == index && (slot == 0 || tab.split)).then_some(slot)
     }
 }
 
@@ -269,85 +492,180 @@ mod tests {
 
     fn read_active(workspace: &mut Workspace) -> ReadRequest {
         let tab = workspace.active_mut().unwrap();
-        tab.pane.read(tab.id)
+        {
+            let id = tab.id;
+            tab.active_mut().read(id)
+        }
     }
 
     #[test]
     fn late_reads_cannot_target_a_closed_tab_or_a_new_generation() {
         let mut workspace = Workspace::default();
-        workspace.new_tab(PathBuf::from(r"C:\First"));
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(
+            r"C:\First",
+        ))));
         let original = read_active(&mut workspace);
         let refresh = read_active(&mut workspace);
         assert!(original.cancelled.load(Ordering::Acquire));
-        assert!(!workspace.complete(original.key, empty()));
-        assert!(workspace.active().unwrap().pane.loading());
+        assert_eq!(workspace.complete(original.key, empty()), None);
+        assert!(workspace.active().unwrap().active().loading());
         let mut wrong_pane = refresh.key;
         wrong_pane.pane += 1;
-        assert!(!workspace.complete(wrong_pane, empty()));
-        workspace.new_tab(PathBuf::from(r"C:\Second"));
+        assert_eq!(workspace.complete(wrong_pane, empty()), None);
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(
+            r"C:\Second",
+        ))));
         let second = read_active(&mut workspace);
         workspace.close(refresh.key.tab);
         assert!(refresh.cancelled.load(Ordering::Acquire));
-        assert!(!workspace.complete(refresh.key, empty()));
-        assert!(workspace.complete(second.key, empty()));
+        assert_eq!(workspace.complete(refresh.key, empty()), None);
+        assert_eq!(workspace.complete(second.key, empty()), Some(0));
         assert_eq!(
-            workspace.active().unwrap().pane.location(),
-            Path::new(r"C:\Second")
+            workspace.active().unwrap().active().view().location.path(),
+            Some(Path::new(r"C:\Second"))
         );
     }
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    let root = request
+        .view
+        .location
+        .path()
+        .ok_or(io::ErrorKind::InvalidInput)?;
     let mut entries = Vec::new();
     let mut partial = false;
-    for item in fs::read_dir(&request.location)? {
+    let mut pending = vec![root.to_path_buf()];
+    let mut scanned = 0usize;
+    let terms: Vec<_> = request
+        .view
+        .query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    'scan: while let Some(folder) = pending.pop() {
         if request.cancelled.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if entries.len() == MAX_ITEMS {
-            partial = true;
-            break;
-        }
-        let Ok(item) = item else {
-            partial = true;
-            continue;
+        let listing = match fs::read_dir(&folder) {
+            Ok(listing) => listing,
+            Err(error) if folder == root => return Err(error),
+            Err(_) => {
+                partial = true;
+                continue;
+            }
         };
-        let Ok(kind) = item.file_type() else {
-            partial = true;
-            continue;
-        };
-        let folder = kind.is_dir() || kind.is_symlink_dir();
-        let metadata = item.metadata().ok();
-        let row = WorkspaceRow {
-            name: item.file_name().to_string_lossy().into_owned().into(),
-            folder,
-            size: metadata
+        for item in listing {
+            if request.cancelled.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            scanned += 1;
+            if entries.len() == MAX_ITEMS || scanned > 100_000 {
+                partial = true;
+                break 'scan;
+            }
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let Ok(kind) = item.file_type() else {
+                partial = true;
+                continue;
+            };
+            let directory = kind.is_dir() || kind.is_symlink_dir();
+            let metadata = item.metadata().ok();
+            let path = item.path();
+            if request.view.recursive
+                && kind.is_dir()
+                && metadata
+                    .as_ref()
+                    .is_some_and(|data| data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+            {
+                pending.push(path.clone());
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !terms.is_empty() {
+                let folded = name.to_lowercase();
+                if !terms.iter().all(|term| folded.contains(term)) {
+                    continue;
+                }
+            }
+            let size = metadata
                 .as_ref()
-                .filter(|_| !folder)
-                .map(|meta| format_bytes(meta.len()))
-                .unwrap_or_default()
-                .into(),
-            modified: metadata
+                .filter(|_| !directory)
+                .map(|meta| meta.len());
+            let modified = metadata
                 .and_then(|meta| meta.modified().ok())
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|time| format_timestamp(time.as_secs()))
-                .unwrap_or_default()
-                .into(),
-        };
-        entries.push(Entry {
-            path: item.path(),
-            row,
-        });
+                .map(|time| time.as_secs());
+            entries.push(entry(
+                path,
+                name,
+                directory,
+                size,
+                modified,
+                request.view.recursive,
+            ));
+        }
     }
-    // Compute the case-insensitive key once per item, keeping folders first in both directions.
-    entries.sort_by_cached_key(|entry| {
-        let name = entry.row.name.to_lowercase();
-        (!entry.row.folder, name)
-    });
-    if request.descending {
+    sort(&mut entries, request.descending);
+    Ok(Listing { entries, partial })
+}
+
+pub(super) fn indexed(results: SearchResults, descending: bool) -> Listing {
+    let mut entries: Vec<_> = results
+        .results
+        .into_iter()
+        .filter(|item| item.suggested_name.is_empty())
+        .map(|item| {
+            entry(
+                item.path,
+                item.name,
+                item.is_directory,
+                item.size,
+                item.modified,
+                true,
+            )
+        })
+        .collect();
+    sort(&mut entries, descending);
+    Listing {
+        entries,
+        partial: results.partial,
+    }
+}
+
+fn entry(
+    path: PathBuf,
+    name: String,
+    folder: bool,
+    size: Option<u64>,
+    modified: Option<u64>,
+    show_parent: bool,
+) -> Entry {
+    let row = WorkspaceRow {
+        name: name.into(),
+        folder,
+        size: size.map(format_bytes).unwrap_or_default().into(),
+        modified: modified.map(format_timestamp).unwrap_or_default().into(),
+        parent: if show_parent {
+            path.parent()
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned()
+                .into()
+        } else {
+            "".into()
+        },
+    };
+    Entry { path, row }
+}
+
+fn sort(entries: &mut [Entry], descending: bool) {
+    entries.sort_by_cached_key(|entry| (!entry.row.folder, entry.row.name.to_lowercase()));
+    if descending {
         let files = entries.partition_point(|entry| entry.row.folder);
         entries[..files].reverse();
         entries[files..].reverse();
     }
-    Ok(Listing { entries, partial })
 }

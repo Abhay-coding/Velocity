@@ -98,11 +98,18 @@ try {
         }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        $process = [Diagnostics.Process]::Start($launch)
-        $out = $process.StandardOutput.ReadToEndAsync()
-        $err = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(90000)) { throw 'Desktop controls acceptance timed out.' }
-        if ($process.ExitCode -ne 0) { throw "Desktop controls acceptance exited with code $($process.ExitCode)." }
+        foreach ($check in 'desktop controls', 'workspace restart') {
+            if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
+            $process = [Diagnostics.Process]::Start($launch)
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $err = $process.StandardError.ReadToEndAsync()
+            if (!$process.WaitForExit(90000)) { throw "Acceptance timed out during $check." }
+            if ($process.ExitCode -ne 0) { throw "Acceptance exited with code $($process.ExitCode) during $check." }
+            $out.GetAwaiter().GetResult()
+            $err.GetAwaiter().GetResult()
+            $process.Dispose()
+            $process = $null
+        }
     } finally {
         if ($process) {
             if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }

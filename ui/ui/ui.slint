@@ -3,7 +3,7 @@ import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
 import { Button, Theme } from "theme.slint";
 export { Theme } from "theme.slint";
-export { WorkspaceWindow, WorkspaceTab, WorkspaceRow } from "workspace.slint";
+export { WorkspaceWindow, WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane } from "workspace.slint";
 
 component SearchInput inherits Rectangle {
     in-out property <string> text <=> field.text;
@@ -444,6 +444,7 @@ export component SearchBar inherits Window {
     callback result-opened(int);
     callback result-opened-folder(int);
     callback browse-result(int);
+    callback show-browsing-workspace();
     callback workspace-theme-changed(bool);
     callback open-when-ready(bool);
     callback next-page-requested();
@@ -737,6 +738,7 @@ export component SearchBar inherits Window {
                         if !filters-open { input.focus-input(); }
                     }
                 }
+                Button { text: "Workspace"; quiet: true; clicked => { show-browsing-workspace(); } }
                 Text {
                     text: searching ? "Searching…" : result-summary;
                     color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;

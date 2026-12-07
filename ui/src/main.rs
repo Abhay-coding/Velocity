@@ -453,16 +453,20 @@ fn main() -> VelocityResult<()> {
         .build()?;
     let ui = SearchBar::new()?;
     let workspace_window = WorkspaceWindow::new()?;
-    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone());
+    let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings);
+    let indexed_workspace = browser.clone();
     let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
     let _appearance = desktop_appearance::watch(move |appearance| {
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+        workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
     });
     let workspace_appearance = workspace_window.as_weak();
     ui.on_workspace_theme_changed(move |dark| {
         if let Some(window) = workspace_appearance.upgrade() { window.set_dark(dark); }
+        workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
     ui.set_dark(config.ui.theme != "light");
@@ -483,6 +487,14 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let session_browser = browser.clone();
+    let session_window = workspace_window.as_weak();
+    let session_search = ui.as_weak();
+    ui.on_show_browsing_workspace(move || {
+        if let (Some(window), Some(search)) = (session_window.upgrade(), session_search.upgrade()) {
+            session_browser.show_sessions(&window, search.get_dark());
+        }
+    });
     let browser_state = state.clone();
     let browser_window = workspace_window.as_weak();
     let browser_search = ui.as_weak();
@@ -922,6 +934,7 @@ fn main() -> VelocityResult<()> {
     let _coverage_timer = native.as_ref().map(|native| {
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
+        let workspace = workspace_window.as_weak();
         let native = native.clone();
         let displayed_state = state.clone();
         let revision = std::cell::Cell::new(0);
@@ -931,6 +944,9 @@ fn main() -> VelocityResult<()> {
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
+                if let Some(window) = workspace.upgrade() {
+                    indexed_workspace.index_published(&window, status.revision);
+                }
                 let roots = status.roots.iter().map(|root| {
                     let skipped = root.state == RootState::Skipped;
                     let mut label = if skipped {
