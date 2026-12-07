@@ -1,8 +1,10 @@
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Button, Theme } from "theme.slint";
+import { PreviewContent, PreviewView } from "preview.slint";
+import { CommandPalette, CommandState } from "commands.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct WorkspacePane {
     location: string, scope: string, query: string, status: string, problem: string,
@@ -25,6 +27,9 @@ component PanePanel inherits Rectangle {
     callback change-sort();
     callback submit(string, bool);
     callback clear();
+    callback mark(int);
+    callback file-menu();
+    out property <bool> filter-focused: filter.has-focus;
 
     public function focus-list() { keys.focus(); }
     public function focus-filter() { filter.focus(); filter.select-all(); }
@@ -140,23 +145,25 @@ component PanePanel inherits Rectangle {
             min-height: 0px; vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
             for item[index] in pane.rows: Rectangle {
                 height: row-height;
-                background: index == pane.selected ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                property <bool> ctrl-click;
+                background: index == pane.selected || item.marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                 accessible-role: list-item;
                 accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
-                accessible-item-selected: index == pane.selected;
+                accessible-item-selected: index == pane.selected || item.marked;
                 accessible-action-default => { select(index); open(index); }
                 if index == pane.selected: Rectangle { width: keys.has-focus ? 3px : 1px; height: parent.height; background: Theme.accent; }
                 HorizontalLayout {
                     padding-left: 10px; padding-right: 13px; spacing: 10px;
                     Rectangle {
                         width: 18px;
-                        Path {
+                        if !item.marked: Path {
                             width: 16px; height: 16px; x: 0px; y: (parent.height - self.height) / 2;
                             viewbox-width: 16; viewbox-height: 16;
                             stroke: index == pane.selected ? Theme.selection-ink : item.folder ? Theme.accent : Theme.muted;
                             stroke-width: 1.25px; fill: transparent;
                             commands: item.folder ? "M 1 4 L 6 4 L 8 6 L 15 6 L 15 13 L 1 13 Z" : "M 3 1 L 9 1 L 13 5 L 13 15 L 3 15 Z M 9 1 L 9 5 L 13 5";
                         }
+                        if item.marked: Text { width: parent.width; height: parent.height; text: "✓"; color: Theme.selection-ink; vertical-alignment: center; }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
@@ -174,8 +181,12 @@ component PanePanel inherits Rectangle {
                     if details: Text { text: item.size; width: 75px; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
                 }
                 row := TouchArea {
-                    clicked => { select(index); keys.focus(); }
-                    double-clicked => { select(index); open(index); keys.focus(); }
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
+                        if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { select(index); keys.focus(); file-menu(); }
+                    }
+                    clicked => { select(index); keys.focus(); if ctrl-click { mark(index); } }
+                    double-clicked => { if !ctrl-click { select(index); open(index); keys.focus(); } }
                 }
             }
         }
@@ -221,6 +232,21 @@ export component WorkspaceWindow inherits Window {
     in property <bool> can-reopen;
     in property <[string]> saved;
     in property <string> session-message;
+    in property <bool> preview-enabled: true;
+    in property <bool> preview-shown;
+    in property <bool> preview-ready;
+    in property <PreviewView> preview-data;
+    in property <string> preview-name;
+    in property <string> action-notice;
+    property <bool> commands-open: CommandState.open;
+    property <int> command-origin;
+    changed commands-open => {
+        if !commands-open {
+            if command-origin == 1 && editing-address { address.focus(); }
+            else if command-origin == 2 { if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
+            else { focus-list(); }
+        }
+    }
     property <bool> tab-menu;
     property <bool> workspace-menu;
     property <bool> editing-address;
@@ -264,6 +290,8 @@ export component WorkspaceWindow inherits Window {
     callback refresh-workspaces();
     callback index-published();
     callback return-to-search();
+    callback mark-row(int);
+    callback toggle-preview();
 
     public function list-scroll() -> float { return pane-scroll(active-pane); }
     public function pane-scroll(slot: int) -> float { return slot == 1 ? right.list-scroll() : left.list-scroll(); }
@@ -276,6 +304,10 @@ export component WorkspaceWindow inherits Window {
     public function show-workspaces() { workspace-menu = true; tab-menu = false; refresh-workspaces(); }
     public function close-address() { editing-address = false; }
     function edit-address() { editing-address = true; address.focus(); address.select-all(); }
+    function remember-command-focus() {
+        command-origin = address.has-focus ? 1 : (left.filter-focused || right.filter-focused) ? 2 : 0;
+    }
+    function show-commands(mode: int) { remember-command-focus(); CommandState.show(mode); }
     public function reveal-tab(index: int) {
         let x = index * 164px + tab-scroll.content-x;
         if x < 0px { tab-scroll.content-x -= x; }
@@ -285,11 +317,10 @@ export component WorkspaceWindow inherits Window {
     keyboard := FocusScope {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         key-pressed(event) => {
-            if event.modifiers.control && (event.text == "t" || event.text == "T") {
-                if event.modifiers.shift { reopen-tab(); } else { new-tab(); }
-                return accept;
+            if !commands-open && !event.modifiers.meta {
+                remember-command-focus();
+                if CommandState.key-input(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, command-origin != 0) { return accept; }
             }
-            if event.modifiers.control && (event.text == "w" || event.text == "W") { close-tab(active-tab); return accept; }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
             if event.modifiers.control && (event.text == "l" || event.text == "L") {
                 edit-address(); return accept;
@@ -302,7 +333,6 @@ export component WorkspaceWindow inherits Window {
             if event.modifiers.alt && event.text == Key.RightArrow { go-forward(); return accept; }
             if event.modifiers.alt && event.text == Key.UpArrow { go-up(); return accept; }
             if event.text == Key.F5 { refresh(); return accept; }
-            if event.text == Key.F6 && split { activate-pane(1 - active-pane); focus-list(); return accept; }
             return reject;
         }
         VerticalLayout {
@@ -330,6 +360,7 @@ export component WorkspaceWindow inherits Window {
                 }
                 Button { text: "+"; accessible-name: "New tab"; clicked => { new-tab(); } }
                 Button { text: "Tabs"; filter: true; active: tab-menu; clicked => { tab-menu = !tab-menu; workspace-menu = false; } }
+                Button { text: "Actions"; accessible-name: "Commands, Control K"; quiet: true; clicked => { show-commands(0); } }
                 Button { text: "Workspaces"; filter: true; active: workspace-menu; clicked => { if workspace-menu { workspace-menu = false; } else { show-workspaces(); } } }
             }
             if tab-menu: ScrollView {
@@ -408,8 +439,13 @@ export component WorkspaceWindow inherits Window {
                 Button { text: split ? "Unsplit" : "Split"; clicked => { toggle-split(); } }
                 if split: Button { text: "Reveal"; accessible-name: "Show in other pane"; quiet: true; enabled: selected-row >= 0; clicked => { show-other(); } }
             }
-            content := Rectangle {
+            main-area := Rectangle {
                 min-height: 0px; vertical-stretch: 1; clip: true;
+                content := Rectangle {
+                    x: 0px; y: 0px;
+                    width: preview-shown && !stacked ? parent.width - dock.width - 9px : parent.width;
+                    height: preview-shown && stacked ? parent.height - dock.height - 9px : parent.height;
+                    clip: true;
                 left := PanePanel {
                     x: 0px; y: 0px;
                     width: split && !stacked ? (parent.width - 9px) / 2 : parent.width;
@@ -421,6 +457,8 @@ export component WorkspaceWindow inherits Window {
                     submit(text, recursive) => { apply-filter(text, recursive); }
                     clear => { activate-pane(0); clear-filter(); }
                     change-sort => { change-sort(); }
+                    mark(index) => { activate-pane(0); mark-row(index); }
+                    file-menu => { show-commands(1); }
                 }
                 right := PanePanel {
                     visible: split;
@@ -433,8 +471,33 @@ export component WorkspaceWindow inherits Window {
                     submit(text, recursive) => { apply-filter(text, recursive); }
                     clear => { activate-pane(1); clear-filter(); }
                     change-sort => { change-sort(); }
+                    mark(index) => { activate-pane(1); mark-row(index); }
+                    file-menu => { show-commands(1); }
+                }
+                }
+                dock := Rectangle {
+                    visible: preview-shown;
+                    x: stacked ? 0px : content.width + 9px;
+                    y: stacked ? content.height + 9px : 0px;
+                    width: stacked ? parent.width : min(280px, parent.width * 0.30);
+                    height: stacked ? min(180px, parent.height * 0.36) : parent.height;
+                    clip: true; border-radius: 7px; border-width: 1px; border-color: Theme.line;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        padding: 5px;
+                        HorizontalLayout {
+                            padding-left: 7px; spacing: 5px; vertical-stretch: 0;
+                            Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 630; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button { text: "Close"; accessible-name: "Close preview"; quiet: true; clicked => { toggle-preview(); } }
+                        }
+                        if preview-name == "": Text { text: "Select a file to preview"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        if preview-name != "": PreviewContent { view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1; }
+                    }
                 }
             }
+            if action-notice != "": Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-live-region: polite; }
         }
     }
+    CommandPalette { width: root.width; height: root.height; }
 }

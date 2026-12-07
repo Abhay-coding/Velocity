@@ -5557,6 +5557,7 @@ name = "velocity-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "chrono",
  "image",
  "raw-window-handle",

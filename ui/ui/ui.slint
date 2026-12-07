@@ -1,3 +1,7 @@
+import { PreviewKind, PreviewView, PreviewContent } from "preview.slint";
+export { PreviewKind, PreviewView } from "preview.slint";
+import { CommandPalette, CommandState } from "commands.slint";
+export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
@@ -227,49 +231,6 @@ component EntryIcon inherits Path {
         : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
 }
 
-export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing }
-
-export struct PreviewView {
-    kind: PreviewKind,
-    picture: image,
-    text: string,
-    status: string,
-    metadata: string,
-}
-
-component PreviewContent inherits Rectangle {
-    in property <PreviewView> view;
-    in property <bool> ready;
-    in property <string> item-name;
-    min-height: 0px;
-    clip: true;
-    background: Theme.canvas;
-    VerticalLayout {
-        padding: 10px; spacing: 7px;
-        if !ready || view.status != "": Text {
-            text: ready ? view.status : "Loading preview…";
-            color: Theme.muted;
-            font-size: 12px * Theme.text-scale;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-        if ready && (view.kind == PreviewKind.Text || view.kind == PreviewKind.Listing): ScrollView {
-            min-height: 0px; vertical-stretch: 1;
-            Text { text: view.text; font-family: "Consolas"; font-size: 13px * Theme.text-scale; color: Theme.ink; wrap: char-wrap; }
-        }
-        if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame): Image {
-            vertical-stretch: 1; min-height: 0px;
-            source: view.picture; image-fit: contain;
-            accessible-role: image;
-            accessible-label: "Preview of " + item-name;
-        }
-        if ready && view.metadata != "": Text {
-            text: view.metadata; color: Theme.muted;
-            font-size: 12px * Theme.text-scale; overflow: elide;
-        }
-    }
-}
-
 export component SearchBar inherits Window {
     title: "Velocity Search";
     preferred-width: 984px;
@@ -287,6 +248,28 @@ export component SearchBar inherits Window {
     property <bool> shortcut-open;
     callback save-shortcut(string);
     in property <[SearchResultItem]> search-results: [];
+    in property <[bool]> marked-results;
+    in property <int> marked-count;
+    callback mark-result(int);
+    callback command-hotkey-changed(string);
+    changed hotkey-hint => { command-hotkey-changed(hotkey-hint); }
+    property <bool> commands-open: CommandState.open;
+    property <bool> command-from-results;
+    changed commands-open => {
+        if !commands-open {
+            if command-from-results && has-selection { result-keys.focus(); }
+            else { input.focus-input(); }
+        }
+    }
+    function show-commands(mode: int) {
+        command-from-results = result-focused || mode == 1;
+        CommandState.show(mode);
+    }
+    function command-key(event: KeyEvent, typing: bool) -> bool {
+        if commands-open || event.modifiers.meta { return false; }
+        command-from-results = result-focused;
+        return CommandState.key-input(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, typing);
+    }
     in property <[SuggestionHighlights]> suggestion-highlights: [];
     in property <string> project-scope;
     in property <[SavedSearchItem]> saved-searches: [];
@@ -459,6 +442,9 @@ export component SearchBar inherits Window {
     public function focus-search() { if preview-open { preview-open = false; } input.focus-input(); }
     public function dismiss-previews() { preview-open = false; preview-docked = false; }
     public function toggle-docked-preview() { if preview-enabled && wide && has-selection { preview-docked = !preview-docked; } }
+    public function toggle-command-preview() {
+        if preview-open { close-preview(); } else { open-preview(); }
+    }
 
     function open-preview() {
         if preview-enabled && has-selection {
@@ -493,6 +479,7 @@ export component SearchBar inherits Window {
     }
 
     function result-key(event: KeyEvent) -> EventResult {
+        if command-key(event, false) { return accept; }
         if event.text == Key.Escape {
             if preview-open { close-preview(); }
             else { escape-pressed(); }
@@ -655,6 +642,7 @@ export component SearchBar inherits Window {
                     text <=> query;
                     edited => { search-requested(query, false); }
                     key-pressed(event) => {
+                        if command-key(event, true) { return accept; }
                         if event.text == Key.Escape {
                             if show-saved-panel { close-saved-panel(); }
                             else { escape-pressed(); }
@@ -992,18 +980,21 @@ export component SearchBar inherits Window {
                         accessible-label: "Search results";
                         for item[index] in search-results: Rectangle {
                             height: row-height;
-                            background: selected == index ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
+                            property <bool> marked: index < marked-results.length && marked-results[index];
+                            property <bool> ctrl-click;
+                            background: selected == index || marked ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path
                                 + (item.match_note == "" ? "" : ", " + item.match_note)
                                 + (item.suggested ? ", Suggested match" : "");
-                            accessible-item-selected: selected == index;
+                            accessible-item-selected: selected == index || marked;
                             Rectangle { x: 0px; y: 0px; width: result-focused ? 3px : 1px; height: parent.height; background: selected == index ? Theme.accent : transparent; }
                             HorizontalLayout {
                                 padding-left: 10px; padding-right: 12px; spacing: 10px;
                                 Rectangle {
                                     width: 18px;
-                                    EntryIcon { y: (parent.height - self.height) / 2; folder: item.is_directory; tint: self.folder ? Theme.accent : Theme.icon; }
+                                    if !marked: EntryIcon { y: (parent.height - self.height) / 2; folder: item.is_directory; tint: self.folder ? Theme.accent : Theme.icon; }
+                                    if marked: Text { width: parent.width; height: parent.height; text: "✓"; color: Theme.selection-ink; vertical-alignment: center; }
                                 }
                                 Rectangle {
                                     horizontal-stretch: 1;
@@ -1054,8 +1045,12 @@ export component SearchBar inherits Window {
                             }
                             row := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { choose(index); result-keys.focus(); }
-                                double-clicked => { choose(index); result-opened(item.id); }
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
+                                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { choose(index); show-commands(1); }
+                                }
+                                clicked => { choose(index); result-keys.focus(); if ctrl-click { mark-result(item.id); } }
+                                double-clicked => { if !ctrl-click { choose(index); result-opened(item.id); } }
                             }
                         }
                     }
@@ -1431,6 +1426,7 @@ export component SearchBar inherits Window {
                 height: max(36px, 34px * Theme.text-scale);
                 HorizontalLayout {
                     alignment: start; spacing: 6px;
+                    Button { text: marked-count > 0 ? "Actions (" + marked-count + ")" : "Actions"; quiet: true; clicked => { show-commands(1); } }
                     if detail.is_directory: Button { text: "Open in tab"; quiet: true; clicked => { browse-result(detail.id); } }
                     Button { text: "Full path"; quiet: true; clicked => { open-path(); } }
                     if native-backend: Button { text: "Search here"; quiet: true; clicked => { scope-requested(detail.id); } }
@@ -1478,6 +1474,7 @@ export component SearchBar inherits Window {
                     accessible-label: selection-announcement != "" && status-text == "" ? selection-announcement : self.text;
                     font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
+                if !has-selection || wide: Button { text: marked-count > 0 ? "Actions (" + marked-count + ")" : "Actions"; clicked => { show-commands(has-selection ? 1 : 0); } }
                 if has-selection && preview-enabled: Button { text: "Preview"; clicked => { open-preview(); } }
                 if has-selection: Button { text: "Open containing folder"; clicked => { result-opened-folder(detail.id); input.focus-input(); } }
                 if has-selection: Button { text: "Open"; primary: true; clicked => { result-opened(detail.id); input.focus-input(); } }
@@ -1654,4 +1651,5 @@ export component SearchBar inherits Window {
             }
         }
     }
+    CommandPalette { width: root.width; height: root.height; }
 }

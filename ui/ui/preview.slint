@@ -1,0 +1,45 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing }
+
+export struct PreviewView {
+    kind: PreviewKind,
+    picture: image,
+    text: string,
+    status: string,
+    metadata: string,
+}
+
+export component PreviewContent inherits Rectangle {
+    in property <PreviewView> view;
+    in property <bool> ready;
+    in property <string> item-name;
+    min-height: 0px;
+    clip: true;
+    background: Theme.canvas;
+    VerticalLayout {
+        padding: 10px; spacing: 7px;
+        if !ready || view.status != "": Text {
+            text: ready ? view.status : "Loading preview…";
+            color: Theme.muted;
+            font-size: 12px * Theme.text-scale;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if ready && (view.kind == PreviewKind.Text || view.kind == PreviewKind.Listing): ScrollView {
+            min-height: 0px; vertical-stretch: 1;
+            Text { text: view.text; font-family: "Consolas"; font-size: 13px * Theme.text-scale; color: Theme.ink; wrap: char-wrap; }
+        }
+        if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame): Image {
+            vertical-stretch: 1; min-height: 0px;
+            source: view.picture; image-fit: contain;
+            accessible-role: image;
+            accessible-label: "Preview of " + item-name;
+        }
+        if ready && view.metadata != "": Text {
+            text: view.metadata; color: Theme.muted;
+            font-size: 12px * Theme.text-scale; overflow: elide;
+        }
+    }
+}

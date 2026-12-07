@@ -23,9 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::{
+    commands::{self, Action, Commands, Context, Target},
     open_path, OpenError, Theme, WorkspaceCrumb, WorkspacePane, WorkspaceTab, WorkspaceWindow,
 };
 
+mod dock;
 mod model;
 mod sessions;
 use model::{Location, Pane, ReadRequest, TabSnapshot, Workspace};
@@ -46,6 +48,7 @@ struct Services {
     index: Arc<dyn IndexProvider>,
     index_revision: AtomicU64,
     sessions: Sessions,
+    preview: (bool, u64),
 }
 
 #[derive(Clone)]
@@ -54,6 +57,8 @@ pub(crate) struct Browser {
     services: Arc<Services>,
     detached: Option<u64>,
     positioned: Arc<AtomicBool>,
+    commands: Commands,
+    dock: dock::Dock,
 }
 
 impl Browser {
@@ -62,6 +67,8 @@ impl Browser {
         runtime: Handle,
         index: Arc<dyn IndexProvider>,
         path: Option<PathBuf>,
+        commands: Commands,
+        preview: (bool, u64),
     ) -> Self {
         Self::create(
             ui,
@@ -71,27 +78,40 @@ impl Browser {
                 index_revision: AtomicU64::new(0),
                 slots: Arc::new(Semaphore::new(4)),
                 sessions: Sessions::new(path),
+                preview,
             }),
             None,
+            commands,
         )
     }
 
-    fn create(ui: &WorkspaceWindow, services: Arc<Services>, detached: Option<u64>) -> Self {
+    fn create(
+        ui: &WorkspaceWindow,
+        services: Arc<Services>,
+        detached: Option<u64>,
+        commands: Commands,
+    ) -> Self {
+        ui.set_preview_enabled(services.preview.0);
         let browser = Self {
             state: Arc::default(),
+            dock: dock::Dock::new(services.preview.1),
             services,
             detached,
             positioned: Arc::default(),
+            commands,
         };
         browser.wire(ui);
+        browser.wire_commands(ui);
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             let mut state = this.state.lock().unwrap();
             if let Some(ui) = weak.upgrade() {
                 save_scroll(&ui, &mut state);
+                ui.set_preview_shown(false);
             }
             state.close_all();
+            this.dock.cancel();
             this.release_window();
             if this.detached.is_none() {
                 let weak = weak.clone();
@@ -210,6 +230,8 @@ impl Browser {
             let Some(tab) = state.active_mut() else {
                 let was_visible = ui.window().is_visible();
                 let _ = ui.hide();
+                ui.set_preview_shown(false);
+                self.dock.cancel();
                 self.release_window();
                 if was_visible && self.detached.is_none() {
                     ui.invoke_return_to_search();
@@ -230,11 +252,13 @@ impl Browser {
                 }
             }
             paint_tab(ui, tab);
+            self.visit_active(tab);
             ui.set_tabs(ModelRc::new(VecModel::from(
                 state.tabs.iter().map(tab_label).collect::<Vec<_>>(),
             )));
             ui.invoke_reveal_tab(index as i32);
             ui.set_can_reopen(!state.closed.is_empty());
+            self.dock.update(ui, &state, &self.services.runtime);
         }
         for request in requests {
             self.load(ui, request);
@@ -243,6 +267,7 @@ impl Browser {
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
         let (weak, state, services) = (ui.as_weak(), self.state.clone(), self.services.clone());
+        let (dock, runtime) = (self.dock.clone(), self.services.runtime.clone());
         self.services.runtime.spawn(async move {
             let key = request.key;
             let listing = if request.view.location == Location::Indexed {
@@ -296,6 +321,7 @@ impl Browser {
                 if let Some(slot) = state.complete(key, listing) {
                     let tab = state.active().unwrap();
                     paint_pane(&ui, &tab.panes[slot], slot, true);
+                    dock.update(&ui, &state, &runtime);
                 }
             });
         });
@@ -398,6 +424,8 @@ impl Browser {
             if changed {
                 let state = this.state.lock().unwrap();
                 paint_navigation(&ui, state.active().unwrap());
+                this.visit_active(state.active().unwrap());
+                this.dock.update(&ui, &state, &this.services.runtime);
             }
         });
         handle!(on_show_other, |this, ui| {
@@ -471,6 +499,24 @@ impl Browser {
                 tab.active_mut().select(index as usize);
                 paint_pane(&ui, tab.active(), slot, false);
             }
+            this.dock.update(&ui, &state, &this.services.runtime);
+        });
+        handle!(on_mark_row, |this, ui, index| {
+            this.edit(&ui, |state| {
+                if let Some(tab) = state.active_mut() {
+                    let slot = tab.active;
+                    tab.active_mut().toggle_mark(index as usize);
+                    paint_pane(&ui, tab.active(), slot, true);
+                }
+            });
+        });
+        handle!(on_toggle_preview, |this, ui| {
+            if ui.get_preview_enabled() {
+                ui.set_preview_shown(!ui.get_preview_shown());
+                let state = this.state.lock().unwrap();
+                this.dock.update(&ui, &state, &this.services.runtime);
+                ui.invoke_focus_list();
+            }
         });
         handle!(on_open_row, |this, ui, index| {
             this.open_row(&ui, index as usize);
@@ -507,6 +553,102 @@ impl Browser {
         });
     }
 
+    fn visit_active(&self, tab: &model::Tab) {
+        if let Some(path) = tab.active().view().location.path() {
+            self.commands.visit(path);
+        }
+    }
+
+    fn wire_commands(&self, ui: &WorkspaceWindow) {
+        let state = self.state.clone();
+        let this = self.clone();
+        commands::wire(
+            ui,
+            self.commands.clone(),
+            move |ui| {
+                let state = state.lock().unwrap();
+                let tab = state.active();
+                Context {
+                    workspace: true,
+                    split: tab.is_some_and(|tab| tab.split),
+                    files: tab.is_some_and(|tab| {
+                        let pane = tab.active();
+                        pane.selected().is_some()
+                            || pane
+                                .entries
+                                .iter()
+                                .any(|entry| pane.view().marks.contains(&entry.path))
+                    }),
+                    preview: ui.get_preview_enabled(),
+                    tabs: state
+                        .tabs
+                        .iter()
+                        .map(|tab| {
+                            let label = tab_label(tab);
+                            (label.id, label.name.to_string(), label.address.to_string())
+                        })
+                        .collect(),
+                }
+            },
+            move |ui, target| match target {
+                Target::Tab(id) => ui.invoke_activate_tab(id),
+                Target::Folder(path) => {
+                    this.navigate(ui, |pane| {
+                        pane.visit(path);
+                        true
+                    });
+                }
+                Target::Action(action) => match action {
+                    Action::SwitchPane => {
+                        ui.invoke_activate_pane(1 - ui.get_active_pane());
+                        ui.invoke_focus_list();
+                    }
+                    Action::Preview => ui.invoke_toggle_preview(),
+                    Action::Mark => ui.invoke_mark_row(ui.get_selected_row()),
+                    Action::Split => ui.invoke_toggle_split(),
+                    Action::NewTab => ui.invoke_new_tab(),
+                    Action::CloseTab => ui.invoke_close_tab(ui.get_active_tab()),
+                    Action::SearchTab => ui.invoke_new_search(),
+                    Action::ReopenTab => ui.invoke_reopen_tab(),
+                    Action::DuplicateTab => ui.invoke_duplicate_tab(),
+                    Action::DetachTab => ui.invoke_detach_tab(),
+                    Action::MoveTabLeft => ui.invoke_move_tab(true),
+                    Action::MoveTabRight => ui.invoke_move_tab(false),
+                    Action::Reveal => ui.invoke_show_other(),
+                    Action::CopyPath | Action::CopyName | Action::OpenContaining => {
+                        this.file_command(ui, action)
+                    }
+                    _ => {}
+                },
+            },
+        );
+    }
+
+    fn file_command(&self, ui: &WorkspaceWindow, action: Action) {
+        let (paths, cursor) = {
+            let state = self.state.lock().unwrap();
+            let Some(tab) = state.active() else { return };
+            let pane = tab.active();
+            let cursor = pane
+                .selected()
+                .map(|index| pane.entries[index].path.as_path());
+            let paths = pane.view().marks.paths(
+                |path| pane.entries.iter().any(|entry| entry.path == path),
+                cursor,
+            );
+            (paths, cursor.map(Path::to_path_buf))
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let weak = ui.as_weak();
+        self.services.runtime.spawn_blocking(move || {
+            if let Some(notice) = commands::file_action(action, paths, cursor) {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(notice.into()));
+            }
+        });
+    }
+
     fn detach(&self, ui: &WorkspaceWindow) {
         let new = match WorkspaceWindow::new() {
             Ok(window) => window,
@@ -521,7 +663,7 @@ impl Browser {
         });
         let Some(tab) = tab else { return };
         let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
-        let browser = Self::create(&new, self.services.clone(), Some(id));
+        let browser = Self::create(&new, self.services.clone(), Some(id), self.commands.clone());
         new.set_dark(ui.get_dark());
         let source = ui.global::<Theme>();
         let target = new.global::<Theme>();
@@ -631,7 +773,7 @@ impl Browser {
     }
 }
 
-fn open_from_worker(path: &Path) -> Result<(), OpenError> {
+pub(crate) fn open_from_worker(path: &Path) -> Result<(), OpenError> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
         .map_err(|error| OpenError::Other(error.to_string()))?;
     let result = open_path(path);
@@ -744,9 +886,18 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         "Enter a query to search indexed files".into()
     } else {
         let count = pane.entries.len();
-        let selection = selected.map_or_else(String::new, |index| {
-            format!(" · Selected {}", pane.entries[index].row.name)
-        });
+        let marked = pane
+            .entries
+            .iter()
+            .filter(|entry| visit.marks.contains(&entry.path))
+            .count();
+        let selection = if marked > 0 {
+            format!(" · {marked} marked")
+        } else {
+            selected.map_or_else(String::new, |index| {
+                format!(" · Selected {}", pane.entries[index].row.name)
+            })
+        };
         let partial = if pane.partial {
             " · Partial listing"
         } else {
@@ -777,7 +928,11 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             ModelRc::new(VecModel::from(
                 pane.entries
                     .iter()
-                    .map(|entry| entry.row.clone())
+                    .map(|entry| {
+                        let mut row = entry.row.clone();
+                        row.marked = visit.marks.contains(&entry.path);
+                        row
+                    })
                     .collect::<Vec<_>>(),
             ))
         } else {

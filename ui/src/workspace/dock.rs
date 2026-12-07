@@ -1,0 +1,90 @@
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use slint::ComponentHandle;
+use tokio::{runtime::Handle, sync::Semaphore};
+
+use crate::{PreviewView, WorkspaceWindow};
+
+use super::model::Workspace;
+
+#[derive(Clone)]
+pub(super) struct Dock {
+    max_bytes: u64,
+    slots: Arc<Semaphore>,
+    active: Arc<Mutex<Option<(PathBuf, Arc<AtomicBool>)>>>,
+}
+
+impl Dock {
+    pub fn new(max_mb: u64) -> Self {
+        Self {
+            max_bytes: max_mb * 1024 * 1024,
+            slots: Arc::new(Semaphore::new(2)),
+            active: Arc::default(),
+        }
+    }
+
+    pub fn cancel(&self) {
+        if let Some((_, token)) = self.active.lock().unwrap().take() {
+            token.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn update(&self, ui: &WorkspaceWindow, state: &Workspace, runtime: &Handle) {
+        let target = state.active().and_then(|tab| {
+            if !ui.get_preview_shown() || !ui.get_preview_enabled() {
+                return None;
+            }
+            let pane = tab.active();
+            let entry = pane.entries.get(pane.selected()?)?;
+            Some((entry.path.clone(), entry.row.name.clone()))
+        });
+        let mut active = self.active.lock().unwrap();
+        if active.as_ref().map(|(path, _)| path) == target.as_ref().map(|(path, _)| path) {
+            return;
+        }
+        if let Some((_, token)) = active.take() {
+            token.store(true, Ordering::Release);
+        }
+        ui.set_preview_data(PreviewView::default());
+        ui.set_preview_ready(false);
+        ui.set_preview_name(
+            target
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default(),
+        );
+        let Some((path, _)) = target else { return };
+        let token = Arc::new(AtomicBool::new(false));
+        *active = Some((path.clone(), token.clone()));
+        let (weak, slots, limit) = (ui.as_weak(), self.slots.clone(), self.max_bytes);
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            let Ok(slot) = slots.acquire_owned().await else {
+                return;
+            };
+            if token.load(Ordering::Acquire) {
+                return;
+            }
+            let cancelled = token.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                crate::preview::load(&path, limit, &cancelled)
+            })
+            .await;
+            let Ok(Some(loaded)) = loaded else { return };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if !token.load(Ordering::Acquire) && ui.get_preview_shown() {
+                    ui.set_preview_data(loaded.view());
+                    ui.set_preview_ready(true);
+                }
+            });
+        });
+    }
+}

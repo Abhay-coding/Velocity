@@ -22,6 +22,7 @@ use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
 mod calendar;
+mod commands;
 mod config_recovery;
 mod desktop_appearance;
 mod folder_setup;
@@ -51,6 +52,7 @@ struct SearchState {
     page: Vec<SearchResultItem>,
     highlights: Vec<Vec<NameSpan>>,
     paths: Vec<PathBuf>,
+    marks: commands::Marks,
     total: Option<usize>,
     query: Option<SearchQuery>,
     snapshot_revision: Option<u64>,
@@ -115,6 +117,7 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
         }).collect::<Vec<_>>(),
     )));
     ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
+    commands::paint_search_marks(ui, state);
 }
 
 fn update_page(
@@ -174,6 +177,8 @@ fn update_page(
         state.paths.push(result.path);
     }
     locations::label_locations(&mut state.page, &state.paths);
+    let paths = &state.paths;
+    state.marks.retain(|path| paths.iter().any(|item| item == path));
     show_page(ui, state, selection);
 }
 
@@ -453,8 +458,12 @@ fn main() -> VelocityResult<()> {
         .build()?;
     let ui = SearchBar::new()?;
     let workspace_window = WorkspaceWindow::new()?;
+    let command_settings = (!temporary).then(|| folder_setup::settings_path("command-shortcuts.toml")).transpose()?;
+    let commands = commands::Commands::new(command_settings);
+    let command_hotkey = commands.clone();
+    ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
-    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings);
+    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     let indexed_workspace = browser.clone();
     let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
@@ -487,6 +496,13 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let folder_browser = browser.clone();
+    let folder_window = workspace_window.as_weak();
+    commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), move |search, path| {
+        if let Some(window) = folder_window.upgrade() {
+            if folder_browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
+        }
+    });
     let session_browser = browser.clone();
     let session_window = workspace_window.as_weak();
     let session_search = ui.as_weak();
@@ -707,6 +723,8 @@ fn main() -> VelocityResult<()> {
             state.page.clear();
             state.highlights.clear();
             state.paths.clear();
+            state.marks = commands::Marks::default();
+            commands::paint_search_marks(&ui, &state);
             state.total = None;
             state.query = None;
             state.snapshot_revision = None;
@@ -1301,6 +1319,7 @@ fn main() -> VelocityResult<()> {
         }
     }));
     let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary, config.ui.placement)?;
+    commands.global_shortcut(ui.get_hotkey_hint().as_str());
 
     info!("Starting Velocity Search");
     ui.show()?;

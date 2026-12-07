@@ -106,6 +106,12 @@ Choose **Split** for two independent locations and <kbd>F6</kbd> to switch betwe
 
 Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. Open **Workspace** from compact search after restarting Velocity and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
 
+### Commands and file selection
+
+Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change an action’s binding. Velocity rejects chords already in use or reserved for navigation.
+
+Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open **File actions**. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too.
+
 ## Indexing and settings
 
 Open **Manage folders** to add, remove, pause, resume, or retry individual locations. In the compact layout, find it under **Index actions**. Ready locations stay searchable while new ones scan or unavailable folders are retried. Pausing or rebuilding the index keeps the last published results available.

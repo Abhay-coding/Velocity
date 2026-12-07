@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use velocity_core::index_provider::SearchResults;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-use crate::{format_bytes, format_timestamp, WorkspaceRow};
+use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
 const MAX_ITEMS: usize = 10_000;
 
@@ -66,6 +66,8 @@ pub(super) struct Visit {
     pub query: String,
     pub recursive: bool,
     pub selected: Option<PathBuf>,
+    #[serde(default)]
+    pub marks: Marks,
     pub scroll: f32,
 }
 
@@ -76,6 +78,7 @@ impl Visit {
             query: String::new(),
             recursive: false,
             selected: None,
+            marks: Marks::default(),
             scroll: 0.,
         }
     }
@@ -206,6 +209,12 @@ impl Pane {
     pub fn select(&mut self, index: usize) {
         self.history[self.current].selected =
             self.entries.get(index).map(|entry| entry.path.clone());
+    }
+
+    pub fn toggle_mark(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            self.history[self.current].marks.toggle(&entry.path);
+        }
     }
 
     pub fn visit(&mut self, path: PathBuf) {
@@ -644,6 +653,7 @@ fn entry(
     show_parent: bool,
 ) -> Entry {
     let row = WorkspaceRow {
+        marked: false,
         name: name.into(),
         folder,
         size: size.map(format_bytes).unwrap_or_default().into(),

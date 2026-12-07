@@ -43,7 +43,7 @@ struct Request {
     cancelled: Arc<AtomicBool>,
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
     content: Content,
     metadata: String,
 }
@@ -88,7 +88,7 @@ impl Loaded {
         Self { content, metadata }
     }
 
-    fn view(self) -> PreviewView {
+    pub(crate) fn view(self) -> PreviewView {
         let mut view = PreviewView {
             metadata: self.metadata.into(),
             ..PreviewView::default()
@@ -295,7 +295,7 @@ pub(crate) fn connect(
     timing
 }
 
-fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
+pub(crate) fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
     if cancelled.load(Ordering::Acquire) {
         return None;
     }

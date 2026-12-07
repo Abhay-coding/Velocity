@@ -40,6 +40,8 @@ use crate::{SearchBar, WorkspaceWindow};
 pub(super) mod selection_preview;
 #[path = "workspace_browsing.rs"]
 mod workspace_browsing;
+#[path = "command_palette.rs"]
+mod command_palette;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -126,6 +128,7 @@ async fn verify(
     println!("Low-impact indexing toggled and saved from Manage folders");
     selection_preview::verify(ui, &stage.join("healthy")).await?;
     workspace_browsing::verify(ui, workspace, stage).await?;
+    command_palette::verify(ui, workspace, stage).await?;
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")
