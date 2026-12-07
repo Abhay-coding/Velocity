@@ -94,6 +94,12 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 
 </details>
 
+## Browse folders in the workspace
+
+Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. The workspace opens separately from compact search. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
+
+Use <kbd>Ctrl</kbd> + <kbd>L</kbd> for the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> to open the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> to switch, and <kbd>Ctrl</kbd> + <kbd>W</kbd> to close the current tab. Back and Forward restore the folder’s selected item and scroll position when it is still available.
+
 ## Indexing and settings
 
 Open **Manage folders** to add, remove, pause, resume, or retry individual locations. In the compact layout, find it under **Index actions**. Ready locations stay searchable while new ones scan or unavailable folders are retried. Pausing or rebuilding the index keeps the last published results available.

@@ -34,10 +34,12 @@ use windows_sys::Win32::{
 };
 
 use super::{failure, key, on_ui};
-use crate::SearchBar;
+use crate::{SearchBar, WorkspaceWindow};
 
 #[path = "selection_preview.rs"]
 pub(super) mod selection_preview;
+#[path = "workspace_browsing.rs"]
+mod workspace_browsing;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -60,6 +62,7 @@ pub(super) fn take_opened() -> Vec<PathBuf> {
 
 pub(crate) fn start_controls(
     ui: &SearchBar,
+    workspace: &WorkspaceWindow,
     runtime: &Runtime,
     native: Option<&Arc<FolderProvider>>,
     menu: &Menu,
@@ -76,9 +79,10 @@ pub(crate) fn start_controls(
         .ok_or_else(|| failure("Windows did not register the acceptance shortcut"))?
         .post_test_event();
     let weak = ui.as_weak();
+    let workspace = workspace.as_weak();
     let stage = PathBuf::from(stage);
     Ok(Some(runtime.spawn(async move {
-        let result = verify(&weak, &native, &stage, tray, trigger).await;
+        let result = verify(&weak, &workspace, &native, &stage, tray, trigger).await;
         if result.is_err() {
             let _ = slint::invoke_from_event_loop(|| {
                 let _ = slint::quit_event_loop();
@@ -90,6 +94,7 @@ pub(crate) fn start_controls(
 
 async fn verify(
     ui: &Weak<SearchBar>,
+    workspace: &Weak<WorkspaceWindow>,
     native: &Arc<FolderProvider>,
     stage: &Path,
     tray: TrayCommands,
@@ -112,6 +117,7 @@ async fn verify(
     }
     println!("Low-impact indexing toggled and saved from Manage folders");
     selection_preview::verify(ui, &stage.join("healthy")).await?;
+    workspace_browsing::verify(ui, workspace, stage).await?;
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")

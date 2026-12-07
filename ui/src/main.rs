@@ -35,6 +35,7 @@ mod project_search;
 mod query_help;
 mod quick_access;
 mod window_placement;
+mod workspace;
 
 #[cfg(feature = "desktop-acceptance")]
 mod desktop_acceptance;
@@ -451,9 +452,17 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
+    let workspace_window = WorkspaceWindow::new()?;
+    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone());
+    let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
     let _appearance = desktop_appearance::watch(move |appearance| {
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+        if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+    });
+    let workspace_appearance = workspace_window.as_weak();
+    ui.on_workspace_theme_changed(move |dark| {
+        if let Some(window) = workspace_appearance.upgrade() { window.set_dark(dark); }
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
     ui.set_dark(config.ui.theme != "light");
@@ -474,6 +483,20 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let browser_state = state.clone();
+    let browser_window = workspace_window.as_weak();
+    let browser_search = ui.as_weak();
+    ui.on_browse_result(move |id| {
+        let path = {
+            let state = browser_state.lock().unwrap();
+            let index = id as usize;
+            state.page.get(index).filter(|row| row.is_directory)
+                .and_then(|_| state.paths.get(index)).cloned()
+        };
+        if let (Some(path), Some(window), Some(search)) = (path, browser_window.upgrade(), browser_search.upgrade()) {
+            browser.open_tab(&window, path, search.get_dark());
+        }
+    });
     ui.set_preview_enabled(config.ui.preview_enabled);
     let preview_timing = if config.ui.preview_enabled {
         let preview_state = state.clone();
@@ -1269,6 +1292,7 @@ fn main() -> VelocityResult<()> {
         Some(job) => Some(job),
         None => desktop_acceptance::start_controls(
             &ui,
+            &workspace_window,
             &runtime,
             native.as_ref(),
             &menu,
