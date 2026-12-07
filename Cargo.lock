@@ -5541,6 +5541,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "image",
  "raw-window-handle",
  "serde",
  "serde_json",

@@ -13,6 +13,7 @@ velocity-everything = { path = "../es-cli", optional = true }
 velocity-native = { path = "../native" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
@@ -24,7 +25,7 @@ serde_json.workspace = true
 url = "2"
 toml.workspace = true
 windows = { workspace = true, features = ["UI_ViewManagement", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = { workspace = true }
