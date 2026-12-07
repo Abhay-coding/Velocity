@@ -10,7 +10,7 @@ use std::{
 
 use slint::{
     platform::{Key, WindowEvent},
-    ComponentHandle as _, Model as _, Weak,
+    ComponentHandle, Model as _, Weak,
 };
 use tokio::{
     runtime::Runtime,
@@ -26,6 +26,7 @@ use velocity_native::FolderProvider;
 use crate::SearchBar;
 
 mod controls;
+pub(crate) use controls::folder_views::{hold_slow_listing, record_workspace_frame};
 mod typing_comparison;
 pub(crate) use controls::{record_launcher, record_open, start_controls};
 pub(crate) use controls::selection_preview::{
@@ -530,9 +531,9 @@ fn key(ui: &SearchBar, text: impl Into<slint::SharedString>) {
         .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
 }
 
-async fn on_ui<T: Send + 'static>(
-    ui: &Weak<SearchBar>,
-    action: impl FnOnce(SearchBar) -> T + Send + 'static,
+async fn on_ui<T: Send + 'static, C: ComponentHandle + 'static>(
+    ui: &Weak<C>,
+    action: impl FnOnce(C) -> T + Send + 'static,
 ) -> VelocityResult<T> {
     let (send, receive) = oneshot::channel();
     ui.upgrade_in_event_loop(move |ui| {

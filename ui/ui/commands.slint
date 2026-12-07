@@ -1,0 +1,131 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Glyph, SatinBackdrop, ShortcutKey, Theme } from "theme.slint";
+import { UiverseInputSurface } from "uiverse-input.slint";
+
+export struct CommandItem { label: string, detail: string, shortcut: string }
+
+export global CommandState {
+    in property <bool> open;
+    in property <bool> capture;
+    in property <string> title;
+    in property <string> message;
+    in property <[CommandItem]> rows;
+    in-out property <string> query;
+    callback show(int);
+    callback filter(string);
+    callback choose(int);
+    callback dismiss();
+    callback key-input(string, bool, bool, bool, bool) -> bool;
+}
+
+export component CommandPalette inherits Rectangle {
+    x: 0px; y: 0px;
+    visible: CommandState.open;
+    background: #090b0bb8;
+    property <length> command-row-height: 36px * Theme.text-scale;
+    property <int> cursor: 0;
+    property <bool> shown: CommandState.open;
+    changed shown => { if shown { entry.focus(); cursor = 0; } }
+    property <bool> capturing: CommandState.capture;
+    changed capturing => { if shown { entry.focus(); cursor = 0; } }
+    TouchArea { clicked => { CommandState.dismiss(); } }
+    SatinBackdrop {
+        width: min(576px, parent.width - 28px);
+        height: min(CommandState.capture ? 184px : 366px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: min(57px, (parent.height - self.height) / 2);
+        border-radius: 9px;
+        border-width: 1px; border-color: Theme.line; clip: true;
+        accessible-role: groupbox; accessible-label: CommandState.title;
+        TouchArea {}
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: 12px; spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px; vertical-stretch: 0;
+                Text {
+                    text: CommandState.title; font-size: 16px * Theme.text-scale; font-weight: 640;
+                    color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                }
+                Button { text: "Close"; quiet: true; clicked => { CommandState.dismiss(); } }
+            }
+            UiverseInputSurface {
+                height: max(38px, 32px * Theme.text-scale);
+                focused: entry.has-focus;
+                Glyph {
+                    x: 10px; y: (parent.height - self.height) / 2;
+                    commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
+                    tint: entry.has-focus ? Theme.accent : Theme.icon;
+                }
+                Text {
+                    x: 34px; width: max(0px, parent.width - 44px); height: parent.height;
+                    visible: entry.text == "" || CommandState.capture;
+                    text: CommandState.capture ? "Press a shortcut" : "Type to search";
+                    color: Theme.muted; font-size: 13px * Theme.text-scale;
+                    vertical-alignment: center;
+                }
+                entry := TextInput {
+                    x: 34px; width: max(0px, parent.width - 44px); height: parent.height;
+                    text <=> CommandState.query;
+                    single-line: true; read-only: CommandState.capture;
+                    color: Theme.ink; font-size: 13px * Theme.text-scale; vertical-alignment: center;
+                    accessible-label: CommandState.capture ? "Press a shortcut" : "Search commands";
+                    accessible-role: text-input;
+                    selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                    edited => { cursor = 0; list.content-y = 0px; CommandState.filter(self.text); }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { CommandState.dismiss(); return accept; }
+                        if event.text == Key.Tab { return accept; }
+                        if CommandState.capture && event.text != Key.Return {
+                            CommandState.key-input(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, false);
+                            return accept;
+                        }
+                        if event.text == Key.Return {
+                            if CommandState.rows.length > cursor { CommandState.choose(cursor); }
+                            return accept;
+                        }
+                        if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                            cursor = clamp(cursor + (event.text == Key.DownArrow ? 1 : -1), 0, max(0, CommandState.rows.length - 1));
+                            let row-height = root.command-row-height;
+                            let y = cursor * row-height + list.content-y;
+                            if y < 0px { list.content-y -= y; }
+                            if y + row-height > list.visible-height { list.content-y -= y + row-height - list.visible-height; }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+            if CommandState.message != "": Text {
+                text: CommandState.message; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                wrap: word-wrap; accessible-live-region: polite;
+            }
+            list := ListView {
+                vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
+                for item[index] in CommandState.rows: Rectangle {
+                    height: root.command-row-height;
+                    background: area.pressed ? Theme.pressed : index == cursor ? Theme.selection : area.has-hover ? Theme.hover : Theme.surface;
+                    border-radius: 4px;
+                    Rectangle { width: 2px; height: parent.height - 8px; x: 1px; y: 4px; background: index == cursor && !Theme.high-contrast ? Theme.accent : transparent; }
+                    accessible-role: list-item;
+                    accessible-label: item.label + " " + item.detail + " " + item.shortcut;
+                    accessible-item-selected: index == cursor;
+                    accessible-action-default => { CommandState.choose(index); }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 8px;
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1;
+                            Text { text: item.label; color: index == cursor ? Theme.selection-ink : Theme.ink; font-size: 13px * Theme.text-scale; overflow: elide; }
+                            if item.detail != "": Text { text: item.detail; color: index == cursor ? Theme.selection-ink : Theme.muted; font-size: 11px * Theme.text-scale; overflow: elide; }
+                        }
+                        if item.shortcut != "": VerticalLayout {
+                            alignment: center;
+                            ShortcutKey { text: item.shortcut; }
+                        }
+                    }
+                    area := TouchArea { mouse-cursor: pointer; clicked => { CommandState.choose(index); } }
+                }
+            }
+        }
+    }
+}

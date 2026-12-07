@@ -305,6 +305,10 @@ fn load(path: &Path) -> VelocityResult<History> {
     Ok(history)
 }
 
+pub(crate) fn pinned_folders(path: &Path) -> Vec<PathBuf> {
+    load(path).map(|history| history.pins).unwrap_or_default()
+}
+
 fn available(path: &Path, directory: bool) -> bool {
     path.ancestors().all(|ancestor| {
         fs::symlink_metadata(ancestor).is_ok_and(|metadata| metadata.file_attributes() & 0x400 == 0)

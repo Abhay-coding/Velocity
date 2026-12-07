@@ -3,7 +3,7 @@ use std::time::Duration;
 use slint::{Color, Timer, TimerMode};
 use windows::{
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED},
-    UI::ViewManagement::UISettings,
+    UI::ViewManagement::{UIColorType, UISettings},
 };
 use windows_sys::Win32::{
     Graphics::Gdi::{
@@ -25,6 +25,7 @@ pub(crate) struct Appearance {
     motion: bool,
     scale: f32,
     colors: [Color; 4],
+    accents: [Color; 2],
 }
 
 pub struct Watcher {
@@ -66,12 +67,27 @@ impl Appearance {
         let scale = settings
             .and_then(|settings| settings.TextScaleFactor().ok())
             .unwrap_or(1.0);
+        let accents = [UIColorType::AccentLight2, UIColorType::AccentDark2]
+            .into_iter()
+            .zip([
+                Color::from_rgb_u8(136, 189, 242),
+                Color::from_rgb_u8(40, 91, 135),
+            ])
+            .map(|(variant, fallback)| {
+                settings
+                    .and_then(|settings| settings.GetColorValue(variant).ok())
+                    .map(|color| Color::from_rgb_u8(color.R, color.G, color.B))
+                    .unwrap_or(fallback)
+            })
+            .collect::<Vec<_>>();
+        let accents = [accents[0], accents[1]];
         #[cfg(feature = "desktop-acceptance")]
         if std::env::var_os("VELOCITY_ACCESSIBILITY_ACCEPTANCE").is_some() {
             return Self {
                 contrast: true,
                 motion: false,
                 scale: 1.5,
+                accents,
                 colors: [
                     Color::from_rgb_u8(0, 0, 0),
                     Color::from_rgb_u8(255, 255, 255),
@@ -84,6 +100,7 @@ impl Appearance {
             contrast: contrast.dwFlags & HCF_HIGHCONTRASTON != 0,
             motion: animation != 0,
             scale: scale.clamp(1.0, 2.25) as f32,
+            accents,
             colors: [
                 COLOR_WINDOW,
                 COLOR_WINDOWTEXT,
@@ -103,6 +120,8 @@ impl Appearance {
         theme.set_system_ink(text);
         theme.set_system_highlight(highlight);
         theme.set_system_highlight_ink(highlighted_text);
+        theme.set_windows_accent_on_dark(self.accents[0]);
+        theme.set_windows_accent_on_light(self.accents[1]);
         theme.set_high_contrast(self.contrast);
         theme.set_reduce_motion(!self.motion);
         theme.set_text_scale(self.scale);

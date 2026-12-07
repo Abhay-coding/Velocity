@@ -78,7 +78,7 @@ Choose **Enable launcher** on the blank search screen, then use `>` before an ap
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
-Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space</kbd> to preview the selected item. Use ↑ and ↓ in the preview to compare results, <kbd>Enter</kbd> to open the current item, or <kbd>Esc</kbd> to return to the selected row. Velocity previews local text, PNG, JPEG, and BMP files, lists the first 32 entries in ZIP archives up to 8 MiB, and shows the first frame of Motion JPEG AVI videos up to 24 MiB. Other items show available details. In the wide layout, choose **Show preview here** to preview beside the results.
+Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space</kbd> to preview the selected item. Use ↑ and ↓ in the preview to compare results, <kbd>Enter</kbd> to open the current item, or <kbd>Esc</kbd> to return to the selected row. Velocity previews local text, PNG, JPEG, BMP, and WebP files, lists the first 32 entries in ZIP archives up to 8 MiB, and shows the first frame of Motion JPEG AVI videos up to 24 MiB. Other items show available details. In the wide layout, choose **Show preview here** to preview beside the results.
 
 <details>
 <summary><strong>More shortcuts and the compact layout</strong></summary>
@@ -93,6 +93,32 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 </p>
 
 </details>
+
+## Browse folders in the workspace
+
+Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. Velocity switches from compact search to the workspace and returns to search when you close it. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
+
+Use the breadcrumbs or Back, Forward, and Up to navigate. <kbd>Ctrl</kbd> + <kbd>L</kbd> edits the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> opens the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches tabs, and <kbd>Ctrl</kbd> + <kbd>W</kbd> closes the current tab. <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> reopens a closed tab. From **Tabs**, you can reorder, duplicate, detach, or open an indexed search tab.
+
+Enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 100,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
+
+Choose **Split** for two independent locations and <kbd>F6</kbd> to switch between them. **Show in other pane** selects the current result in its containing folder while keeping the search or folder view you started from.
+
+Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. Open **Workspace** from compact search after restarting Velocity and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
+
+### Commands and file selection
+
+Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change an action’s binding. Velocity rejects chords already in use or reserved for navigation.
+
+Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open **File actions**. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too.
+
+### Folder views and places
+
+Use **View** to switch between Details, Grid, Compact, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. Grid loads supported local image thumbnails as they come into view and keeps an icon for offline files. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
+
+The **Places** sidebar brings together Home, Downloads, your pinned folders, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery where available, and Recycle Bin open their Windows views. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
+
+[Windows workspace validation and benchmark results](docs/benchmarks/2026-12-07-phase-7-workspace.md)
 
 ## Indexing and settings
 

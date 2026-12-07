@@ -1,0 +1,1313 @@
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use tokio::{runtime::Handle, sync::Semaphore};
+use velocity_core::{
+    config::SearchPlacement,
+    index_provider::{SearchKind, SearchQuery},
+    IndexProvider,
+};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+
+use crate::{
+    commands::{self, Action, Commands, Context, Target},
+    open_path, shell_open, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
+    WorkspacePlace, WorkspaceTab, WorkspaceWindow,
+};
+
+mod dock;
+mod model;
+mod places;
+mod sessions;
+mod thumbnails;
+use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
+use sessions::Sessions;
+
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) use thumbnails::REQUESTS as THUMBNAIL_REQUESTS;
+
+thread_local! {
+    static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
+}
+static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn for_each_detached(mut update: impl FnMut(&WorkspaceWindow)) {
+    DETACHED.with_borrow(|windows| windows.values().for_each(&mut update));
+}
+
+struct Services {
+    runtime: Handle,
+    slots: Arc<Semaphore>,
+    index: Arc<dyn IndexProvider>,
+    index_revision: AtomicU64,
+    sessions: Sessions,
+    preview: (bool, u64),
+    history_path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Browser {
+    state: Arc<Mutex<Workspace>>,
+    services: Arc<Services>,
+    detached: Option<u64>,
+    primary: slint::Weak<WorkspaceWindow>,
+    positioned: Arc<AtomicBool>,
+    commands: Commands,
+    dock: dock::Dock,
+    places: Arc<Mutex<Vec<places::Place>>>,
+    thumbnails: thumbnails::Thumbnails,
+}
+
+impl Browser {
+    pub(crate) fn new(
+        ui: &WorkspaceWindow,
+        runtime: Handle,
+        index: Arc<dyn IndexProvider>,
+        path: Option<PathBuf>,
+        commands: Commands,
+        preview: (bool, u64),
+    ) -> Self {
+        Self::create(
+            ui,
+            Arc::new(Services {
+                runtime,
+                index,
+                index_revision: AtomicU64::new(0),
+                slots: Arc::new(Semaphore::new(4)),
+                history_path: path
+                    .as_ref()
+                    .map(|file| file.with_file_name("history.toml")),
+                sessions: Sessions::new(path),
+                preview,
+            }),
+            None,
+            commands,
+            ui.as_weak(),
+        )
+    }
+
+    fn create(
+        ui: &WorkspaceWindow,
+        services: Arc<Services>,
+        detached: Option<u64>,
+        commands: Commands,
+        primary: slint::Weak<WorkspaceWindow>,
+    ) -> Self {
+        ui.set_preview_enabled(services.preview.0);
+        let browser = Self {
+            state: Arc::default(),
+            dock: dock::Dock::new(services.preview.1),
+            thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            places: Arc::default(),
+            services,
+            detached,
+            primary,
+            positioned: Arc::default(),
+            commands,
+        };
+        browser.wire(ui);
+        browser.wire_commands(ui);
+        let this = browser.clone();
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            let mut state = this.state.lock().unwrap();
+            if let Some(ui) = weak.upgrade() {
+                save_scroll(&ui, &mut state);
+                ui.set_preview_shown(false);
+            }
+            state.close_all();
+            this.dock.cancel();
+            this.release_window();
+            if this.detached.is_none() {
+                let weak = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_return_to_search();
+                    }
+                });
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+        browser
+    }
+
+    fn release_window(&self) {
+        if let Some(id) = self.detached {
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                DETACHED.with_borrow_mut(|windows| {
+                    windows.remove(&id);
+                });
+            });
+        }
+    }
+
+    pub(crate) fn open_tab(&self, ui: &WorkspaceWindow, path: PathBuf, dark: bool) -> bool {
+        ui.set_dark(dark);
+        self.add_tab(ui, TabSnapshot::at(Location::folder(path)));
+        self.show_window(ui)
+    }
+
+    pub(crate) fn show_sessions(&self, ui: &WorkspaceWindow, dark: bool, query: &str) -> bool {
+        ui.set_dark(dark);
+        if self.state.lock().unwrap().active().is_none() {
+            let query = query.trim();
+            let location = if query.is_empty() {
+                std::env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(Location::folder)
+                    .unwrap_or(Location::Indexed)
+            } else {
+                Location::Indexed
+            };
+            let mut tab = TabSnapshot::at(location);
+            tab.panes[0].history[0].query = query.into();
+            self.add_tab(ui, tab);
+        }
+        show_sessions(ui, &self.services.sessions);
+        self.show_window(ui)
+    }
+
+    fn show_window(&self, ui: &WorkspaceWindow) -> bool {
+        let foreground = crate::window_placement::foreground_window();
+        if let Err(error) = ui.show() {
+            tracing::error!(%error, "Could not show the browsing workspace");
+            return false;
+        }
+        if !self.positioned.swap(true, Ordering::Relaxed) {
+            ui.window().set_size(slint::LogicalSize::new(1080., 690.));
+            crate::window_placement::position(
+                ui.window(),
+                foreground,
+                SearchPlacement::ActiveMonitor,
+            );
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(75), move || {
+                if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
+                    crate::window_placement::position(
+                        ui.window(),
+                        foreground,
+                        SearchPlacement::ActiveMonitor,
+                    );
+                }
+            });
+        }
+        if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
+        self.refresh_places(ui);
+        true
+    }
+
+    pub(crate) fn index_published(&self, ui: &WorkspaceWindow, revision: u64) {
+        if self
+            .services
+            .index_revision
+            .swap(revision, Ordering::Relaxed)
+            != revision
+        {
+            ui.invoke_index_published();
+            for_each_detached(WorkspaceWindow::invoke_index_published);
+        }
+    }
+
+    fn add_tab(&self, ui: &WorkspaceWindow, tab: TabSnapshot) {
+        self.edit(ui, |state| state.new_tab(tab));
+        self.present(ui, None);
+        ui.invoke_focus_list();
+    }
+
+    fn edit<T>(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Workspace) -> T) -> T {
+        let mut state = self.state.lock().unwrap();
+        save_scroll(ui, &mut state);
+        action(&mut state)
+    }
+
+    fn present(&self, ui: &WorkspaceWindow, refresh: Option<usize>) {
+        ui.set_action_notice("".into());
+        let mut requests = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            let index = state.active;
+            let Some(tab) = state.active_mut() else {
+                let was_visible = ui.window().is_visible();
+                let _ = ui.hide();
+                ui.set_preview_shown(false);
+                self.dock.cancel();
+                self.release_window();
+                if was_visible && self.detached.is_none() {
+                    ui.invoke_return_to_search();
+                }
+                return;
+            };
+            let count = if tab.split { 2 } else { 1 };
+            let revision = self.services.index_revision.load(Ordering::Relaxed);
+            for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
+                if pane.needs_read() || refresh == Some(slot) {
+                    pane.index_revision = revision;
+                    requests.push(pane.read(tab.id));
+                } else if pane.view().location == Location::Indexed
+                    && !pane.view().query.is_empty()
+                    && pane.index_revision != revision
+                {
+                    requests.push(pane.reload_index(tab.id, revision));
+                }
+            }
+            paint_tab(ui, tab);
+            self.visit_active(tab);
+            ui.set_tabs(ModelRc::new(VecModel::from(
+                state.tabs.iter().map(tab_label).collect::<Vec<_>>(),
+            )));
+            ui.invoke_reveal_tab(index as i32);
+            ui.set_can_reopen(!state.closed.is_empty());
+            self.dock.update(ui, &state, &self.services.runtime);
+        }
+        for request in requests {
+            self.load(ui, request);
+        }
+    }
+
+    fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
+        let (weak, state, services) = (ui.as_weak(), self.state.clone(), self.services.clone());
+        let (dock, runtime) = (self.dock.clone(), self.services.runtime.clone());
+        self.services.runtime.spawn(async move {
+            let key = request.key;
+            let listing = if request.view.location == Location::Indexed {
+                if request.view.query.trim().is_empty() {
+                    Ok(model::Listing {
+                        entries: vec![],
+                        partial: false,
+                        siblings: vec![],
+                    })
+                } else {
+                    services
+                        .index
+                        .search(SearchQuery {
+                            scope: None,
+                            text: request.view.query,
+                            max_results: 1_000,
+                            offset: 0,
+                            kind: SearchKind::All,
+                        })
+                        .await
+                        .map(|results| model::indexed(results, request.descending, &request.layout))
+                        .map_err(io::Error::other)
+                }
+            } else {
+                let Ok(slot) = services.slots.clone().acquire_owned().await else {
+                    return;
+                };
+                if request.cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    model::list(&request)
+                })
+                .await
+                .unwrap_or_else(|error| Err(io::Error::other(error)))
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let mut state = state.lock().unwrap();
+                if let Some(tab) = state.active_mut().filter(|tab| tab.id == key.tab) {
+                    for (slot, pane) in tab
+                        .panes
+                        .iter_mut()
+                        .take(if tab.split { 2 } else { 1 })
+                        .enumerate()
+                    {
+                        if pane.key(tab.id) == key && !pane.entries.is_empty() {
+                            pane.set_scroll(ui.invoke_pane_scroll(slot as i32));
+                        }
+                    }
+                }
+                if let Some(slot) = state.complete(key, listing) {
+                    let tab = state.active().unwrap();
+                    paint_pane(&ui, &tab.panes[slot], slot, true);
+                    dock.update(&ui, &state, &runtime);
+                }
+            });
+        });
+    }
+
+    fn navigate(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Pane) -> bool) -> bool {
+        let slot = self.edit(ui, |state| {
+            let tab = state.active_mut()?;
+            action(tab.active_mut()).then_some(tab.active)
+        });
+        if let Some(slot) = slot {
+            self.present(ui, Some(slot));
+            ui.invoke_focus_list();
+        }
+        slot.is_some()
+    }
+
+    fn wire(&self, ui: &WorkspaceWindow) {
+        macro_rules! handle {
+            ($event:ident, |$owner:ident, $window:ident $(, $arg:ident)*| $body:block) => {{
+                let ($owner, weak) = (self.clone(), ui.as_weak());
+                ui.$event(move |$($arg),*| {
+                    let Some($window) = weak.upgrade() else { return };
+                    $body
+                });
+            }};
+        }
+        handle!(on_new_tab, |this, ui| {
+            let location = this
+                .state
+                .lock()
+                .unwrap()
+                .active()
+                .map(|tab| tab.active().view().location.clone())
+                .unwrap_or(Location::Indexed);
+            this.add_tab(&ui, TabSnapshot::at(location));
+        });
+        handle!(on_new_search, |this, ui| {
+            this.add_tab(&ui, TabSnapshot::at(Location::Indexed));
+        });
+        handle!(on_duplicate_tab, |this, ui| {
+            let tab = this.edit(&ui, |state| state.active().map(model::Tab::snapshot));
+            if let Some(tab) = tab {
+                this.add_tab(&ui, tab);
+            }
+        });
+        handle!(on_reopen_tab, |this, ui| {
+            let closed = this.state.lock().unwrap().closed.pop();
+            if let Some(tab) = closed {
+                this.add_tab(&ui, tab);
+            }
+        });
+        handle!(on_detach_tab, |this, ui| {
+            this.detach(&ui);
+        });
+        handle!(on_activate_tab, |this, ui, id| {
+            this.edit(&ui, |state| state.activate(id));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_cycle_tab, |this, ui, backwards| {
+            this.edit(&ui, |state| state.cycle(backwards));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_move_tab, |this, ui, left| {
+            this.edit(&ui, |state| state.move_tab(left));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_close_tab, |this, ui, id| {
+            this.edit(&ui, |state| state.close(id));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_toggle_split, |this, ui| {
+            this.edit(&ui, |state| {
+                if !state.split() {
+                    if let Some(tab) = state.active_mut() {
+                        tab.split = false;
+                        tab.active = 0;
+                    }
+                }
+            });
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_activate_pane, |this, ui, slot| {
+            let changed = this.edit(&ui, |state| {
+                let Some(tab) = state.active_mut() else {
+                    return false;
+                };
+                let slot = slot as usize;
+                if slot == tab.active || slot > usize::from(tab.split) {
+                    return false;
+                }
+                tab.active = slot;
+                true
+            });
+            if changed {
+                let state = this.state.lock().unwrap();
+                paint_navigation(&ui, state.active().unwrap());
+                this.visit_active(state.active().unwrap());
+                this.dock.update(&ui, &state, &this.services.runtime);
+            }
+        });
+        handle!(on_show_other, |this, ui| {
+            this.show_other(&ui);
+        });
+        handle!(on_go_back, |this, ui| {
+            this.navigate(&ui, Pane::back);
+        });
+        handle!(on_go_forward, |this, ui| {
+            this.navigate(&ui, Pane::forward);
+        });
+        handle!(on_go_up, |this, ui| {
+            this.navigate(&ui, |pane| {
+                let Some(parent) = pane
+                    .view()
+                    .location
+                    .path()
+                    .and_then(Path::parent)
+                    .filter(|path| path.is_absolute())
+                else {
+                    return false;
+                };
+                pane.visit(parent.to_path_buf());
+                true
+            });
+        });
+        handle!(on_refresh, |this, ui| {
+            this.navigate(&ui, |_| true);
+        });
+        handle!(on_enter_address, |this, ui, address| {
+            let path = PathBuf::from(address.trim());
+            if path.is_absolute() {
+                ui.invoke_close_address();
+                this.navigate(&ui, |pane| {
+                    pane.visit(path);
+                    true
+                });
+            } else {
+                this.problem(&ui, "Enter an absolute folder path".into());
+            }
+        });
+        handle!(on_enter_crumb, |this, ui, index| {
+            this.navigate(&ui, |pane| {
+                let Some(path) = pane.view().location.path().and_then(|path| {
+                    crumbs(path)
+                        .get(index as usize)
+                        .map(|path| path.to_path_buf())
+                }) else {
+                    return false;
+                };
+                pane.visit(path);
+                true
+            });
+        });
+        handle!(on_change_sort, |this, ui| {
+            this.navigate(&ui, |pane| {
+                if pane.layout.sort == SortBy::Name {
+                    pane.descending = !pane.descending;
+                } else {
+                    pane.layout.sort = SortBy::Name;
+                    pane.descending = false;
+                }
+                true
+            });
+        });
+        handle!(on_open_place, |this, ui, index| {
+            this.open_place(&ui, index as usize);
+        });
+        handle!(on_change_view, |this, ui, setting, value| {
+            this.navigate(&ui, |pane| {
+                match setting {
+                    0 => {
+                        pane.layout.mode = match value {
+                            1 => ViewMode::Grid,
+                            2 => ViewMode::Compact,
+                            3 => ViewMode::Columns,
+                            _ => ViewMode::Details,
+                        };
+                        pane.set_scroll(0.);
+                    }
+                    1 => {
+                        let sort = match value {
+                            1 => SortBy::Modified,
+                            2 => SortBy::Size,
+                            3 => SortBy::Type,
+                            _ => SortBy::Name,
+                        };
+                        if pane.layout.sort == sort {
+                            pane.descending = !pane.descending;
+                        } else {
+                            pane.layout.sort = sort;
+                            pane.descending = false;
+                        }
+                    }
+                    2 => pane.layout.grouped = value != 0,
+                    3 => pane.layout.date = value != 0,
+                    4 => pane.layout.size = value != 0,
+                    5 => pane.layout.kind = value != 0,
+                    _ => return false,
+                }
+                true
+            });
+        });
+        handle!(on_open_sibling, |this, ui, slot, index| {
+            ui.invoke_activate_pane(slot);
+            this.navigate(&ui, |pane| {
+                let Some(entry) = pane.siblings.get(index as usize) else {
+                    return false;
+                };
+                pane.visit(entry.path.clone());
+                true
+            });
+        });
+        handle!(on_request_thumbnails, |this, ui, slot, first, end| {
+            let slot = slot as usize;
+            let token = this.thumbnails.supersede(slot);
+            let weak = ui.as_weak();
+            let browser = this.clone();
+            // Layout can emit these callbacks while publishing a pane model.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    browser.request_thumbnails(&ui, slot, first as usize, end as usize, token);
+                }
+            });
+        });
+        handle!(on_apply_filter, |this, ui, query, recursive| {
+            this.navigate(&ui, |pane| pane.filter(query.trim().to_owned(), recursive));
+        });
+        handle!(on_clear_filter, |this, ui| {
+            this.navigate(&ui, Pane::clear_filter);
+        });
+        handle!(on_select_row, |this, ui, index| {
+            let mut state = this.state.lock().unwrap();
+            if let Some(tab) = state.active_mut() {
+                let slot = tab.active;
+                tab.active_mut().select(index as usize);
+                paint_pane(&ui, tab.active(), slot, false);
+            }
+            this.dock.update(&ui, &state, &this.services.runtime);
+        });
+        handle!(on_mark_row, |this, ui, index| {
+            this.edit(&ui, |state| {
+                if let Some(tab) = state.active_mut() {
+                    let slot = tab.active;
+                    tab.active_mut().toggle_mark(index as usize);
+                    paint_pane(&ui, tab.active(), slot, true);
+                }
+            });
+        });
+        handle!(on_toggle_preview, |this, ui| {
+            if ui.get_preview_enabled() {
+                ui.set_preview_shown(!ui.get_preview_shown());
+                let state = this.state.lock().unwrap();
+                this.dock.update(&ui, &state, &this.services.runtime);
+                ui.invoke_focus_list();
+            }
+        });
+        handle!(on_open_row, |this, ui, index| {
+            this.open_row(&ui, index as usize);
+        });
+        handle!(on_refresh_workspaces, |this, ui| {
+            show_sessions(&ui, &this.services.sessions);
+        });
+        handle!(on_index_published, |this, ui| {
+            if ui.window().is_visible()
+                && [ui.get_first(), ui.get_second()]
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, pane)| {
+                        (slot == 0 || ui.get_split()) && pane.indexed && !pane.query.is_empty()
+                    })
+            {
+                this.edit(&ui, |_| ());
+                this.present(&ui, None);
+            }
+        });
+        handle!(on_save_workspace, |this, ui, name| {
+            this.save(&ui, name.trim().to_owned());
+        });
+        handle!(on_load_workspace, |this, ui, name| {
+            match this.services.sessions.get(name.as_str()) {
+                Ok(snapshot) => {
+                    this.edit(&ui, |state| state.restore(snapshot));
+                    this.present(&ui, None);
+                    ui.set_session_message(format!("Opened {name}").into());
+                    ui.invoke_focus_list();
+                }
+                Err(error) => ui.set_session_message(error.into()),
+            }
+        });
+    }
+
+    fn visit_active(&self, tab: &model::Tab) {
+        if let Some(path) = tab.active().view().location.path() {
+            self.commands.visit(path);
+        }
+    }
+
+    fn refresh_places(&self, ui: &WorkspaceWindow) {
+        let (weak, state, history) = (
+            ui.as_weak(),
+            self.places.clone(),
+            self.services.history_path.clone(),
+        );
+        self.services.runtime.spawn_blocking(move || {
+            let places = places::list(history.as_deref());
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let rows = places
+                    .iter()
+                    .map(|place| WorkspacePlace {
+                        name: place.name.as_str().into(),
+                        glyph: place.glyph.as_str().into(),
+                        address: match &place.destination {
+                            places::Destination::Folder(path) => display(path).into(),
+                            _ => Default::default(),
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                *state.lock().unwrap() = places;
+                ui.set_places(ModelRc::new(VecModel::from(rows)));
+            });
+        });
+    }
+
+    fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
+        let place = self.places.lock().unwrap().get(index).cloned();
+        let Some(place) = place else { return };
+        match place.destination {
+            places::Destination::Folder(path) => {
+                self.navigate(ui, |pane| {
+                    pane.visit(path);
+                    true
+                });
+            }
+            places::Destination::Computer => {
+                self.navigate(ui, |pane| {
+                    pane.visit_location(Location::Computer);
+                    true
+                });
+            }
+            places::Destination::Shell(target) => self.open_shell_item(ui, PathBuf::from(target)),
+        }
+    }
+
+    fn request_thumbnails(
+        &self,
+        ui: &WorkspaceWindow,
+        slot: usize,
+        first: usize,
+        end: usize,
+        token: Arc<AtomicBool>,
+    ) {
+        if token.load(Ordering::Acquire) || first >= end {
+            return;
+        }
+        let pane_ui = if slot == 0 {
+            ui.get_first()
+        } else {
+            ui.get_second()
+        };
+        let state = self.state.lock().unwrap();
+        let Some(tab) = state.active() else { return };
+        let Some(pane) = tab
+            .panes
+            .get(slot)
+            .filter(|pane| pane.layout.mode == ViewMode::Grid && (slot == 0 || tab.split))
+        else {
+            return;
+        };
+        if pane_ui.revision != revision(pane) {
+            return;
+        }
+        let files = pane
+            .entries
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(end - first)
+            .filter_map(|(index, entry)| {
+                if entry.row.folder
+                    || entry.shell
+                    || pane_ui
+                        .thumbnails
+                        .row_data(index)
+                        .is_some_and(|image| image.size().width > 0)
+                {
+                    return None;
+                }
+                let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
+                matches!(extension.as_str(), "png" | "jpeg" | "jpg" | "bmp" | "webp")
+                    .then(|| (index, entry.path.clone()))
+            })
+            .collect();
+        self.thumbnails.load(
+            ui,
+            slot,
+            pane_ui.revision,
+            files,
+            token,
+            &self.services.runtime,
+        );
+    }
+
+    fn wire_commands(&self, ui: &WorkspaceWindow) {
+        let state = self.state.clone();
+        let this = self.clone();
+        commands::wire(
+            ui,
+            self.commands.clone(),
+            move |ui| {
+                let state = state.lock().unwrap();
+                let tab = state.active();
+                Context {
+                    workspace: true,
+                    split: tab.is_some_and(|tab| tab.split),
+                    files: tab.is_some_and(|tab| {
+                        let pane = tab.active();
+                        pane.selected()
+                            .is_some_and(|index| !pane.entries[index].shell)
+                            || pane
+                                .entries
+                                .iter()
+                                .any(|entry| pane.view().marks.contains(&entry.path))
+                    }),
+                    preview: ui.get_preview_enabled(),
+                    folder: tab.is_some_and(|tab| {
+                        let pane = tab.active();
+                        pane.selected().is_some_and(|index| {
+                            pane.entries[index].row.folder && !pane.entries[index].shell
+                        })
+                    }),
+                    tabs: state
+                        .tabs
+                        .iter()
+                        .map(|tab| {
+                            let label = tab_label(tab);
+                            (label.id, label.name.to_string(), label.address.to_string())
+                        })
+                        .collect(),
+                }
+            },
+            move |ui, target| match target {
+                Target::Tab(id) => ui.invoke_activate_tab(id),
+                Target::Folder(path) => {
+                    this.navigate(ui, |pane| {
+                        pane.visit(path);
+                        true
+                    });
+                }
+                Target::Action(action) => match action {
+                    Action::SwitchPane => {
+                        ui.invoke_activate_pane(1 - ui.get_active_pane());
+                        ui.invoke_focus_list();
+                    }
+                    Action::Preview => ui.invoke_toggle_preview(),
+                    Action::Mark => ui.invoke_mark_row(ui.get_selected_row()),
+                    Action::Split => ui.invoke_toggle_split(),
+                    Action::NewTab => ui.invoke_new_tab(),
+                    Action::CloseTab => ui.invoke_close_tab(ui.get_active_tab()),
+                    Action::SearchTab => ui.invoke_new_search(),
+                    Action::ReopenTab => ui.invoke_reopen_tab(),
+                    Action::DuplicateTab => ui.invoke_duplicate_tab(),
+                    Action::DetachTab => ui.invoke_detach_tab(),
+                    Action::MoveTabLeft => ui.invoke_move_tab(true),
+                    Action::MoveTabRight => ui.invoke_move_tab(false),
+                    Action::Reveal => ui.invoke_show_other(),
+                    Action::FolderSize => this.measure_folder(ui),
+                    Action::CopyPath | Action::CopyName | Action::OpenContaining => {
+                        this.file_command(ui, action)
+                    }
+                    _ => {}
+                },
+            },
+        );
+    }
+
+    fn file_command(&self, ui: &WorkspaceWindow, action: Action) {
+        let (paths, cursor) = {
+            let state = self.state.lock().unwrap();
+            let Some(tab) = state.active() else { return };
+            let pane = tab.active();
+            let cursor = pane
+                .selected()
+                .filter(|&index| !pane.entries[index].shell)
+                .map(|index| pane.entries[index].path.as_path());
+            let paths = pane.view().marks.paths(
+                |path| {
+                    pane.entries
+                        .iter()
+                        .any(|entry| !entry.shell && entry.path == path)
+                },
+                cursor,
+            );
+            (paths, cursor.map(Path::to_path_buf))
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let weak = ui.as_weak();
+        self.services.runtime.spawn_blocking(move || {
+            if let Some(notice) = commands::file_action(action, paths, cursor) {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(notice.into()));
+            }
+        });
+    }
+
+    fn measure_folder(&self, ui: &WorkspaceWindow) {
+        let target = self.state.lock().unwrap().active().and_then(|tab| {
+            let pane = tab.active();
+            let item = pane.entries.get(pane.selected()?)?;
+            (item.row.folder && !item.shell)
+                .then(|| (pane.key(tab.id), item.path.clone(), item.row.name.clone()))
+        });
+        let Some((key, path, name)) = target else {
+            return;
+        };
+        ui.set_action_notice(format!("Measuring {name}…").into());
+        let (weak, state, slots) = (
+            ui.as_weak(),
+            self.state.clone(),
+            self.services.slots.clone(),
+        );
+        self.services.runtime.spawn(async move {
+            let Ok(slot) = slots.acquire_owned().await else {
+                return;
+            };
+            let result = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                model::folder_size(&path)
+            })
+            .await
+            .unwrap_or_else(|error| Err(io::Error::other(error)));
+            let message = match result {
+                Ok((bytes, partial)) => format!(
+                    "{name} · {}{}",
+                    crate::format_bytes(bytes),
+                    if partial { " · Partial total" } else { "" }
+                ),
+                Err(error) => format!("Could not measure {name} · {error}"),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if state
+                    .lock()
+                    .unwrap()
+                    .active()
+                    .is_some_and(|tab| tab.active().key(tab.id) == key)
+                {
+                    ui.set_action_notice(message.into());
+                }
+            });
+        });
+    }
+
+    fn detach(&self, ui: &WorkspaceWindow) {
+        let new = match WorkspaceWindow::new() {
+            Ok(window) => window,
+            Err(error) => {
+                self.problem(ui, format!("Could not open a window · {error}"));
+                return;
+            }
+        };
+        let tab = self.edit(ui, |state| {
+            let id = state.active()?.id;
+            state.remove(id)
+        });
+        let Some(tab) = tab else { return };
+        let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
+        let primary = self.primary.clone();
+        let browser = Self::create(
+            &new,
+            self.services.clone(),
+            Some(id),
+            self.commands.clone(),
+            primary.clone(),
+        );
+        new.on_return_to_search(move || {
+            if let Some(primary) = primary.upgrade() {
+                primary.invoke_return_to_search();
+            }
+        });
+        new.set_dark(ui.get_dark());
+        let source = ui.global::<Theme>();
+        let target = new.global::<Theme>();
+        target.set_high_contrast(source.get_high_contrast());
+        target.set_reduce_motion(source.get_reduce_motion());
+        target.set_text_scale(source.get_text_scale());
+        target.set_system_canvas(source.get_system_canvas());
+        target.set_system_ink(source.get_system_ink());
+        target.set_system_highlight(source.get_system_highlight());
+        target.set_system_highlight_ink(source.get_system_highlight_ink());
+        target.set_windows_accent_on_dark(source.get_windows_accent_on_dark());
+        target.set_windows_accent_on_light(source.get_windows_accent_on_light());
+        target.set_windows_accent(source.get_windows_accent());
+        browser.add_tab(&new, tab);
+        self.present(ui, None);
+        browser.show_window(&new);
+        new.invoke_focus_list();
+        DETACHED.with_borrow_mut(|windows| {
+            windows.insert(id, new);
+        });
+    }
+
+    fn show_other(&self, ui: &WorkspaceWindow) {
+        let slot = self.edit(ui, |state| {
+            let tab = state.active_mut().filter(|tab| tab.split)?;
+            let pane = tab.active();
+            let entry = pane.entries.get(pane.selected()?)?;
+            if entry.shell {
+                return None;
+            }
+            let path = entry.path.clone();
+            let target = 1 - tab.active;
+            let other = &mut tab.panes[target];
+            if let Some(parent) = path.parent().filter(|path| path.is_absolute()) {
+                other.visit(parent.to_path_buf());
+                other.highlight(path);
+            } else {
+                other.visit(path);
+            }
+            Some(target)
+        });
+        if let Some(slot) = slot {
+            self.present(ui, Some(slot));
+        }
+    }
+
+    fn open_row(&self, ui: &WorkspaceWindow, index: usize) {
+        let target = self.state.lock().unwrap().active().and_then(|tab| {
+            let pane = tab.active();
+            let entry = pane.entries.get(index)?;
+            Some((
+                pane.key(tab.id),
+                entry.path.clone(),
+                entry.row.folder,
+                entry.shell,
+            ))
+        });
+        let Some((key, path, folder, shell)) = target else {
+            return;
+        };
+        if shell {
+            self.open_shell_item(ui, path);
+            return;
+        }
+        if folder {
+            self.navigate(ui, |pane| {
+                pane.visit(path);
+                true
+            });
+            return;
+        }
+        let (weak, state) = (ui.as_weak(), self.state.clone());
+        self.services.runtime.spawn_blocking(move || {
+            let problem = match open_from_worker(&path) {
+                Ok(()) => {
+                    #[cfg(feature = "desktop-acceptance")]
+                    crate::desktop_acceptance::record_open(&path);
+                    return;
+                }
+                Err(OpenError::Missing) => "This item is no longer available".into(),
+                Err(OpenError::Other(error)) => error,
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let mut state = state.lock().unwrap();
+                if let Some(tab) = state
+                    .active_mut()
+                    .filter(|tab| tab.active().key(tab.id) == key)
+                {
+                    let slot = tab.active;
+                    tab.active_mut().problem = problem;
+                    paint_pane(&ui, tab.active(), slot, false);
+                }
+            });
+        });
+    }
+
+    fn open_shell_item(&self, ui: &WorkspaceWindow, target: PathBuf) {
+        let weak = ui.as_weak();
+        self.services.runtime.spawn_blocking(move || {
+            if let Err(error) = with_apartment(|| shell_open(target.as_os_str())) {
+                let message = match error {
+                    OpenError::Missing => "This Windows location is unavailable".into(),
+                    OpenError::Other(message) => message,
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(message.into()));
+            }
+        });
+    }
+
+    fn problem(&self, ui: &WorkspaceWindow, problem: String) {
+        if let Some(tab) = self.state.lock().unwrap().active_mut() {
+            let slot = tab.active;
+            tab.active_mut().problem = problem;
+            paint_pane(ui, tab.active(), slot, false);
+        }
+    }
+
+    fn save(&self, ui: &WorkspaceWindow, name: String) {
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            ui.set_session_message("Enter a workspace name of 1–80 characters".into());
+            return;
+        }
+        let snapshot = self.edit(ui, |state| state.snapshot());
+        if snapshot.tabs.is_empty() {
+            return;
+        }
+        let (weak, sessions) = (ui.as_weak(), self.services.sessions.clone());
+        self.services.runtime.spawn_blocking(move || {
+            let message = sessions.save(name, snapshot).unwrap_or_else(|error| error);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                show_sessions(&ui, &sessions);
+                ui.set_session_message(message.into());
+            });
+        });
+    }
+}
+
+pub(crate) fn open_from_worker(path: &Path) -> Result<(), OpenError> {
+    with_apartment(|| open_path(path))
+}
+
+fn with_apartment(action: impl FnOnce() -> Result<(), OpenError>) -> Result<(), OpenError> {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
+        .map_err(|error| OpenError::Other(error.to_string()))?;
+    let result = action();
+    unsafe {
+        CoUninitialize();
+    }
+    result
+}
+
+fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
+    if let Some(tab) = state.active_mut() {
+        let count = if tab.split { 2 } else { 1 };
+        for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
+            if (!pane.loading() || !pane.entries.is_empty()) && pane.problem.is_empty() {
+                pane.set_scroll(ui.invoke_pane_scroll(slot as i32));
+            }
+        }
+    }
+}
+
+fn tab_label(tab: &model::Tab) -> WorkspaceTab {
+    let visit = tab.active().view();
+    let (name, address) = match visit.location.path() {
+        Some(path) => (
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            display(path),
+        ),
+        None if visit.location == Location::Computer => ("This PC".into(), "This PC".into()),
+        None if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
+        None => (
+            visit.query.clone(),
+            format!("Indexed search · {}", visit.query),
+        ),
+    };
+    WorkspaceTab {
+        id: tab.id,
+        name: name.into(),
+        address: address.into(),
+    }
+}
+
+fn display(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn crumbs(path: &Path) -> Vec<&Path> {
+    let mut paths: Vec<_> = path.ancestors().filter(|part| part.is_absolute()).collect();
+    paths.reverse();
+    paths
+}
+
+fn paint_tab(ui: &WorkspaceWindow, tab: &model::Tab) {
+    paint_navigation(ui, tab);
+    paint_pane(ui, &tab.panes[0], 0, true);
+    if tab.split {
+        paint_pane(ui, &tab.panes[1], 1, true);
+    }
+}
+
+fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
+    let pane = tab.active();
+    let path = pane.view().location.path();
+    ui.set_active_tab(tab.id);
+    ui.set_active_pane(tab.active as i32);
+    ui.set_split(tab.split);
+    ui.set_can_back(pane.can_back());
+    ui.set_can_forward(pane.can_forward());
+    ui.set_can_up(path.and_then(Path::parent).is_some_and(Path::is_absolute));
+    ui.set_crumbs(ModelRc::new(VecModel::from(
+        path.map(crumbs)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| WorkspaceCrumb {
+                name: path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+                address: display(path).into(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.invoke_show_address(path.map(display).unwrap_or_default().into());
+}
+
+fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
+    let previous = if slot == 0 {
+        ui.get_first()
+    } else {
+        ui.get_second()
+    };
+    let visit = pane.view();
+    let scope = match &visit.location {
+        Location::Indexed => "Indexed search",
+        Location::Computer => "Drives and devices",
+        Location::Folder { .. } if visit.recursive => "Folder and subfolders",
+        Location::Folder { .. } => "Current folder",
+    };
+    let selected = pane.selected();
+    let status = if pane.loading() {
+        let action = if pane.entries.is_empty() {
+            "Loading…"
+        } else {
+            "Updating…"
+        };
+        format!("{scope} · {action}")
+    } else if visit.location == Location::Indexed && visit.query.is_empty() {
+        "Enter a query to search indexed files".into()
+    } else {
+        let count = pane.entries.len();
+        let marked = pane
+            .entries
+            .iter()
+            .filter(|entry| visit.marks.contains(&entry.path))
+            .count();
+        let selection = if marked > 0 {
+            format!(" · {marked} marked")
+        } else {
+            selected.map_or_else(String::new, |index| {
+                format!(" · Selected {}", pane.entries[index].row.name)
+            })
+        };
+        let partial = if pane.partial {
+            " · Partial listing"
+        } else {
+            ""
+        };
+        format!(
+            "{scope} · {count} {}{partial}{selection}",
+            if count == 1 { "item" } else { "items" }
+        )
+    };
+    let revision = revision(pane);
+    let images = if pane.layout.mode != ViewMode::Grid {
+        ModelRc::default()
+    } else if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
+    {
+        previous.thumbnails
+    } else {
+        ModelRc::new(VecModel::from(vec![Image::default(); pane.entries.len()]))
+    };
+    let model = WorkspacePane {
+        location: visit
+            .location
+            .path()
+            .map(display)
+            .unwrap_or_default()
+            .into(),
+        scope: scope.into(),
+        query: visit.query.as_str().into(),
+        status: status.into(),
+        problem: pane.problem.as_str().into(),
+        indexed: visit.location == Location::Indexed,
+        computer: visit.location == Location::Computer,
+        recursive: visit.recursive,
+        loading: pane.loading(),
+        descending: pane.descending,
+        selected: selected.map_or(-1, |index| index as i32),
+        revision,
+        thumbnails: images,
+        view: FolderView {
+            mode: match pane.layout.mode {
+                ViewMode::Details => 0,
+                ViewMode::Grid => 1,
+                ViewMode::Compact => 2,
+                ViewMode::Columns => 3,
+            },
+            sort: match pane.layout.sort {
+                SortBy::Name => 0,
+                SortBy::Modified => 1,
+                SortBy::Size => 2,
+                SortBy::Type => 3,
+            },
+            grouped: pane.layout.grouped,
+            date: pane.layout.date,
+            size: pane.layout.size,
+            kind: pane.layout.kind,
+        },
+        siblings: if rows_changed {
+            ModelRc::new(VecModel::from(
+                pane.siblings
+                    .iter()
+                    .map(|entry| {
+                        let mut row = entry.row.clone();
+                        row.parent = display(&entry.path).into();
+                        row
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            previous.siblings
+        },
+        rows: if rows_changed {
+            ModelRc::new(VecModel::from(
+                pane.entries
+                    .iter()
+                    .map(|entry| {
+                        let mut row = entry.row.clone();
+                        row.marked = visit.marks.contains(&entry.path);
+                        row
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            previous.rows
+        },
+    };
+    if slot == 0 {
+        ui.set_first(model);
+    } else {
+        ui.set_second(model);
+    }
+    if rows_changed {
+        let offset = if pane.loading() && pane.entries.is_empty() {
+            0.
+        } else {
+            pane.scroll()
+        };
+        ui.invoke_restore_pane_scroll(slot as i32, offset);
+    }
+}
+
+fn revision(pane: &Pane) -> slint::SharedString {
+    let key = pane.key(0);
+    format!("{}:{}", key.pane, key.generation).into()
+}
+
+fn show_sessions(ui: &WorkspaceWindow, sessions: &Sessions) {
+    match sessions.names() {
+        Ok(names) => ui.set_saved(ModelRc::new(VecModel::from(
+            names
+                .into_iter()
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        ))),
+        Err(error) => ui.set_session_message(error.into()),
+    }
+}

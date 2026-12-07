@@ -43,7 +43,7 @@ struct Request {
     cancelled: Arc<AtomicBool>,
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
     content: Content,
     metadata: String,
 }
@@ -64,6 +64,11 @@ enum Content {
 }
 
 impl Loaded {
+    pub(crate) fn thumbnail(self) -> Option<RgbaImage> {
+        let Content::Picture(image) = self.content else { return None };
+        Some(DynamicImage::ImageRgba8(image).thumbnail(192, 136).into_rgba8())
+    }
+
     fn details(message: &'static str, metadata: Option<&Metadata>) -> Self {
         Self::new(Content::Details(message), metadata)
     }
@@ -88,7 +93,7 @@ impl Loaded {
         Self { content, metadata }
     }
 
-    fn view(self) -> PreviewView {
+    pub(crate) fn view(self) -> PreviewView {
         let mut view = PreviewView {
             metadata: self.metadata.into(),
             ..PreviewView::default()
@@ -170,6 +175,7 @@ impl PaintTiming {
                 "jpg" | "jpeg" => "jpeg_image",
                 "png" => "png_image",
                 "bmp" => "bmp_image",
+                "webp" => "webp_image",
                 _ => "image",
             },
             PreviewKind::Metadata | PreviewKind::Text => "details",
@@ -295,7 +301,7 @@ pub(crate) fn connect(
     timing
 }
 
-fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
+pub(crate) fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
     if cancelled.load(Ordering::Acquire) {
         return None;
     }
@@ -386,6 +392,7 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
         "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
         "png" => Some(ImageFormat::Png),
         "bmp" => Some(ImageFormat::Bmp),
+        "webp" => Some(ImageFormat::WebP),
         _ => None,
     };
     let is_avi = extension == "avi";

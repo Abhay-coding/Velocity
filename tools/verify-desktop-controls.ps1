@@ -1,4 +1,11 @@
-param([switch]$DefaultHotkey, [switch]$PhysicalHotkey, [string]$SavedShortcut, [switch]$Accessibility)
+param(
+    [switch]$DefaultHotkey,
+    [switch]$PhysicalHotkey,
+    [string]$SavedShortcut,
+    [switch]$Accessibility,
+    [switch]$WorkspaceViews,
+    [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
+)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -64,7 +71,7 @@ try {
         for ($index = 1; $index -le 105; $index++) {
             [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
-        for ($index = 0; $index -lt 25000; $index++) {
+        for ($index = 0; !$WorkspaceViews -and $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {
                 $group = Join-Path $reservoir "group-$index"
                 $null = [IO.Directory]::CreateDirectory($group)
@@ -96,13 +103,23 @@ try {
             $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'
             $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = '2'
         }
+        if ($Scale) { $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = $Scale }
+        if ($WorkspaceViews) { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_VIEWS_ONLY'] = '1' }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        $process = [Diagnostics.Process]::Start($launch)
-        $out = $process.StandardOutput.ReadToEndAsync()
-        $err = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(90000)) { throw 'Desktop controls acceptance timed out.' }
-        if ($process.ExitCode -ne 0) { throw "Desktop controls acceptance exited with code $($process.ExitCode)." }
+        $checks = if ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
+        foreach ($check in $checks) {
+            if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
+            $process = [Diagnostics.Process]::Start($launch)
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $err = $process.StandardError.ReadToEndAsync()
+            if (!$process.WaitForExit(90000)) { throw "Acceptance timed out during $check." }
+            if ($process.ExitCode -ne 0) { throw "Acceptance exited with code $($process.ExitCode) during $check." }
+            $out.GetAwaiter().GetResult()
+            $err.GetAwaiter().GetResult()
+            $process.Dispose()
+            $process = $null
+        }
     } finally {
         if ($process) {
             if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }

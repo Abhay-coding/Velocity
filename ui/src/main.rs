@@ -22,6 +22,7 @@ use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
 mod calendar;
+mod commands;
 mod config_recovery;
 mod desktop_appearance;
 mod folder_setup;
@@ -35,6 +36,7 @@ mod project_search;
 mod query_help;
 mod quick_access;
 mod window_placement;
+mod workspace;
 
 #[cfg(feature = "desktop-acceptance")]
 mod desktop_acceptance;
@@ -50,9 +52,23 @@ struct SearchState {
     page: Vec<SearchResultItem>,
     highlights: Vec<Vec<NameSpan>>,
     paths: Vec<PathBuf>,
+    marks: commands::Marks,
     total: Option<usize>,
     query: Option<SearchQuery>,
     snapshot_revision: Option<u64>,
+}
+
+fn file_icon_category(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif") => "image",
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "webm" | "avi") => "media",
+        _ => "",
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -114,6 +130,7 @@ fn show_page(ui: &SearchBar, state: &SearchState, selection: Option<usize>) {
         }).collect::<Vec<_>>(),
     )));
     ui.set_search_results(ModelRc::new(VecModel::from(state.page.clone())));
+    commands::paint_search_marks(ui, state);
 }
 
 fn update_page(
@@ -141,6 +158,7 @@ fn update_page(
         if suggested { state.highlights.push(result.suggested_name); }
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
+            category: file_icon_category(&result.path).into(),
             name: result.name.into(),
             suggested,
             match_note: result.event.map(|event| {
@@ -173,6 +191,8 @@ fn update_page(
         state.paths.push(result.path);
     }
     locations::label_locations(&mut state.page, &state.paths);
+    let paths = &state.paths;
+    state.marks.retain(|path| paths.iter().any(|item| item == path));
     show_page(ui, state, selection);
 }
 
@@ -451,9 +471,31 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
+    let workspace_window = WorkspaceWindow::new()?;
+    #[cfg(feature = "desktop-acceptance")]
+    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
+        workspace_window.window().set_rendering_notifier(|state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) { desktop_acceptance::record_workspace_frame(); }
+        }).map_err(|err| VelocityError::Config(format!("Workspace acceptance requires paint notifications: {err:?}")))?;
+    }
+    let command_settings = (!temporary).then(|| folder_setup::settings_path("command-shortcuts.toml")).transpose()?;
+    let commands = commands::Commands::new(command_settings);
+    let command_hotkey = commands.clone();
+    ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
+    let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
+    let indexed_workspace = browser.clone();
+    let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
     let _appearance = desktop_appearance::watch(move |appearance| {
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+        if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+        workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
+    });
+    let workspace_appearance = workspace_window.as_weak();
+    ui.on_workspace_theme_changed(move |dark| {
+        if let Some(window) = workspace_appearance.upgrade() { window.set_dark(dark); }
+        workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
     ui.set_dark(config.ui.theme != "light");
@@ -474,6 +516,41 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let folder_browser = browser.clone();
+    let folder_window = workspace_window.as_weak();
+    commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), move |search, path| {
+        if let Some(window) = folder_window.upgrade() {
+            if folder_browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
+        }
+    });
+    let session_browser = browser.clone();
+    let session_window = workspace_window.as_weak();
+    let session_search = ui.as_weak();
+    ui.on_show_browsing_workspace(move || {
+        if let (Some(window), Some(search)) = (session_window.upgrade(), session_search.upgrade()) {
+            if session_browser.show_sessions(&window, search.get_dark(), search.get_query_text().as_str()) {
+                let _ = search.hide();
+            }
+        }
+    });
+    let compact = ui.as_weak();
+    workspace_window.on_return_to_search(move || {
+        if let Some(compact) = compact.upgrade() { show_window(compact); }
+    });
+    let browser_state = state.clone();
+    let browser_window = workspace_window.as_weak();
+    let browser_search = ui.as_weak();
+    ui.on_browse_result(move |id| {
+        let path = {
+            let state = browser_state.lock().unwrap();
+            let index = id as usize;
+            state.page.get(index).filter(|row| row.is_directory)
+                .and_then(|_| state.paths.get(index)).cloned()
+        };
+        if let (Some(path), Some(window), Some(search)) = (path, browser_window.upgrade(), browser_search.upgrade()) {
+            if browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
+        }
+    });
     ui.set_preview_enabled(config.ui.preview_enabled);
     let preview_timing = if config.ui.preview_enabled {
         let preview_state = state.clone();
@@ -666,6 +743,8 @@ fn main() -> VelocityResult<()> {
             state.page.clear();
             state.highlights.clear();
             state.paths.clear();
+            state.marks = commands::Marks::default();
+            commands::paint_search_marks(&ui, &state);
             state.total = None;
             state.query = None;
             state.snapshot_revision = None;
@@ -899,6 +978,7 @@ fn main() -> VelocityResult<()> {
     let _coverage_timer = native.as_ref().map(|native| {
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
+        let workspace = workspace_window.as_weak();
         let native = native.clone();
         let displayed_state = state.clone();
         let revision = std::cell::Cell::new(0);
@@ -908,6 +988,9 @@ fn main() -> VelocityResult<()> {
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
+                if let Some(window) = workspace.upgrade() {
+                    indexed_workspace.index_published(&window, status.revision);
+                }
                 let roots = status.roots.iter().map(|root| {
                     let skipped = root.state == RootState::Skipped;
                     let mut label = if skipped {
@@ -1256,6 +1339,7 @@ fn main() -> VelocityResult<()> {
         }
     }));
     let hotkey = configure_shortcut(&ui, config.hotkey.hotkey_hint(), temporary, config.ui.placement)?;
+    commands.global_shortcut(ui.get_hotkey_hint().as_str());
 
     info!("Starting Velocity Search");
     ui.show()?;
@@ -1269,6 +1353,7 @@ fn main() -> VelocityResult<()> {
         Some(job) => Some(job),
         None => desktop_acceptance::start_controls(
             &ui,
+            &workspace_window,
             &runtime,
             native.as_ref(),
             &menu,
