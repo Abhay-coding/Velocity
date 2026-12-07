@@ -54,6 +54,11 @@ pub(super) async fn verify(
     let inside = inside.to_string_lossy().into_owned();
     let outside = outside.to_string_lossy().into_owned();
     check_folder(workspace, &inside, 66).await?;
+    if on_ui(search_window, |ui| ui.window().is_visible()).await? {
+        return Err(failure(
+            "Compact search stayed visible after switching to the workspace",
+        ));
+    }
     let inside_id = on_ui(workspace, |ui| {
         ui.invoke_select_row(21);
         ui.invoke_restore_scroll(612.);
@@ -332,8 +337,24 @@ async fn save_split(
     .await?;
     let original = on_ui(ui, |ui| {
         let original = ui.window().size();
-        ui.window().set_size(LogicalSize::new(620., 620.));
+        ui.window().set_size(LogicalSize::new(1080., 690.));
         original
+    })
+    .await?;
+    workspace_wait(ui, "wide panes aligned inside the workspace", |ui| {
+        !ui.get_stacked()
+            && ui.get_first_pane_top().abs() < 1.
+            && ui.get_second_pane_top().abs() < 1.
+            && ui.get_second_pane_left() > ui.get_first_pane_width()
+            && (ui.get_second_pane_left() + ui.get_second_pane_width()
+                - ui.get_pane_content_width())
+            .abs()
+                < 1.
+            && (ui.get_first_pane_height() - ui.get_pane_content_height()).abs() < 1.
+    })
+    .await?;
+    on_ui(ui, |ui| {
+        ui.window().set_size(LogicalSize::new(620., 620.));
     })
     .await?;
     workspace_wait(ui, "independent panes stacked in a narrow window", |ui| {
@@ -341,6 +362,12 @@ async fn save_split(
             && ui.get_split()
             && ui.get_first().query == INDEX_QUERY
             && ui.get_second().rows.row_count() == 66
+            && ui.get_first_pane_top().abs() < 1.
+            && ui.get_second_pane_top() > ui.get_first_pane_height()
+            && (ui.get_second_pane_top() + ui.get_second_pane_height()
+                - ui.get_pane_content_height())
+            .abs()
+                < 1.
     })
     .await?;
     on_ui(ui, move |ui| ui.window().set_size(original)).await?;

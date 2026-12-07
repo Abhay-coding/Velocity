@@ -4,7 +4,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -13,6 +13,7 @@ use std::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::{runtime::Handle, sync::Semaphore};
 use velocity_core::{
+    config::SearchPlacement,
     index_provider::{SearchKind, SearchQuery},
     IndexProvider,
 };
@@ -52,6 +53,7 @@ pub(crate) struct Browser {
     state: Arc<Mutex<Workspace>>,
     services: Arc<Services>,
     detached: Option<u64>,
+    positioned: Arc<AtomicBool>,
 }
 
 impl Browser {
@@ -79,6 +81,7 @@ impl Browser {
             state: Arc::default(),
             services,
             detached,
+            positioned: Arc::default(),
         };
         browser.wire(ui);
         let this = browser.clone();
@@ -90,6 +93,14 @@ impl Browser {
             }
             state.close_all();
             this.release_window();
+            if this.detached.is_none() {
+                let weak = weak.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_return_to_search();
+                    }
+                });
+            }
             slint::CloseRequestResponse::HideWindow
         });
         browser
@@ -105,19 +116,66 @@ impl Browser {
         }
     }
 
-    pub(crate) fn open_tab(&self, ui: &WorkspaceWindow, path: PathBuf, dark: bool) {
+    pub(crate) fn open_tab(&self, ui: &WorkspaceWindow, path: PathBuf, dark: bool) -> bool {
         ui.set_dark(dark);
         self.add_tab(ui, TabSnapshot::at(Location::folder(path)));
-        show_window(ui);
+        self.show_window(ui)
     }
 
-    pub(crate) fn show_sessions(&self, ui: &WorkspaceWindow, dark: bool) {
+    pub(crate) fn show_sessions(&self, ui: &WorkspaceWindow, dark: bool, query: &str) -> bool {
         ui.set_dark(dark);
         if self.state.lock().unwrap().active().is_none() {
-            self.add_tab(ui, TabSnapshot::at(Location::Indexed));
+            let query = query.trim();
+            let location = if query.is_empty() {
+                std::env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(Location::folder)
+                    .unwrap_or(Location::Indexed)
+            } else {
+                Location::Indexed
+            };
+            let mut tab = TabSnapshot::at(location);
+            tab.panes[0].history[0].query = query.into();
+            self.add_tab(ui, tab);
         }
-        show_window(ui);
-        ui.invoke_show_workspaces();
+        show_sessions(ui, &self.services.sessions);
+        self.show_window(ui)
+    }
+
+    fn show_window(&self, ui: &WorkspaceWindow) -> bool {
+        let foreground = crate::window_placement::foreground_window();
+        if let Err(error) = ui.show() {
+            tracing::error!(%error, "Could not show the browsing workspace");
+            return false;
+        }
+        if !self.positioned.swap(true, Ordering::Relaxed) {
+            ui.window().set_size(slint::LogicalSize::new(1080., 690.));
+            crate::window_placement::position(
+                ui.window(),
+                foreground,
+                SearchPlacement::ActiveMonitor,
+            );
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(75), move || {
+                if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
+                    crate::window_placement::position(
+                        ui.window(),
+                        foreground,
+                        SearchPlacement::ActiveMonitor,
+                    );
+                }
+            });
+        }
+        if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
+        true
     }
 
     pub(crate) fn index_published(&self, ui: &WorkspaceWindow, revision: u64) {
@@ -150,8 +208,12 @@ impl Browser {
             let mut state = self.state.lock().unwrap();
             let index = state.active;
             let Some(tab) = state.active_mut() else {
+                let was_visible = ui.window().is_visible();
                 let _ = ui.hide();
                 self.release_window();
+                if was_visible && self.detached.is_none() {
+                    ui.invoke_return_to_search();
+                }
                 return;
             };
             let count = if tab.split { 2 } else { 1 };
@@ -472,7 +534,7 @@ impl Browser {
         target.set_system_highlight_ink(source.get_system_highlight_ink());
         browser.add_tab(&new, tab);
         self.present(ui, None);
-        show_window(&new);
+        browser.show_window(&new);
         new.invoke_focus_list();
         DETACHED.with_borrow_mut(|windows| {
             windows.insert(id, new);
@@ -566,19 +628,6 @@ impl Browser {
                 ui.set_session_message(message.into());
             });
         });
-    }
-}
-
-fn show_window(ui: &WorkspaceWindow) {
-    if let Err(error) = ui.show() {
-        tracing::error!(%error, "Could not show the browsing workspace");
-    } else if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
-        unsafe {
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
-            SetForegroundWindow(hwnd);
-        }
     }
 }
 

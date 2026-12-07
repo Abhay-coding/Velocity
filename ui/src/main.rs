@@ -492,8 +492,14 @@ fn main() -> VelocityResult<()> {
     let session_search = ui.as_weak();
     ui.on_show_browsing_workspace(move || {
         if let (Some(window), Some(search)) = (session_window.upgrade(), session_search.upgrade()) {
-            session_browser.show_sessions(&window, search.get_dark());
+            if session_browser.show_sessions(&window, search.get_dark(), search.get_query_text().as_str()) {
+                let _ = search.hide();
+            }
         }
+    });
+    let compact = ui.as_weak();
+    workspace_window.on_return_to_search(move || {
+        if let Some(compact) = compact.upgrade() { show_window(compact); }
     });
     let browser_state = state.clone();
     let browser_window = workspace_window.as_weak();
@@ -506,7 +512,7 @@ fn main() -> VelocityResult<()> {
                 .and_then(|_| state.paths.get(index)).cloned()
         };
         if let (Some(path), Some(window), Some(search)) = (path, browser_window.upgrade(), browser_search.upgrade()) {
-            browser.open_tab(&window, path, search.get_dark());
+            if browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
         }
     });
     ui.set_preview_enabled(config.ui.preview_enabled);
