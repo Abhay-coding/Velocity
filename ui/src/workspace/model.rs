@@ -29,6 +29,7 @@ pub(super) struct ReadKey {
 pub(super) enum Location {
     Folder { path: PathBuf },
     Indexed,
+    Computer,
 }
 
 impl Location {
@@ -38,7 +39,51 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed => None,
+            Self::Indexed | Self::Computer => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ViewMode {
+    #[default]
+    Details,
+    Grid,
+    Compact,
+    Columns,
+}
+
+#[derive(Clone, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SortBy {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Type,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct ViewSettings {
+    pub mode: ViewMode,
+    pub sort: SortBy,
+    pub grouped: bool,
+    pub date: bool,
+    pub size: bool,
+    pub kind: bool,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            mode: ViewMode::Details,
+            sort: SortBy::Name,
+            grouped: false,
+            date: true,
+            size: true,
+            kind: false,
         }
     }
 }
@@ -47,17 +92,22 @@ pub(super) struct ReadRequest {
     pub key: ReadKey,
     pub view: Visit,
     pub descending: bool,
+    pub layout: ViewSettings,
     pub cancelled: Arc<AtomicBool>,
 }
 
 pub(super) struct Entry {
     pub path: PathBuf,
     pub row: WorkspaceRow,
+    pub shell: bool,
+    pub modified: Option<u64>,
+    pub size: Option<u64>,
 }
 
 pub(super) struct Listing {
     pub entries: Vec<Entry>,
     pub partial: bool,
+    pub siblings: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,6 +139,8 @@ pub(super) struct PaneSnapshot {
     pub history: Vec<Visit>,
     pub current: usize,
     pub descending: bool,
+    #[serde(default)]
+    pub layout: ViewSettings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,7 +165,9 @@ pub(super) struct Pane {
     history: Vec<Visit>,
     current: usize,
     pub descending: bool,
+    pub layout: ViewSettings,
     pub entries: Vec<Entry>,
+    pub siblings: Vec<Entry>,
     pub partial: bool,
     pub problem: String,
 }
@@ -129,7 +183,9 @@ impl Pane {
             history: snapshot.history,
             current: snapshot.current,
             descending: snapshot.descending,
+            layout: snapshot.layout,
             entries: vec![],
+            siblings: vec![],
             partial: false,
             problem: String::new(),
         }
@@ -140,6 +196,7 @@ impl Pane {
             history: self.history.clone(),
             current: self.current,
             descending: self.descending,
+            layout: self.layout.clone(),
         }
     }
 
@@ -218,7 +275,10 @@ impl Pane {
     }
 
     pub fn visit(&mut self, path: PathBuf) {
-        let location = Location::folder(path);
+        self.visit_location(Location::folder(path));
+    }
+
+    pub fn visit_location(&mut self, location: Location) {
         if self.view().location != location
             || !self.view().query.is_empty()
             || self.view().recursive
@@ -275,6 +335,7 @@ impl Pane {
         self.generation += 1;
         if !preserve {
             self.entries.clear();
+            self.siblings.clear();
         }
         self.problem.clear();
         self.partial = false;
@@ -284,6 +345,7 @@ impl Pane {
             key: self.key(tab),
             view: self.view().clone(),
             descending: self.descending,
+            layout: self.layout.clone(),
             cancelled,
         }
     }
@@ -331,6 +393,7 @@ impl TabSnapshot {
                 history: vec![Visit::new(location)],
                 current: 0,
                 descending: false,
+                layout: ViewSettings::default(),
             }],
             split: false,
             active: 0,
@@ -474,6 +537,7 @@ impl Workspace {
         match listing {
             Ok(listing) => {
                 pane.entries = listing.entries;
+                pane.siblings = listing.siblings;
                 pane.partial = listing.partial;
             }
             Err(error) => {
@@ -496,6 +560,7 @@ mod tests {
         Ok(Listing {
             entries: Vec::new(),
             partial: false,
+            siblings: Vec::new(),
         })
     }
 
@@ -537,11 +602,16 @@ mod tests {
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    if request.view.location == Location::Computer {
+        return super::places::computer(request);
+    }
     let root = request
         .view
         .location
         .path()
         .ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(feature = "desktop-acceptance")]
+    crate::desktop_acceptance::hold_slow_listing(root, &request.cancelled);
     let mut entries = Vec::new();
     let mut partial = false;
     let mut pending = vec![root.to_path_buf()];
@@ -617,11 +687,80 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
             ));
         }
     }
-    sort(&mut entries, request.descending);
-    Ok(Listing { entries, partial })
+    sort(&mut entries, request.descending, &request.layout);
+    let siblings = if request.layout.mode == ViewMode::Columns {
+        root.parent()
+            .filter(|path| path.is_absolute())
+            .and_then(|parent| {
+                let request = ReadRequest {
+                    key: request.key,
+                    view: Visit::new(Location::folder(parent.to_path_buf())),
+                    descending: false,
+                    layout: ViewSettings::default(),
+                    cancelled: request.cancelled.clone(),
+                };
+                list(&request).ok().map(|listing| {
+                    listing
+                        .entries
+                        .into_iter()
+                        .filter(|entry| entry.row.folder)
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    Ok(Listing {
+        entries,
+        partial,
+        siblings,
+    })
 }
 
-pub(super) fn indexed(results: SearchResults, descending: bool) -> Listing {
+pub(super) fn folder_size(root: &Path) -> io::Result<(u64, bool)> {
+    if fs::symlink_metadata(root)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok((0, true));
+    }
+    let mut pending = vec![root.to_path_buf()];
+    let mut bytes = 0u64;
+    let mut count = 0;
+    let mut partial = false;
+    while let Some(folder) = pending.pop() {
+        let children = match fs::read_dir(&folder) {
+            Ok(children) => children,
+            Err(error) if folder == root => return Err(error),
+            Err(_) => {
+                partial = true;
+                continue;
+            }
+        };
+        for item in children {
+            count += 1;
+            if count > 100_000 {
+                return Ok((bytes, true));
+            }
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let Ok(metadata) = item.metadata() else {
+                partial = true;
+                continue;
+            };
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                partial = true;
+            } else if metadata.is_dir() {
+                pending.push(item.path());
+            } else {
+                bytes = bytes.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok((bytes, partial))
+}
+
+pub(super) fn indexed(results: SearchResults, descending: bool, layout: &ViewSettings) -> Listing {
     let mut entries: Vec<_> = results
         .results
         .into_iter()
@@ -637,14 +776,15 @@ pub(super) fn indexed(results: SearchResults, descending: bool) -> Listing {
             )
         })
         .collect();
-    sort(&mut entries, descending);
+    sort(&mut entries, descending, layout);
     Listing {
         entries,
         partial: results.partial,
+        siblings: vec![],
     }
 }
 
-fn entry(
+pub(super) fn entry(
     path: PathBuf,
     name: String,
     folder: bool,
@@ -652,7 +792,17 @@ fn entry(
     modified: Option<u64>,
     show_parent: bool,
 ) -> Entry {
+    let kind = if folder {
+        "Folder".into()
+    } else {
+        path.extension()
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| format!("{} file", ext.to_string_lossy().to_uppercase()))
+            .unwrap_or_else(|| "File".into())
+    };
     let row = WorkspaceRow {
+        kind: kind.into(),
+        group: "".into(),
         marked: false,
         name: name.into(),
         folder,
@@ -668,14 +818,48 @@ fn entry(
             "".into()
         },
     };
-    Entry { path, row }
+    Entry {
+        path,
+        row,
+        size,
+        modified,
+        shell: false,
+    }
 }
 
-fn sort(entries: &mut [Entry], descending: bool) {
-    entries.sort_by_cached_key(|entry| (!entry.row.folder, entry.row.name.to_lowercase()));
+pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSettings) {
+    let key = |entry: &Entry| {
+        let kind = entry.row.kind.to_lowercase();
+        let group = if layout.grouped {
+            kind.clone()
+        } else {
+            String::new()
+        };
+        let name = entry.row.name.to_lowercase();
+        let (number, text) = match layout.sort {
+            SortBy::Modified => (entry.modified, name.clone()),
+            SortBy::Size => (entry.size, name.clone()),
+            SortBy::Type => (None, kind),
+            SortBy::Name => (None, name.clone()),
+        };
+        (!entry.row.folder, group, number, text, name)
+    };
+    use std::cmp::Reverse;
     if descending {
-        let files = entries.partition_point(|entry| entry.row.folder);
-        entries[..files].reverse();
-        entries[files..].reverse();
+        entries.sort_by_cached_key(|entry| {
+            let (file, group, number, text, name) = key(entry);
+            (file, group, Reverse(number), Reverse(text), Reverse(name))
+        });
+    } else {
+        entries.sort_by_cached_key(key);
+    }
+    if layout.grouped {
+        let mut last = None;
+        for entry in entries {
+            if last.as_ref() != Some(&entry.row.kind) {
+                entry.row.group = entry.row.kind.clone();
+                last = Some(entry.row.kind.clone());
+            }
+        }
     }
 }

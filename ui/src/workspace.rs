@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use tokio::{runtime::Handle, sync::Semaphore};
 use velocity_core::{
     config::SearchPlacement,
@@ -24,14 +24,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     commands::{self, Action, Commands, Context, Target},
-    open_path, OpenError, Theme, WorkspaceCrumb, WorkspacePane, WorkspaceTab, WorkspaceWindow,
+    open_path, shell_open, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
+    WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
 mod dock;
 mod model;
+mod places;
 mod sessions;
-use model::{Location, Pane, ReadRequest, TabSnapshot, Workspace};
+mod thumbnails;
+use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
 use sessions::Sessions;
+
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) use thumbnails::REQUESTS as THUMBNAIL_REQUESTS;
 
 thread_local! {
     static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
@@ -49,6 +55,7 @@ struct Services {
     index_revision: AtomicU64,
     sessions: Sessions,
     preview: (bool, u64),
+    history_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -59,6 +66,8 @@ pub(crate) struct Browser {
     positioned: Arc<AtomicBool>,
     commands: Commands,
     dock: dock::Dock,
+    places: Arc<Mutex<Vec<places::Place>>>,
+    thumbnails: thumbnails::Thumbnails,
 }
 
 impl Browser {
@@ -77,6 +86,9 @@ impl Browser {
                 index,
                 index_revision: AtomicU64::new(0),
                 slots: Arc::new(Semaphore::new(4)),
+                history_path: path
+                    .as_ref()
+                    .map(|file| file.with_file_name("history.toml")),
                 sessions: Sessions::new(path),
                 preview,
             }),
@@ -95,6 +107,8 @@ impl Browser {
         let browser = Self {
             state: Arc::default(),
             dock: dock::Dock::new(services.preview.1),
+            thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            places: Arc::default(),
             services,
             detached,
             positioned: Arc::default(),
@@ -195,6 +209,7 @@ impl Browser {
                 SetForegroundWindow(hwnd);
             }
         }
+        self.refresh_places(ui);
         true
     }
 
@@ -223,6 +238,7 @@ impl Browser {
     }
 
     fn present(&self, ui: &WorkspaceWindow, refresh: Option<usize>) {
+        ui.set_action_notice("".into());
         let mut requests = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
@@ -275,6 +291,7 @@ impl Browser {
                     Ok(model::Listing {
                         entries: vec![],
                         partial: false,
+                        siblings: vec![],
                     })
                 } else {
                     services
@@ -287,7 +304,7 @@ impl Browser {
                             kind: SearchKind::All,
                         })
                         .await
-                        .map(|results| model::indexed(results, request.descending))
+                        .map(|results| model::indexed(results, request.descending, &request.layout))
                         .map_err(io::Error::other)
                 }
             } else {
@@ -482,8 +499,73 @@ impl Browser {
         });
         handle!(on_change_sort, |this, ui| {
             this.navigate(&ui, |pane| {
-                pane.descending = !pane.descending;
+                if pane.layout.sort == SortBy::Name {
+                    pane.descending = !pane.descending;
+                } else {
+                    pane.layout.sort = SortBy::Name;
+                    pane.descending = false;
+                }
                 true
+            });
+        });
+        handle!(on_open_place, |this, ui, index| {
+            this.open_place(&ui, index as usize);
+        });
+        handle!(on_change_view, |this, ui, setting, value| {
+            this.navigate(&ui, |pane| {
+                match setting {
+                    0 => {
+                        pane.layout.mode = match value {
+                            1 => ViewMode::Grid,
+                            2 => ViewMode::Compact,
+                            3 => ViewMode::Columns,
+                            _ => ViewMode::Details,
+                        };
+                        pane.set_scroll(0.);
+                    }
+                    1 => {
+                        let sort = match value {
+                            1 => SortBy::Modified,
+                            2 => SortBy::Size,
+                            3 => SortBy::Type,
+                            _ => SortBy::Name,
+                        };
+                        if pane.layout.sort == sort {
+                            pane.descending = !pane.descending;
+                        } else {
+                            pane.layout.sort = sort;
+                            pane.descending = false;
+                        }
+                    }
+                    2 => pane.layout.grouped = value != 0,
+                    3 => pane.layout.date = value != 0,
+                    4 => pane.layout.size = value != 0,
+                    5 => pane.layout.kind = value != 0,
+                    _ => return false,
+                }
+                true
+            });
+        });
+        handle!(on_open_sibling, |this, ui, slot, index| {
+            ui.invoke_activate_pane(slot);
+            this.navigate(&ui, |pane| {
+                let Some(entry) = pane.siblings.get(index as usize) else {
+                    return false;
+                };
+                pane.visit(entry.path.clone());
+                true
+            });
+        });
+        handle!(on_request_thumbnails, |this, ui, slot, first, end| {
+            let slot = slot as usize;
+            let token = this.thumbnails.supersede(slot);
+            let weak = ui.as_weak();
+            let browser = this.clone();
+            // Layout can emit these callbacks while publishing a pane model.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    browser.request_thumbnails(&ui, slot, first as usize, end as usize, token);
+                }
             });
         });
         handle!(on_apply_filter, |this, ui, query, recursive| {
@@ -559,6 +641,107 @@ impl Browser {
         }
     }
 
+    fn refresh_places(&self, ui: &WorkspaceWindow) {
+        let (weak, state, history) = (
+            ui.as_weak(),
+            self.places.clone(),
+            self.services.history_path.clone(),
+        );
+        self.services.runtime.spawn_blocking(move || {
+            let places = places::list(history.as_deref());
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let rows = places
+                    .iter()
+                    .map(|place| WorkspacePlace {
+                        name: place.name.as_str().into(),
+                        glyph: place.glyph.as_str().into(),
+                    })
+                    .collect::<Vec<_>>();
+                *state.lock().unwrap() = places;
+                ui.set_places(ModelRc::new(VecModel::from(rows)));
+            });
+        });
+    }
+
+    fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
+        let place = self.places.lock().unwrap().get(index).cloned();
+        let Some(place) = place else { return };
+        match place.destination {
+            places::Destination::Folder(path) => {
+                self.navigate(ui, |pane| {
+                    pane.visit(path);
+                    true
+                });
+            }
+            places::Destination::Computer => {
+                self.navigate(ui, |pane| {
+                    pane.visit_location(Location::Computer);
+                    true
+                });
+            }
+            places::Destination::Shell(target) => self.open_shell_item(ui, PathBuf::from(target)),
+        }
+    }
+
+    fn request_thumbnails(
+        &self,
+        ui: &WorkspaceWindow,
+        slot: usize,
+        first: usize,
+        end: usize,
+        token: Arc<AtomicBool>,
+    ) {
+        if token.load(Ordering::Acquire) || first >= end {
+            return;
+        }
+        let pane_ui = if slot == 0 {
+            ui.get_first()
+        } else {
+            ui.get_second()
+        };
+        let state = self.state.lock().unwrap();
+        let Some(tab) = state.active() else { return };
+        let Some(pane) = tab
+            .panes
+            .get(slot)
+            .filter(|pane| pane.layout.mode == ViewMode::Grid && (slot == 0 || tab.split))
+        else {
+            return;
+        };
+        if pane_ui.revision != revision(pane) {
+            return;
+        }
+        let files = pane
+            .entries
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(end - first)
+            .filter_map(|(index, entry)| {
+                if entry.row.folder
+                    || entry.shell
+                    || pane_ui
+                        .thumbnails
+                        .row_data(index)
+                        .is_some_and(|image| image.size().width > 0)
+                {
+                    return None;
+                }
+                let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
+                matches!(extension.as_str(), "png" | "jpeg" | "jpg" | "bmp" | "webp")
+                    .then(|| (index, entry.path.clone()))
+            })
+            .collect();
+        self.thumbnails.load(
+            ui,
+            slot,
+            pane_ui.revision,
+            files,
+            token,
+            &self.services.runtime,
+        );
+    }
+
     fn wire_commands(&self, ui: &WorkspaceWindow) {
         let state = self.state.clone();
         let this = self.clone();
@@ -573,13 +756,20 @@ impl Browser {
                     split: tab.is_some_and(|tab| tab.split),
                     files: tab.is_some_and(|tab| {
                         let pane = tab.active();
-                        pane.selected().is_some()
+                        pane.selected()
+                            .is_some_and(|index| !pane.entries[index].shell)
                             || pane
                                 .entries
                                 .iter()
                                 .any(|entry| pane.view().marks.contains(&entry.path))
                     }),
                     preview: ui.get_preview_enabled(),
+                    folder: tab.is_some_and(|tab| {
+                        let pane = tab.active();
+                        pane.selected().is_some_and(|index| {
+                            pane.entries[index].row.folder && !pane.entries[index].shell
+                        })
+                    }),
                     tabs: state
                         .tabs
                         .iter()
@@ -615,6 +805,7 @@ impl Browser {
                     Action::MoveTabLeft => ui.invoke_move_tab(true),
                     Action::MoveTabRight => ui.invoke_move_tab(false),
                     Action::Reveal => ui.invoke_show_other(),
+                    Action::FolderSize => this.measure_folder(ui),
                     Action::CopyPath | Action::CopyName | Action::OpenContaining => {
                         this.file_command(ui, action)
                     }
@@ -631,9 +822,14 @@ impl Browser {
             let pane = tab.active();
             let cursor = pane
                 .selected()
+                .filter(|&index| !pane.entries[index].shell)
                 .map(|index| pane.entries[index].path.as_path());
             let paths = pane.view().marks.paths(
-                |path| pane.entries.iter().any(|entry| entry.path == path),
+                |path| {
+                    pane.entries
+                        .iter()
+                        .any(|entry| !entry.shell && entry.path == path)
+                },
                 cursor,
             );
             (paths, cursor.map(Path::to_path_buf))
@@ -646,6 +842,53 @@ impl Browser {
             if let Some(notice) = commands::file_action(action, paths, cursor) {
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(notice.into()));
             }
+        });
+    }
+
+    fn measure_folder(&self, ui: &WorkspaceWindow) {
+        let target = self.state.lock().unwrap().active().and_then(|tab| {
+            let pane = tab.active();
+            let item = pane.entries.get(pane.selected()?)?;
+            (item.row.folder && !item.shell)
+                .then(|| (pane.key(tab.id), item.path.clone(), item.row.name.clone()))
+        });
+        let Some((key, path, name)) = target else {
+            return;
+        };
+        ui.set_action_notice(format!("Measuring {name}…").into());
+        let (weak, state, slots) = (
+            ui.as_weak(),
+            self.state.clone(),
+            self.services.slots.clone(),
+        );
+        self.services.runtime.spawn(async move {
+            let Ok(slot) = slots.acquire_owned().await else {
+                return;
+            };
+            let result = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                model::folder_size(&path)
+            })
+            .await
+            .unwrap_or_else(|error| Err(io::Error::other(error)));
+            let message = match result {
+                Ok((bytes, partial)) => format!(
+                    "{name} · {}{}",
+                    crate::format_bytes(bytes),
+                    if partial { " · Partial total" } else { "" }
+                ),
+                Err(error) => format!("Could not measure {name} · {error}"),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if state
+                    .lock()
+                    .unwrap()
+                    .active()
+                    .is_some_and(|tab| tab.active().key(tab.id) == key)
+                {
+                    ui.set_action_notice(message.into());
+                }
+            });
         });
     }
 
@@ -674,6 +917,9 @@ impl Browser {
         target.set_system_ink(source.get_system_ink());
         target.set_system_highlight(source.get_system_highlight());
         target.set_system_highlight_ink(source.get_system_highlight_ink());
+        target.set_windows_accent_on_dark(source.get_windows_accent_on_dark());
+        target.set_windows_accent_on_light(source.get_windows_accent_on_light());
+        target.set_windows_accent(source.get_windows_accent());
         browser.add_tab(&new, tab);
         self.present(ui, None);
         browser.show_window(&new);
@@ -688,6 +934,9 @@ impl Browser {
             let tab = state.active_mut().filter(|tab| tab.split)?;
             let pane = tab.active();
             let entry = pane.entries.get(pane.selected()?)?;
+            if entry.shell {
+                return None;
+            }
             let path = entry.path.clone();
             let target = 1 - tab.active;
             let other = &mut tab.panes[target];
@@ -708,11 +957,20 @@ impl Browser {
         let target = self.state.lock().unwrap().active().and_then(|tab| {
             let pane = tab.active();
             let entry = pane.entries.get(index)?;
-            Some((pane.key(tab.id), entry.path.clone(), entry.row.folder))
+            Some((
+                pane.key(tab.id),
+                entry.path.clone(),
+                entry.row.folder,
+                entry.shell,
+            ))
         });
-        let Some((key, path, folder)) = target else {
+        let Some((key, path, folder, shell)) = target else {
             return;
         };
+        if shell {
+            self.open_shell_item(ui, path);
+            return;
+        }
         if folder {
             self.navigate(ui, |pane| {
                 pane.visit(path);
@@ -745,6 +1003,19 @@ impl Browser {
         });
     }
 
+    fn open_shell_item(&self, ui: &WorkspaceWindow, target: PathBuf) {
+        let weak = ui.as_weak();
+        self.services.runtime.spawn_blocking(move || {
+            if let Err(error) = with_apartment(|| shell_open(target.as_os_str())) {
+                let message = match error {
+                    OpenError::Missing => "This Windows location is unavailable".into(),
+                    OpenError::Other(message) => message,
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(message.into()));
+            }
+        });
+    }
+
     fn problem(&self, ui: &WorkspaceWindow, problem: String) {
         if let Some(tab) = self.state.lock().unwrap().active_mut() {
             let slot = tab.active;
@@ -774,9 +1045,13 @@ impl Browser {
 }
 
 pub(crate) fn open_from_worker(path: &Path) -> Result<(), OpenError> {
+    with_apartment(|| open_path(path))
+}
+
+fn with_apartment(action: impl FnOnce() -> Result<(), OpenError>) -> Result<(), OpenError> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
         .map_err(|error| OpenError::Other(error.to_string()))?;
-    let result = open_path(path);
+    let result = action();
     unsafe {
         CoUninitialize();
     }
@@ -804,6 +1079,7 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
                 .into_owned(),
             display(path),
         ),
+        None if visit.location == Location::Computer => ("This PC".into(), "This PC".into()),
         None if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         None => (
             visit.query.clone(),
@@ -871,6 +1147,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let visit = pane.view();
     let scope = match &visit.location {
         Location::Indexed => "Indexed search",
+        Location::Computer => "Drives and devices",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -908,6 +1185,15 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             if count == 1 { "item" } else { "items" }
         )
     };
+    let revision = revision(pane);
+    let images = if pane.layout.mode != ViewMode::Grid {
+        ModelRc::default()
+    } else if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
+    {
+        previous.thumbnails
+    } else {
+        ModelRc::new(VecModel::from(vec![Image::default(); pane.entries.len()]))
+    };
     let model = WorkspacePane {
         location: visit
             .location
@@ -920,10 +1206,45 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         status: status.into(),
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
+        computer: visit.location == Location::Computer,
         recursive: visit.recursive,
         loading: pane.loading(),
         descending: pane.descending,
         selected: selected.map_or(-1, |index| index as i32),
+        revision,
+        thumbnails: images,
+        view: FolderView {
+            mode: match pane.layout.mode {
+                ViewMode::Details => 0,
+                ViewMode::Grid => 1,
+                ViewMode::Compact => 2,
+                ViewMode::Columns => 3,
+            },
+            sort: match pane.layout.sort {
+                SortBy::Name => 0,
+                SortBy::Modified => 1,
+                SortBy::Size => 2,
+                SortBy::Type => 3,
+            },
+            grouped: pane.layout.grouped,
+            date: pane.layout.date,
+            size: pane.layout.size,
+            kind: pane.layout.kind,
+        },
+        siblings: if rows_changed {
+            ModelRc::new(VecModel::from(
+                pane.siblings
+                    .iter()
+                    .map(|entry| {
+                        let mut row = entry.row.clone();
+                        row.parent = display(&entry.path).into();
+                        row
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        } else {
+            previous.siblings
+        },
         rows: if rows_changed {
             ModelRc::new(VecModel::from(
                 pane.entries
@@ -952,6 +1273,11 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         };
         ui.invoke_restore_pane_scroll(slot as i32, offset);
     }
+}
+
+fn revision(pane: &Pane) -> slint::SharedString {
+    let key = pane.key(0);
+    format!("{}:{}", key.pane, key.generation).into()
 }
 
 fn show_sessions(ui: &WorkspaceWindow, sessions: &Sessions) {

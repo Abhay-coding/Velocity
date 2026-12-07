@@ -33,11 +33,12 @@ pub(crate) enum Action {
     MoveTabLeft,
     MoveTabRight,
     Reveal,
+    FolderSize,
     Shortcuts,
 }
 
 impl Action {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -57,6 +58,7 @@ impl Action {
         Self::MoveTabLeft,
         Self::MoveTabRight,
         Self::Reveal,
+        Self::FolderSize,
         Self::Shortcuts,
     ];
 
@@ -81,6 +83,7 @@ impl Action {
             Self::MoveTabLeft => "Move tab left",
             Self::MoveTabRight => "Move tab right",
             Self::Reveal => "Show in other pane",
+            Self::FolderSize => "Calculate folder size",
             Self::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -183,6 +186,7 @@ const RESERVED: &[&str] = &[
     "Alt+Right",
     "Alt+Up",
     "F5",
+    "F9",
     "Alt+F4",
     "Alt+Space",
 ];
@@ -234,6 +238,7 @@ pub(crate) struct Context {
     pub split: bool,
     pub files: bool,
     pub preview: bool,
+    pub folder: bool,
     pub tabs: Vec<(i32, String, String)>,
 }
 
@@ -245,6 +250,7 @@ impl Context {
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
             Action::Reveal => self.split && self.files,
+            Action::FolderSize => self.folder,
             action if action.file() => self.files,
             _ => self.workspace,
         }
@@ -320,7 +326,10 @@ impl Palette {
                 .into_iter()
                 .filter(|&action| match menu {
                     Mode::Actions => context.allows(action),
-                    Mode::Files => context.files && action.file(),
+                    Mode::Files => {
+                        (context.files && action.file())
+                            || (context.folder && action == Action::FolderSize)
+                    }
                     _ => action != Action::Shortcuts,
                 })
                 .map(|action| Row {

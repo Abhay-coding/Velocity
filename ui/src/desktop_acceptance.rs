@@ -26,6 +26,7 @@ use velocity_native::FolderProvider;
 use crate::SearchBar;
 
 mod controls;
+pub(crate) use controls::folder_views::{hold_slow_listing, record_workspace_frame};
 mod typing_comparison;
 pub(crate) use controls::{record_launcher, record_open, start_controls};
 pub(crate) use controls::selection_preview::{

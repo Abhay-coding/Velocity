@@ -5,9 +5,9 @@ export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 
-import { Button, Theme } from "theme.slint";
+import { Button, EntryIcon, Theme } from "theme.slint";
 export { Theme } from "theme.slint";
-export { WorkspaceWindow, WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane } from "workspace.slint";
+export { WorkspaceWindow, WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
 component SearchInput inherits Rectangle {
     in-out property <string> text <=> field.text;
@@ -218,18 +218,6 @@ struct CalendarDay {
 }
 
 struct CalendarWeek { days: [CalendarDay] }
-
-component EntryIcon inherits Path {
-    in property <bool> folder;
-    in property <color> tint;
-    width: 18px;
-    height: 18px;
-    stroke: tint; stroke-width: 1.5px;
-    viewbox-width: 20; viewbox-height: 20;
-    commands: folder
-        ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
-        : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
-}
 
 export component SearchBar inherits Window {
     title: "Velocity Search";

@@ -7,13 +7,16 @@ export global Theme {
     in property <color> system-ink: white;
     in property <color> system-highlight: yellow;
     in property <color> system-highlight-ink: black;
+    in property <bool> windows-accent;
+    in property <color> windows-accent-on-dark: #88bdf2;
+    in property <color> windows-accent-on-light: #285b87;
     out property <color> canvas: high-contrast ? system-canvas : dark ? #151f29 : #f1f5f8;
     out property <color> surface: high-contrast ? system-canvas : dark ? #1e2b37 : #fbfdff;
     out property <color> hover: high-contrast ? system-canvas : dark ? #283a49 : #e6eff7;
     out property <color> line: high-contrast ? system-ink : dark ? #384959 : #d0dde7;
     out property <color> ink: high-contrast ? system-ink : dark ? #edf5fb : #192d3d;
     out property <color> muted: high-contrast ? system-ink : dark ? #b2c6d8 : #485f73;
-    out property <color> accent: high-contrast ? system-highlight : dark ? #88bdf2 : #285b87;
+    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #88bdf2 : #285b87;
     out property <color> action-hover: high-contrast ? system-highlight : dark ? #bdddfc : #204c72;
     out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #151f29 : #ffffff;
     out property <color> selection: high-contrast ? system-highlight : dark ? #384959 : #dcecfb;
@@ -89,4 +92,16 @@ export component Button inherits Rectangle {
             return reject;
         }
     }
+}
+
+export component EntryIcon inherits Path {
+    in property <bool> folder;
+    in property <color> tint;
+    width: 18px;
+    height: 18px;
+    stroke: tint; stroke-width: 1.5px;
+    viewbox-width: 20; viewbox-height: 20;
+    commands: folder
+        ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
+        : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
 }

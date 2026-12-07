@@ -267,7 +267,7 @@ async fn verify_workspace(
     Ok(())
 }
 
-async fn wait(
+pub(super) async fn wait(
     ui: &Weak<WorkspaceWindow>,
     what: &str,
     test: impl Fn(&WorkspaceWindow) -> bool + Send + Sync + 'static,

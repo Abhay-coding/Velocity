@@ -102,7 +102,13 @@ fn valid(snapshot: &Snapshot) -> bool {
                     pane.current < pane.history.len()
                         && pane.history.iter().all(|visit| {
                             visit.location.path().is_none_or(Path::is_absolute)
-                                && visit.selected.as_deref().is_none_or(Path::is_absolute)
+                                && visit.selected.as_deref().is_none_or(|path| {
+                                    path.is_absolute()
+                                        || (visit.location == super::model::Location::Computer
+                                            && path
+                                                .to_str()
+                                                .is_some_and(|name| name.starts_with("shell:")))
+                                })
                                 && visit.scroll.is_finite()
                         })
                 })

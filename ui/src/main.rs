@@ -458,6 +458,12 @@ fn main() -> VelocityResult<()> {
         .build()?;
     let ui = SearchBar::new()?;
     let workspace_window = WorkspaceWindow::new()?;
+    #[cfg(feature = "desktop-acceptance")]
+    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
+        workspace_window.window().set_rendering_notifier(|state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) { desktop_acceptance::record_workspace_frame(); }
+        }).map_err(|err| VelocityError::Config(format!("Workspace acceptance requires paint notifications: {err:?}")))?;
+    }
     let command_settings = (!temporary).then(|| folder_setup::settings_path("command-shortcuts.toml")).transpose()?;
     let commands = commands::Commands::new(command_settings);
     let command_hotkey = commands.clone();

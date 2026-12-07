@@ -1,4 +1,11 @@
-param([switch]$DefaultHotkey, [switch]$PhysicalHotkey, [string]$SavedShortcut, [switch]$Accessibility)
+param(
+    [switch]$DefaultHotkey,
+    [switch]$PhysicalHotkey,
+    [string]$SavedShortcut,
+    [switch]$Accessibility,
+    [switch]$WorkspaceViews,
+    [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
+)
 
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -64,7 +71,7 @@ try {
         for ($index = 1; $index -le 105; $index++) {
             [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
-        for ($index = 0; $index -lt 25000; $index++) {
+        for ($index = 0; !$WorkspaceViews -and $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {
                 $group = Join-Path $reservoir "group-$index"
                 $null = [IO.Directory]::CreateDirectory($group)
@@ -96,9 +103,12 @@ try {
             $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'
             $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = '2'
         }
+        if ($Scale) { $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = $Scale }
+        if ($WorkspaceViews) { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_VIEWS_ONLY'] = '1' }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        foreach ($check in 'desktop controls', 'workspace restart') {
+        $checks = if ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
+        foreach ($check in $checks) {
             if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
             $process = [Diagnostics.Process]::Start($launch)
             $out = $process.StandardOutput.ReadToEndAsync()

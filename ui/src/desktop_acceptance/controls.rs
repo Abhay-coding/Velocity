@@ -42,6 +42,8 @@ pub(super) mod selection_preview;
 mod workspace_browsing;
 #[path = "command_palette.rs"]
 mod command_palette;
+#[path = "folder_views.rs"]
+pub(super) mod folder_views;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -77,6 +79,19 @@ pub(crate) fn start_controls(
         let (search, workspace, stage) = (ui.as_weak(), workspace.as_weak(), PathBuf::from(stage));
         return Ok(Some(runtime.spawn(async move {
             let result = workspace_browsing::verify_restart(&search, &workspace, &stage).await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
+    if std::env::var_os("VELOCITY_WORKSPACE_VIEWS_ONLY").is_some() {
+        let (search, workspace, stage) = (ui.as_weak(), workspace.as_weak(), PathBuf::from(stage));
+        return Ok(Some(runtime.spawn(async move {
+            let result = async {
+                ui_wait(&search, "a ready indexed folder for workspace views", |ui| {
+                    ui.get_coverage().contains("Folder index") && ui.get_coverage().contains("ready")
+                }).await?;
+                folder_views::verify(&search, &workspace, &stage).await
+            }.await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result
         })));
@@ -129,6 +144,7 @@ async fn verify(
     selection_preview::verify(ui, &stage.join("healthy")).await?;
     workspace_browsing::verify(ui, workspace, stage).await?;
     command_palette::verify(ui, workspace, stage).await?;
+    folder_views::verify(ui, workspace, stage).await?;
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")
