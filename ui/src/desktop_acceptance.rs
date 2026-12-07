@@ -28,7 +28,9 @@ use crate::SearchBar;
 mod controls;
 mod typing_comparison;
 pub(crate) use controls::{record_launcher, record_open, start_controls};
-pub(crate) use controls::selection_preview::after_rendering as record_preview_frame;
+pub(crate) use controls::selection_preview::{
+    after_rendering as record_preview_frame, hold_test_video_frame, record_preview_timing,
+};
 
 const PREFIX: &str = "report";
 const SUFFIX: &str = "-needle";

@@ -7,16 +7,17 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use slint::{ComponentHandle, Image, SharedPixelBuffer};
-use tokio::{runtime::Runtime, sync::watch};
+use tokio::{runtime::Runtime, sync::watch, task::JoinSet};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -24,9 +25,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use crate::{format_bytes, format_timestamp, PreviewKind, PreviewView, SearchBar};
 
+mod media;
+
 const TEXT_BYTES: usize = 32 * 1024;
 const TEXT_LINES: usize = 200;
-const IMAGE_BYTES: u64 = 24 * 1024 * 1024;
+const MEDIA_BYTES: u64 = 24 * 1024 * 1024;
+const ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
 const IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 const OFFLINE: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN;
@@ -45,8 +49,17 @@ struct Loaded {
 }
 
 enum Content {
-    Text { excerpt: String, clipped: bool },
+    Text {
+        excerpt: String,
+        clipped: bool,
+    },
     Picture(RgbaImage),
+    Frame(RgbaImage),
+    Listing {
+        entries: String,
+        total: usize,
+        shown: usize,
+    },
     Details(&'static str),
 }
 
@@ -94,8 +107,22 @@ impl Loaded {
                     "".into()
                 };
             }
-            Content::Picture(image) => {
-                view.kind = PreviewKind::Picture;
+            Content::Listing {
+                entries,
+                total,
+                shown,
+            } => {
+                view.kind = PreviewKind::Listing;
+                view.text = entries.into();
+                view.status = format!("ZIP archive · Showing {shown} of {total} entries").into();
+            }
+            Content::Picture(ref image) | Content::Frame(ref image) => {
+                view.kind = if matches!(self.content, Content::Frame(_)) {
+                    view.status = "First video frame".into();
+                    PreviewKind::Frame
+                } else {
+                    PreviewKind::Picture
+                };
                 view.picture = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
                     image.as_raw(),
                     image.width(),
@@ -107,46 +134,134 @@ impl Loaded {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PaintTiming(RefCell<Option<PendingPaint>>);
+
+struct PendingPaint {
+    path: slint::SharedString,
+    started: Instant,
+    trigger: &'static str,
+}
+
+impl PaintTiming {
+    pub(crate) fn after_rendering(&self, ui: &SearchBar) {
+        let mut pending = self.0.borrow_mut();
+        let Some(sample) = pending.as_ref() else {
+            return;
+        };
+        if !ui.get_preview_open()
+            || ui.get_preview_path() != sample.path
+            || ui.get_preview_response_path() != sample.path
+        {
+            return;
+        }
+        let view = ui.get_preview_view();
+        let format = match view.kind {
+            PreviewKind::Text if !view.text.trim().is_empty() => "source_text",
+            PreviewKind::Listing if !view.text.is_empty() => "zip_listing",
+            PreviewKind::Frame => "avi_mjpeg_frame",
+            PreviewKind::Picture => match Path::new(sample.path.as_str())
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "jpg" | "jpeg" => "jpeg_image",
+                "png" => "png_image",
+                "bmp" => "bmp_image",
+                _ => "image",
+            },
+            PreviewKind::Metadata | PreviewKind::Text => "details",
+            _ => return,
+        };
+        let elapsed = sample.started.elapsed();
+        tracing::debug!(
+            format,
+            trigger = sample.trigger,
+            elapsed_us = elapsed.as_micros(),
+            "First preview painted"
+        );
+        #[cfg(feature = "desktop-acceptance")]
+        crate::desktop_acceptance::record_preview_timing(
+            sample.path.as_str(),
+            format,
+            sample.trigger,
+            elapsed,
+        );
+        *pending = None;
+    }
+}
+
 pub(crate) fn connect(
     ui: &SearchBar,
     runtime: &Runtime,
     max_size_mb: u64,
     resolve: impl Fn(i32) -> Option<PathBuf> + 'static,
-) {
+) -> Rc<PaintTiming> {
     let (send, mut receive) = watch::channel::<Option<Arc<Request>>>(None);
     let window = ui.as_weak();
     runtime.spawn(async move {
+        let mut jobs = JoinSet::new();
         while receive.changed().await.is_ok() {
+            while jobs.try_join_next().is_some() {}
+            // Keep a slot available for the next selection while an old decoder finishes.
+            if jobs.len() >= 2 {
+                let _ = jobs.join_next().await;
+            }
             // Keep just the latest selection while keys are repeating.
             tokio::time::sleep(Duration::from_millis(35)).await;
             let request = receive.borrow_and_update().clone();
             let Some(request) = request else { continue };
-            let job = request.clone();
-            let loaded = tokio::task::spawn_blocking(move || {
-                load(&job.path, max_size_mb * 1024 * 1024, &job.cancelled)
-            })
-            .await;
-            let Ok(Some(loaded)) = loaded else { continue };
             if request.cancelled.load(Ordering::Acquire) {
                 continue;
             }
-            let _ = window.upgrade_in_event_loop(move |ui| {
-                if request.cancelled.load(Ordering::Acquire)
-                    || ui.get_preview_path() != request.label.as_str()
-                {
+            let window = window.clone();
+            jobs.spawn_blocking(move || {
+                let Some(loaded) =
+                    load(&request.path, max_size_mb * 1024 * 1024, &request.cancelled)
+                else {
                     return;
-                }
-                ui.set_preview_view(loaded.view());
-                ui.set_preview_response_path(request.label.as_str().into());
+                };
+                let _ = window.upgrade_in_event_loop(move |ui| {
+                    if request.cancelled.load(Ordering::Acquire)
+                        || ui.get_preview_path() != request.label.as_str()
+                    {
+                        return;
+                    }
+                    ui.set_preview_view(loaded.view());
+                    ui.set_preview_response_path(request.label.as_str().into());
+                });
             });
         }
     });
 
+    let timing = Rc::new(PaintTiming::default());
+    let opening = timing.clone();
+    ui.on_preview_opening(move |path| {
+        *opening.0.borrow_mut() = Some(PendingPaint {
+            path,
+            started: Instant::now(),
+            trigger: "open",
+        });
+    });
+    let selection = timing.clone();
     let active = RefCell::new(None::<Arc<AtomicBool>>);
-    let resolve = std::rc::Rc::new(resolve);
+    let resolve = Rc::new(resolve);
     let weak = ui.as_weak();
     ui.on_preview_requested(move |label| {
         let Some(ui) = weak.upgrade() else { return };
+        let mut pending = selection.0.borrow_mut();
+        if !ui.get_preview_open() || label.is_empty() {
+            *pending = None;
+        } else if !pending.as_ref().is_some_and(|sample| sample.path == label) {
+            *pending = Some(PendingPaint {
+                path: label.clone(),
+                started: Instant::now(),
+                trigger: "selection",
+            });
+        }
+        drop(pending);
         if let Some(previous) = active.borrow_mut().take() {
             previous.store(true, Ordering::Release);
         }
@@ -177,6 +292,7 @@ pub(crate) fn connect(
             })));
         });
     });
+    timing
 }
 
 fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
@@ -184,6 +300,16 @@ fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
         return None;
     }
     let result = read_preview(path, max_bytes, cancelled);
+    #[cfg(feature = "desktop-acceptance")]
+    if matches!(
+        &result,
+        Ok(Loaded {
+            content: Content::Frame(_),
+            ..
+        })
+    ) {
+        crate::desktop_acceptance::hold_test_video_frame(path);
+    }
     if cancelled.load(Ordering::Acquire) {
         return None;
     }
@@ -262,6 +388,9 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
         "bmp" => Some(ImageFormat::Bmp),
         _ => None,
     };
+    let is_avi = extension == "avi";
+    let is_zip = extension == "zip";
+    let media = format.is_some() || is_avi || is_zip;
     let text = matches!(
         extension.as_str(),
         "" | "txt"
@@ -292,16 +421,18 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
             | "cs"
             | "sql"
     );
-    if format.is_none() && !text {
+    if !media && !text {
         return detail("Content preview is unavailable for this file type.");
     }
-    let limit = if format.is_some() {
-        IMAGE_BYTES.min(max_bytes)
+    let limit = if is_zip {
+        ARCHIVE_BYTES.min(max_bytes)
+    } else if media {
+        MEDIA_BYTES.min(max_bytes)
     } else {
         TEXT_BYTES as u64
     };
-    if format.is_some() && metadata.len() > limit {
-        return detail("This image exceeds the preview size limit.");
+    if media && metadata.len() > limit {
+        return detail("This file exceeds the preview size limit.");
     }
 
     let mut file = match OpenOptions::new()
@@ -324,13 +455,22 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     if cancelled.load(Ordering::Acquire) {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    if media && bytes.len() as u64 > limit {
+        return detail("This file exceeds the preview size limit.");
+    }
     let content = if let Some(format) = format {
-        if bytes.len() as u64 > limit {
-            return detail("This image exceeds the preview size limit.");
-        }
-        preview_image(bytes, format, cancelled).unwrap_or(Content::Details(
-            "This image is invalid or too large to preview.",
+        preview_image(&bytes, format, cancelled)
+            .map(Content::Picture)
+            .unwrap_or(Content::Details(
+                "This image is invalid or too large to preview.",
+            ))
+    } else if is_avi {
+        media::avi_frame(&bytes, cancelled).unwrap_or(Content::Details(
+            "A Motion JPEG frame could not be read from this AVI.",
         ))
+    } else if is_zip {
+        media::archive_listing(&bytes)
+            .unwrap_or(Content::Details("This ZIP listing could not be read."))
     } else {
         preview_text(&bytes).unwrap_or(Content::Details(
             "This file does not contain supported text.",
@@ -399,7 +539,7 @@ fn preview_text(bytes: &[u8]) -> Option<Content> {
     })
 }
 
-fn preview_image(bytes: Vec<u8>, format: ImageFormat, cancelled: &AtomicBool) -> Option<Content> {
+fn preview_image(bytes: &[u8], format: ImageFormat, cancelled: &AtomicBool) -> Option<RgbaImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
@@ -413,11 +553,11 @@ fn preview_image(bytes: Vec<u8>, format: ImageFormat, cancelled: &AtomicBool) ->
     if cancelled.load(Ordering::Acquire) {
         return None;
     }
-    Some(Content::Picture(if width > 1600 || height > 1200 {
+    Some(if width > 1600 || height > 1200 {
         image.thumbnail(1600, 1200).into_rgba8()
     } else {
         image.into_rgba8()
-    }))
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::{
     fs::{self, OpenOptions},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -24,7 +24,62 @@ static PAINT: Mutex<Paint> = Mutex::new(Paint {
     elapsed: None,
 });
 
+#[derive(Default)]
+struct TimingTrial {
+    samples: Vec<(&'static str, &'static str, Duration)>,
+    video: Option<PathBuf>,
+    stalled: bool,
+    released: bool,
+    finished: bool,
+    stale_frame: bool,
+}
+
+static TRIAL: Mutex<Option<TimingTrial>> = Mutex::new(None);
+static RELEASE: Condvar = Condvar::new();
+
+pub(crate) fn hold_test_video_frame(path: &Path) {
+    let mut state = TRIAL.lock().unwrap();
+    if let Some(trial) = state
+        .as_mut()
+        .filter(|trial| trial.video.as_deref() == Some(path))
+    {
+        trial.stalled = true;
+    } else {
+        return;
+    }
+    // Simulate the tail of a decoder that cannot stop until it returns its frame.
+    let (mut state, _) = RELEASE
+        .wait_timeout_while(state, Duration::from_secs(8), |state| {
+            state.as_ref().is_some_and(|trial| !trial.released)
+        })
+        .unwrap();
+    if let Some(trial) = state.as_mut() {
+        trial.finished = true;
+    }
+}
+
+pub(crate) fn record_preview_timing(
+    path: &str,
+    format: &'static str,
+    trigger: &'static str,
+    elapsed: Duration,
+) {
+    if let Some(trial) = TRIAL.lock().unwrap().as_mut() {
+        if Path::new(path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("phase-six-"))
+        {
+            trial.samples.push((format, trigger, elapsed));
+        }
+    }
+}
+
 pub(crate) fn after_rendering(ui: &SearchBar) {
+    if let Some(trial) = TRIAL.lock().unwrap().as_mut() {
+        if trial.video.is_some() && ui.get_preview_view().kind == PreviewKind::Frame {
+            trial.stale_frame = true;
+        }
+    }
     let mut paint = PAINT.lock().unwrap();
     if let Some((path, started)) = &paint.armed {
         if ui.get_preview_open()
@@ -209,8 +264,199 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     if !take_opened().is_empty() {
         return Err(failure("Enter opened a stale result after deletion"));
     }
+    verify_timing(ui, root).await?;
     on_ui(ui, |ui| ui.invoke_focus_search()).await?;
     on_ui(ui, move |ui| ui.window().set_size(original)).await?;
     println!("Preview passed large image, rapid navigation, offline, locked, binary, docked, and removed-file checks");
+    Ok(())
+}
+
+async fn verify_timing(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    use std::io::{Cursor, Write};
+
+    let video = root.join("phase-six-race-01.avi");
+    write_test_video(&video)?;
+    fs::write(
+        root.join("phase-six-race-02.rs"),
+        "fn preview_marker() {}\n",
+    )?;
+    fs::write(root.join("phase-six-video.avi"), fs::read(&video)?)?;
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["src/preview.rs", "README.md"] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .map_err(|error| failure(&error.to_string()))?;
+        archive.write_all(b"A preview lists the name from the ZIP directory")?;
+    }
+    let buffer = archive
+        .finish()
+        .map_err(|error| failure(&error.to_string()))?;
+    fs::write(root.join("phase-six-archive.zip"), buffer.into_inner())?;
+    let picture = image::RgbImage::from_pixel(40, 24, image::Rgb([44, 144, 71]));
+    for extension in ["png", "jpeg", "bmp"] {
+        picture
+            .save(root.join(format!("phase-six-image.{extension}")))
+            .map_err(|error| failure(&error.to_string()))?;
+    }
+
+    *TRIAL.lock().unwrap() = Some(TimingTrial::default());
+    struct ResetTrial;
+    impl Drop for ResetTrial {
+        fn drop(&mut self) {
+            *TRIAL.lock().unwrap() = None;
+            RELEASE.notify_all();
+        }
+    }
+    let _reset = ResetTrial;
+    for (query, format) in [
+        ("phase-six-video.avi", "avi_mjpeg_frame"),
+        ("phase-six-archive.zip", "zip_listing"),
+        ("phase-six-image.png", "png_image"),
+        ("phase-six-image.jpeg", "jpeg_image"),
+        ("phase-six-image.bmp", "bmp_image"),
+        ("phase-six-race-02.rs", "source_text"),
+    ] {
+        open_timed_preview(ui, query, 1).await?;
+        let elapsed = wait_for_sample(ui, format, "open").await?;
+        if format == "zip_listing" {
+            body(ui, PreviewKind::Listing, "src/preview.rs").await?;
+        }
+        println!(
+            "Preview first content format={format}, open_ms={}",
+            elapsed.as_millis()
+        );
+        send_key(ui, Key::Escape).await?;
+    }
+
+    TRIAL.lock().unwrap().as_mut().unwrap().video = Some(video);
+    open_timed_preview(ui, "phase-six-race", 2).await?;
+    ui_wait(ui, "the slow video frame ready to return", |_| {
+        TRIAL.lock().unwrap().as_ref().unwrap().stalled
+    })
+    .await?;
+    send_key(ui, Key::DownArrow).await?;
+    let elapsed = wait_for_sample(ui, "source_text", "selection").await?;
+    body(ui, PreviewKind::Text, "fn preview_marker() {}").await?;
+    {
+        let mut state = TRIAL.lock().unwrap();
+        let trial = state.as_mut().unwrap();
+        if trial.finished {
+            return Err(failure(
+                "Text was painted only after the slow video returned",
+            ));
+        }
+        trial.released = true;
+        RELEASE.notify_all();
+    }
+    ui_wait(ui, "the late video job completing", |_| {
+        TRIAL.lock().unwrap().as_ref().unwrap().finished
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    body(ui, PreviewKind::Text, "fn preview_marker() {}").await?;
+    if TRIAL.lock().unwrap().as_ref().unwrap().stale_frame {
+        return Err(failure("A stale video frame was rendered"));
+    }
+    send_key(ui, Key::Escape).await?;
+    println!(
+        "Source painted {} ms after skipping a slow video with zero stale frames",
+        elapsed.as_millis()
+    );
+    Ok(())
+}
+
+async fn open_timed_preview(
+    ui: &Weak<SearchBar>,
+    query: &'static str,
+    count: usize,
+) -> VelocityResult<()> {
+    search(ui, query).await?;
+    ui_wait(ui, "timing fixture search results", move |ui| {
+        let results = ui.get_search_results();
+        results.row_count() == count
+            && results
+                .row_data(0)
+                .is_some_and(|row| row.name.starts_with(query))
+    })
+    .await?;
+    send_key(ui, Key::UpArrow).await?;
+    send_key(ui, Key::Space).await
+}
+
+async fn wait_for_sample(
+    ui: &Weak<SearchBar>,
+    format: &'static str,
+    trigger: &'static str,
+) -> VelocityResult<Duration> {
+    ui_wait(
+        ui,
+        &format!("first painted {format} from {trigger}"),
+        move |_| {
+            TRIAL
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .samples
+                .iter()
+                .any(|sample| (sample.0, sample.1) == (format, trigger))
+        },
+    )
+    .await?;
+    let mut state = TRIAL.lock().unwrap();
+    let samples = &mut state.as_mut().unwrap().samples;
+    let index = samples
+        .iter()
+        .position(|sample| (sample.0, sample.1) == (format, trigger))
+        .unwrap();
+    Ok(samples.remove(index).2)
+}
+
+fn write_test_video(path: &Path) -> VelocityResult<()> {
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = tag.to_vec();
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        bytes.resize(bytes.len().next_multiple_of(2), 0);
+        bytes
+    }
+    fn list(tag: &[u8; 4], children: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = tag.to_vec();
+        bytes.extend(children.iter().flatten().copied());
+        chunk(b"LIST", &bytes)
+    }
+
+    let frame = image::RgbImage::from_pixel(96, 64, image::Rgb([44, 144, 71]));
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&frame)
+        .map_err(|error| failure(&error.to_string()))?;
+    let main: Vec<_> = [33_333u32, 0, 0, 0, 1, 0, 1, 0, 96, 64, 0, 0, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let mut stream = [0; 56];
+    stream[..8].copy_from_slice(b"vidsMJPG");
+    stream[20..24].copy_from_slice(&1u32.to_le_bytes());
+    stream[24..28].copy_from_slice(&30u32.to_le_bytes());
+    stream[32..36].copy_from_slice(&1u32.to_le_bytes());
+    let mut header = [0; 40];
+    header[..4].copy_from_slice(&40u32.to_le_bytes());
+    header[4..8].copy_from_slice(&96u32.to_le_bytes());
+    header[8..12].copy_from_slice(&64u32.to_le_bytes());
+    header[12..14].copy_from_slice(&1u16.to_le_bytes());
+    header[14..16].copy_from_slice(&24u16.to_le_bytes());
+    header[16..20].copy_from_slice(b"MJPG");
+    let headers = list(
+        b"hdrl",
+        &[
+            chunk(b"avih", &main),
+            list(b"strl", &[chunk(b"strh", &stream), chunk(b"strf", &header)]),
+        ],
+    );
+    let mut payload = b"AVI ".to_vec();
+    payload.extend(headers);
+    payload.extend(list(b"movi", &[chunk(b"00dc", &jpeg)]));
+    fs::write(path, chunk(b"RIFF", &payload))?;
     Ok(())
 }

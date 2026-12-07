@@ -14,6 +14,7 @@ velocity-native = { path = "../native" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
+zip = { version = "9.9.0", default-features = false }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
