@@ -21,6 +21,7 @@ use velocity_core::{
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
+mod archives;
 mod calendar;
 mod commands;
 mod config_recovery;
@@ -472,6 +473,11 @@ fn main() -> VelocityResult<()> {
         .build()?;
     let ui = SearchBar::new()?;
     let workspace_window = WorkspaceWindow::new()?;
+    let archive_settings = (!temporary)
+        .then(|| folder_setup::settings_path("archive-projects.toml"))
+        .transpose()?;
+    archives::initialize(runtime.handle().clone(), archive_settings)
+        .map_err(|error| VelocityError::Config(error.to_string()))?;
     #[cfg(feature = "desktop-acceptance")]
     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
         workspace_window.window().set_rendering_notifier(|state, _| {
@@ -491,6 +497,7 @@ fn main() -> VelocityResult<()> {
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
+        archives::apply_appearance(appearance);
     });
     let workspace_appearance = workspace_window.as_weak();
     ui.on_workspace_theme_changed(move |dark| {
@@ -516,6 +523,12 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
+    let archive_search = ui.as_weak();
+    ui.on_search_archive_members(move || {
+        if let Some(ui) = archive_search.upgrade() {
+            archives::show_projects(ui.get_dark());
+        }
+    });
     let folder_browser = browser.clone();
     let folder_window = workspace_window.as_weak();
     commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), move |search, path| {
@@ -1193,6 +1206,10 @@ fn main() -> VelocityResult<()> {
                     .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
                 {
                     ui.invoke_clear_selection();
+                    return;
+                }
+                if !parent && !directory && archives::supports(&path) {
+                    archives::open(path, ui.get_dark());
                     return;
                 }
                 let target = if parent {

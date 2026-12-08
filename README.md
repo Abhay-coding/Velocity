@@ -94,6 +94,14 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 
 </details>
 
+## Browse archives and search their members
+
+Open an archive from Search or the workspace to browse its folder tree. Use the breadcrumbs to go back, type to filter the current folder, and press <kbd>Space</kbd> to preview a selected text file or image. **Extract file** copies the selected member to a folder you choose, using its filename. Velocity leaves existing files and the source archive in place.
+
+Choose **Archives → Add project folder** to opt a folder into ZIP member search. Results show the archive and member together, such as `release.zip › docs/setup.md`. Open a result to select that member in its archive. Searches and **Refresh** check for added, changed, or deleted ZIPs. Velocity saves the project opt-in locally and keeps member names in memory for the session. **Remove project** turns the search off for that folder.
+
+[Archive format capabilities and limits](docs/archive-capabilities.md)
+
 ## Browse folders in the workspace
 
 Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. Velocity switches from compact search to the workspace and returns to search when you close it. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.

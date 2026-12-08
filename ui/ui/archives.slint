@@ -1,0 +1,190 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Button, EntryIcon, Theme } from "theme.slint";
+import { PreviewContent, PreviewView } from "preview.slint";
+
+export struct ArchiveRow {
+    name: string,
+    note: string,
+    folder: bool,
+}
+
+export component ArchiveWindow inherits Window {
+    title: "Velocity Archives";
+    preferred-width: 880px;
+    preferred-height: 590px;
+    min-width: 530px;
+    min-height: 360px;
+    default-font-family: "Segoe UI";
+    background: Theme.canvas;
+
+    in property <bool> dark: true;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+
+    in property <[ArchiveRow]> rows;
+    in property <[string]> crumbs;
+    in property <[string]> projects;
+    in property <string> location;
+    in property <string> status;
+    in property <bool> busy;
+    in property <bool> browsing;
+    in property <bool> encrypted;
+    in property <bool> can-use-member;
+    in property <bool> show-preview;
+    in property <bool> preview-ready;
+    in property <PreviewView> preview-data;
+    in property <string> preview-name;
+    in-out property <int> selected: -1;
+
+    callback filter(string);
+    callback select-row(int);
+    changed selected => { select-row(selected); }
+    callback enter-row(int);
+    callback choose-crumb(int);
+    callback preview-row(int, string);
+    callback extract-row(int, string);
+    callback choose-project();
+    callback open-project(int);
+    callback remove-project();
+    callback show-projects();
+    callback refresh();
+    callback cancel();
+    callback dismiss-preview();
+
+    public function reset-input() { query.text = ""; password.text = ""; }
+    public function focus-query() { query.focus(); }
+    public function clear-password() { password.text = ""; }
+    public function reveal-selection() { move-selection(selected); list-keys.focus(); }
+    function move-selection(index: int) {
+        selected = clamp(index, 0, rows.length - 1);
+        let y = selected * 39px + members.content-y;
+        if y < 0px { members.content-y -= y; }
+        if y + 39px > members.visible-height { members.content-y -= y + 39px - members.visible-height; }
+    }
+    function keyboard(event: KeyEvent) -> EventResult {
+        if rows.length == 0 { return reject; }
+        if event.text == Key.DownArrow { move-selection(selected + 1); return accept; }
+        if event.text == Key.UpArrow { move-selection(selected - 1); return accept; }
+        if selected >= 0 && event.text == Key.Return { enter-row(selected); return accept; }
+        if selected >= 0 && event.text == Key.Space && browsing && can-use-member && (!encrypted || password.text != "") {
+            preview-row(selected, password.text); return accept;
+        }
+        if show-preview && event.text == Key.Escape { dismiss-preview(); return accept; }
+        return reject;
+    }
+
+    VerticalLayout {
+        padding: 16px; spacing: 9px;
+        HorizontalLayout {
+            spacing: 7px;
+            Text { text: browsing ? "Archive browser" : "Archive search"; color: Theme.ink; font-weight: 700; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
+            if browsing || location != "": Button { text: "Projects"; quiet: true; enabled: !busy; clicked => { show-projects(); } }
+            if location != "": Button { text: "Refresh"; quiet: true; enabled: !busy; clicked => { refresh(); } }
+            if !browsing && location != "": Button { text: "Remove project"; quiet: true; enabled: !busy; clicked => { remove-project(); } }
+            if !browsing && location == "": Button { text: "Add project folder"; primary: true; enabled: !busy; clicked => { choose-project(); } }
+        }
+        if location != "": Text { text: location; color: Theme.muted; overflow: elide; accessible-label: location; }
+        if browsing && crumbs.length > 0: HorizontalLayout {
+            spacing: 4px;
+            for item[i] in crumbs: Button { text: item; compact: true; quiet: true; enabled: !busy; clicked => { choose-crumb(i); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            visible: browsing || location != ""; height: self.visible ? 36px : 0px;
+            spacing: 8px;
+            Rectangle {
+                min-height: 36px; horizontal-stretch: 1; border-radius: 6px;
+                border-width: 1px; border-color: query.has-focus ? Theme.accent : Theme.line;
+                background: Theme.surface;
+                Text { x: 9px; width: parent.width - 18px; height: parent.height; visible: query.text == ""; text: browsing ? "Filter this folder" : "Search ZIP member names"; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                query := TextInput {
+                    x: 9px; width: parent.width - 18px; height: parent.height;
+                    accessible-role: text-input; accessible-label: browsing ? "Filter this folder" : "Search ZIP member names";
+                    color: Theme.ink; vertical-alignment: center; single-line: true;
+                    edited => { if browsing { filter(self.text); } }
+                    accepted => { filter(self.text); }
+                    key-pressed(event) => { if event.text == Key.DownArrow && rows.length > 0 { move-selection(0); list-keys.focus(); return accept; } return reject; }
+                }
+            }
+            if !browsing: Button { text: "Search"; primary: true; clicked => { filter(query.text); } }
+        }
+        list-keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => { return keyboard(event); } }
+        HorizontalLayout {
+            spacing: 10px; vertical-stretch: 1;
+            Rectangle {
+                border-radius: 7px; border-width: 1px; border-color: Theme.line; background: Theme.surface; clip: true;
+                horizontal-stretch: 1; min-width: 0px;
+                if !browsing && location == "": ListView {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    for project[i] in projects: Button {
+                        height: 40px; text: project; quiet: true; align-left: true; fill-width: true;
+                        clicked => { open-project(i); }
+                    }
+                }
+                members := ListView {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    visible: browsing || location != ""; horizontal-scrollbar-policy: always-off;
+                    accessible-label: browsing ? "Archive members" : "Archive search results";
+                    for item[index] in rows: Rectangle {
+                        height: 39px;
+                        background: selected == index ? Theme.selection : pointer.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item;
+                        accessible-label: item.name + ", " + item.note;
+                        accessible-item-selected: selected == index;
+                        accessible-action-default => { selected = index; enter-row(index); }
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 7px;
+                            VerticalLayout { alignment: center; EntryIcon { width: 17px; height: 17px; folder: item.folder; selected: selected == index; } }
+                            Text { text: item.name; color: Theme.ink; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: item.note; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: parent.width * 0.4; }
+                        }
+                        pointer := TouchArea {
+                            clicked => { selected = index; list-keys.focus(); }
+                            double-clicked => { selected = index; enter-row(index); }
+                        }
+                    }
+                }
+                if rows.length == 0 && (browsing || location != "") && !busy: Text {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    text: "No members to show"; color: Theme.muted;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                if !browsing && location == "" && projects.length == 0: Text {
+                    x: 16px; width: parent.width - 32px; height: parent.height; wrap: word-wrap;
+                    text: "Add a project folder to search the names inside its ZIP archives.";
+                    color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            if show-preview: Rectangle {
+                horizontal-stretch: 0; width: 220px;
+                border-color: Theme.line; border-width: 1px; border-radius: 7px; background: Theme.surface; clip: true;
+                VerticalLayout {
+                    padding: 10px; spacing: 8px;
+                    HorizontalLayout {
+                        Text { text: preview-name; color: Theme.ink; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        Button { text: "Close"; quiet: true; clicked => { dismiss-preview(); list-keys.focus(); } }
+                    }
+                    PreviewContent { view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            Text { text: status; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; accessible-live-region: polite; }
+            Rectangle {
+                visible: encrypted && can-use-member;
+                width: self.visible ? 150px : 0px; min-height: self.visible ? 32px : 0px; border-radius: 4px; border-width: 1px; border-color: password.has-focus ? Theme.accent : Theme.line;
+                Text { x: 7px; width: parent.width - 14px; height: parent.height; text: "Archive password"; color: Theme.muted; visible: password.text == "" && !password.has-focus; vertical-alignment: center; }
+                password := TextInput {
+                    x: 7px; width: parent.width - 14px; height: parent.height;
+                    input-type: InputType.password; single-line: true; color: Theme.ink; vertical-alignment: center;
+                    accessible-role: text-input; accessible-label: "Archive password";
+                }
+            }
+            if busy: Button { text: "Cancel"; clicked => { cancel(); } }
+            if browsing && !busy: Button { text: "Preview"; accessible-name: "Preview member, Space"; enabled: can-use-member && (!encrypted || password.text != ""); clicked => { preview-row(selected, password.text); } }
+            if browsing && !busy: Button { text: "Extract file"; primary: true; enabled: can-use-member && (!encrypted || password.text != ""); clicked => { extract-row(selected, password.text); } }
+        }
+    }
+}

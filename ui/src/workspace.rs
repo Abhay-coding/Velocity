@@ -998,6 +998,10 @@ impl Browser {
             });
             return;
         }
+        if crate::archives::supports(&path) {
+            crate::archives::open(path, ui.get_dark());
+            return;
+        }
         let (weak, state) = (ui.as_weak(), self.state.clone());
         self.services.runtime.spawn_blocking(move || {
             let problem = match open_from_worker(&path) {

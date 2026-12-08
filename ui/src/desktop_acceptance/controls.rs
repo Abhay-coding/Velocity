@@ -44,6 +44,8 @@ mod workspace_browsing;
 mod command_palette;
 #[path = "folder_views.rs"]
 pub(super) mod folder_views;
+#[path = "archive_browsing.rs"]
+mod archive_browsing;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -75,6 +77,14 @@ pub(crate) fn start_controls(
     let Some(stage) = std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE") else {
         return Ok(None);
     };
+    if std::env::var_os("VELOCITY_ARCHIVE_ACCEPTANCE").is_some() {
+        let (search, stage) = (ui.as_weak(), PathBuf::from(stage));
+        return Ok(Some(runtime.spawn(async move {
+            let result = archive_browsing::verify(&search, &stage).await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
     if std::env::var_os("VELOCITY_WORKSPACE_RESTART").is_some() {
         let (search, workspace, stage) = (ui.as_weak(), workspace.as_weak(), PathBuf::from(stage));
         return Ok(Some(runtime.spawn(async move {

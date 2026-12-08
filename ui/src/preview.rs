@@ -503,6 +503,23 @@ fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Res
     Ok(bytes)
 }
 
+pub(crate) fn archive_member(name: &str, bytes: &[u8], cancelled: &AtomicBool) -> Loaded {
+    let format = Path::new(name).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+    let image = match format.as_deref() {
+        Some("png") => Some(ImageFormat::Png),
+        Some("jpg" | "jpeg") => Some(ImageFormat::Jpeg),
+        Some("bmp") => Some(ImageFormat::Bmp),
+        Some("webp") => Some(ImageFormat::WebP),
+        _ => None,
+    };
+    let content = if let Some(format) = image {
+        preview_image(bytes, format, cancelled).map(Content::Picture)
+    } else {
+        preview_text(bytes)
+    }.unwrap_or(Content::Details("No supported preview for this member."));
+    Loaded { content, metadata: format_bytes(bytes.len() as u64) }
+}
+
 fn preview_text(bytes: &[u8]) -> Option<Content> {
     let clipped = bytes.len() > TEXT_BYTES;
     let bytes = &bytes[..bytes.len().min(TEXT_BYTES)];

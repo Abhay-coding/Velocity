@@ -4,6 +4,7 @@ param(
     [string]$SavedShortcut,
     [switch]$Accessibility,
     [switch]$WorkspaceViews,
+    [switch]$Archives,
     [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
 )
 
@@ -71,7 +72,7 @@ try {
         for ($index = 1; $index -le 105; $index++) {
             [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
-        for ($index = 0; !$WorkspaceViews -and $index -lt 25000; $index++) {
+        for ($index = 0; !$WorkspaceViews -and !$Archives -and $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {
                 $group = Join-Path $reservoir "group-$index"
                 $null = [IO.Directory]::CreateDirectory($group)
@@ -105,9 +106,10 @@ try {
         }
         if ($Scale) { $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = $Scale }
         if ($WorkspaceViews) { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_VIEWS_ONLY'] = '1' }
+        if ($Archives) { $launch.EnvironmentVariables['VELOCITY_ARCHIVE_ACCEPTANCE'] = '1' }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        $checks = if ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
+        $checks = if ($Archives) { 'archive browsing and project search' } elseif ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
         foreach ($check in $checks) {
             if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
             $process = [Diagnostics.Process]::Start($launch)

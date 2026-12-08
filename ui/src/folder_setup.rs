@@ -140,6 +140,13 @@ pub fn save(path: &Path, settings: &impl Serialize) -> VelocityResult<()> {
 }
 
 pub fn choose(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {
+    choose_titled(window, w!("Choose a folder to search"))
+}
+
+pub(crate) fn choose_titled(
+    window: &slint::Window,
+    title: windows::core::PCWSTR,
+) -> windows::core::Result<Option<PathBuf>> {
     let window = window.window_handle();
     let owner = match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as _),
@@ -160,7 +167,7 @@ pub fn choose(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> 
         let _apartment = Apartment;
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        dialog.SetTitle(w!("Choose a folder to search"))?;
+        dialog.SetTitle(title)?;
         dialog.SetOptions(
             dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
         )?;
