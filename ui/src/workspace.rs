@@ -30,9 +30,11 @@ use crate::{
 
 mod dock;
 mod model;
+mod photos;
 mod places;
 mod sessions;
 mod thumbnails;
+mod transfers;
 use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
 use sessions::Sessions;
 
@@ -56,6 +58,7 @@ struct Services {
     sessions: Sessions,
     preview: (bool, u64),
     history_path: Option<PathBuf>,
+    transfers: Arc<transfers::State>,
 }
 
 #[derive(Clone)]
@@ -92,6 +95,7 @@ impl Browser {
                     .map(|file| file.with_file_name("history.toml")),
                 sessions: Sessions::new(path),
                 preview,
+                transfers: Arc::default(),
             }),
             None,
             commands,
@@ -120,6 +124,7 @@ impl Browser {
         };
         browser.wire(ui);
         browser.wire_commands(ui);
+        browser.wire_transfers(ui);
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
@@ -982,9 +987,10 @@ impl Browser {
                 entry.path.clone(),
                 entry.row.folder,
                 entry.shell,
+                pane.view().location.path().is_some() && !pane.view().recursive,
             ))
         });
-        let Some((key, path, folder, shell)) = target else {
+        let Some((key, path, folder, shell, folder_context)) = target else {
             return;
         };
         if shell {
@@ -1000,6 +1006,19 @@ impl Browser {
         }
         if crate::archives::supports(&path) {
             crate::archives::open(path, ui.get_dark());
+            return;
+        }
+        if folder_context && crate::file_icon_category(&path) == "image" {
+            let runtime = self.services.runtime.clone();
+            let _ = slint::spawn_local(async move {
+                if !photos::open_with_neighbors(&path).await.unwrap_or(false) {
+                    runtime.spawn_blocking(move || {
+                        if let Err(error) = open_from_worker(&path) {
+                            tracing::warn!(?error, "Could not open image");
+                        }
+                    });
+                }
+            });
             return;
         }
         let (weak, state) = (ui.as_weak(), self.state.clone());

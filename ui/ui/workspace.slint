@@ -412,6 +412,12 @@ export component WorkspaceWindow inherits Window {
     in property <PreviewView> preview-data;
     in property <string> preview-name;
     in property <string> action-notice;
+    in property <bool> transfer-busy;
+    in property <bool> can-undo-transfer;
+    in property <bool> can-redo-transfer;
+    in-out property <bool> transfer-panel;
+    in-out property <bool> keep-both;
+    in-out property <int> archive-format;
     in property <[WorkspacePlace]> places;
     property <bool> places-expanded: true;
     property <bool> expand-places-when-narrow;
@@ -469,6 +475,15 @@ export component WorkspaceWindow inherits Window {
     callback go-forward();
     callback go-up();
     callback refresh();
+    callback transfer-selection(bool, bool);
+    callback copy-files();
+    callback paste-files(bool);
+    callback inspect-file(int);
+    callback create-archive(int);
+    callback cancel-transfer();
+    callback reverse-transfer(bool);
+    callback refresh-transfer-state();
+    callback transfer-done();
     callback enter-address(string);
     callback enter-crumb(int);
     callback change-sort();
@@ -802,7 +817,36 @@ export component WorkspaceWindow inherits Window {
                     }
                 }
             }
-            if action-notice != "": Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-live-region: polite; }
+            if transfer-panel: HorizontalLayout {
+                spacing: 5px;
+                Button { text: "Copy across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(false, keep-both); } }
+                Button { text: "Move across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(true, keep-both); } }
+                Button { text: keep-both ? "Keep both" : "Skip conflicts"; accessible-name: "Conflict policy: " + self.text; compact: true; quiet: true; clicked => { keep-both = !keep-both; } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !transfer-busy; clicked => { reverse-transfer(false); } }
+                Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !transfer-busy; clicked => { reverse-transfer(true); } }
+                if transfer-busy: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+            }
+            if transfer-panel: HorizontalLayout {
+                spacing: 5px;
+                Button { text: "Copy files"; compact: true; enabled: !transfer-busy; clicked => { copy-files(); } }
+                Button { text: "Paste files"; compact: true; enabled: !transfer-busy; clicked => { paste-files(keep-both); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Properties"; compact: true; quiet: true; clicked => { inspect-file(0); } }
+                Button { text: "Copy SHA-256"; compact: true; quiet: true; clicked => { inspect-file(1); } }
+                Button { text: "Git status"; compact: true; quiet: true; clicked => { inspect-file(2); } }
+            }
+            if transfer-panel: HorizontalLayout {
+                spacing: 5px;
+                Button { text: archive-format == 0 ? "ZIP" : archive-format == 1 ? "7z" : "tar.zst"; accessible-name: "Archive format: " + self.text; quiet: true; compact: true; clicked => { archive-format = archive-format == 2 ? 0 : archive-format + 1; } }
+                Button { text: "Create archive"; compact: true; enabled: !transfer-busy; clicked => { create-archive(archive-format); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
+                Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => { transfer-panel = !transfer-panel; refresh-transfer-state(); } }
+            }
         }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y; width: parent.width; height: max(0px, parent.height - self.y);

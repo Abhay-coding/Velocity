@@ -26,6 +26,7 @@ mod calendar;
 mod commands;
 mod config_recovery;
 mod desktop_appearance;
+mod file_jobs;
 mod folder_setup;
 mod hotkey;
 mod launcher;
@@ -317,6 +318,7 @@ fn empty_search_scope(status: &NativeStatus) -> String {
     scope
 }
 
+#[derive(Debug)]
 enum OpenError {
     Missing,
     Other(String),
@@ -363,6 +365,14 @@ fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
 }
 
 fn main() -> VelocityResult<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--document-preview-worker")) {
+        let (Some(source), Some(output), None) = (args.next(), args.next(), args.next()) else {
+            return Err(VelocityError::Config("Invalid document preview request".into()));
+        };
+        return preview::run_document_worker(Path::new(&source), Path::new(&output))
+            .map_err(|error| VelocityError::Config(error.to_string()));
+    }
     // Velopack calls these hooks synchronously and continues once we exit.
     // Launching Velocity never checks, downloads or applies a package.
     if matches!(

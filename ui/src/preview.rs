@@ -26,6 +26,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use crate::{format_bytes, format_timestamp, PreviewKind, PreviewView, SearchBar};
 
 mod media;
+mod document;
+pub(crate) use document::worker as run_document_worker;
 
 const TEXT_BYTES: usize = 32 * 1024;
 const TEXT_LINES: usize = 200;
@@ -397,6 +399,12 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     };
     let is_avi = extension == "avi";
     let is_zip = extension == "zip";
+    if matches!(extension.as_str(), "pdf" | "docx" | "pptx" | "xlsx") {
+        return Ok(match document::render(path, &extension, cancelled) {
+            Ok(Some(content)) => Loaded::new(content, Some(&metadata)),
+            _ => Loaded::details("The document preview is unavailable or timed out.", Some(&metadata)),
+        });
+    }
     let media = format.is_some() || is_avi || is_zip;
     let text = matches!(
         extension.as_str(),
@@ -428,15 +436,14 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
             | "cs"
             | "sql"
     );
-    if !media && !text {
-        return detail("Content preview is unavailable for this file type.");
-    }
     let limit = if is_zip {
         ARCHIVE_BYTES.min(max_bytes)
     } else if media {
         MEDIA_BYTES.min(max_bytes)
-    } else {
+    } else if text {
         TEXT_BYTES as u64
+    } else {
+        512
     };
     if media && metadata.len() > limit {
         return detail("This file exceeds the preview size limit.");
@@ -478,12 +485,23 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     } else if is_zip {
         media::archive_listing(&bytes)
             .unwrap_or(Content::Details("This ZIP listing could not be read."))
+    } else if text {
+        preview_text(&bytes).unwrap_or_else(|| hex_preview(&bytes))
     } else {
-        preview_text(&bytes).unwrap_or(Content::Details(
-            "This file does not contain supported text.",
-        ))
+        hex_preview(&bytes)
     };
     Ok(Loaded::new(content, Some(&actual)))
+}
+
+fn hex_preview(bytes: &[u8]) -> Content {
+    use std::fmt::Write;
+    let mut excerpt = String::from("Offset   Hex bytes\n");
+    for (offset, row) in bytes.iter().take(512).copied().collect::<Vec<_>>().chunks(16).enumerate() {
+        let _ = write!(excerpt, "{:06x}   ", offset * 16);
+        for byte in row { let _ = write!(excerpt, "{byte:02x} "); }
+        excerpt.push('\n');
+    }
+    Content::Text { excerpt, clipped: bytes.len() > 512 }
 }
 
 fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {

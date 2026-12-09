@@ -15,6 +15,8 @@ use tokio::runtime::Handle;
 use crate::{folder_setup, ArchiveRow, ArchiveWindow, PreviewKind, PreviewView};
 
 mod member_index;
+mod author;
+pub(crate) use author::create as create_archive;
 mod system_reader;
 mod zip_reader;
 use member_index::{Hit, Index, Projects};
