@@ -1,0 +1,64 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+
+export struct UsageRow {
+    name: string, detail: string, folder: bool, x: float, y: float, width: float, height: float,
+}
+
+export component DiskUsageWindow inherits Window {
+    title: "Velocity Disk Usage";
+    preferred-width: 760px; preferred-height: 560px;
+    min-width: 490px; min-height: 340px;
+    background: Theme.canvas; default-font-family: "Segoe UI";
+    in property <bool> dark: true;
+    in property <bool> busy;
+    in property <bool> can-back;
+    in property <string> path;
+    in property <string> summary;
+    in property <[UsageRow]> tiles;
+    in property <[UsageRow]> rows;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    callback open-child(int);
+    callback open-tile(int);
+    callback back();
+    callback cancel();
+    callback refresh();
+
+    VerticalLayout {
+        padding: 15px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            Button { text: "Back"; compact: true; enabled: can-back; clicked => { back(); } }
+            Text { text: "Disk usage"; color: Theme.ink; font-size: 21px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+            if busy: Button { text: "Cancel"; compact: true; clicked => { cancel(); } }
+            if !busy: Button { text: "Refresh"; compact: true; clicked => { refresh(); } }
+        }
+        Text { text: path; color: Theme.muted; overflow: elide; }
+        if tiles.length > 0: Rectangle {
+            height: 130px; clip: true; background: Theme.surface; border-radius: 5px;
+            for tile[i] in tiles: Rectangle {
+                x: parent.width * tile.x; y: parent.height * tile.y;
+                width: parent.width * tile.width; height: parent.height * tile.height;
+                background: hit.has-hover && tile.folder ? Theme.hover : tile.folder ? Theme.selection : Theme.surface;
+                border-width: 1px; border-color: Theme.line; clip: true;
+                Text { x: 5px; width: parent.width - 10px; height: parent.height; text: tile.name; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+                hit := TouchArea { enabled: tile.folder; clicked => { open-tile(i); } }
+            }
+        }
+        ListView {
+            vertical-stretch: 1; accessible-label: "Items by allocated size";
+            for row[i] in rows: Rectangle {
+                height: 36px; background: Theme.surface;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px; spacing: 5px;
+                    Text { text: row.name; color: Theme.ink; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: row.detail; color: Theme.muted; vertical-alignment: center; }
+                    if row.folder: Button { text: "Inspect"; accessible-name: "Inspect " + row.name; compact: true; quiet: true; clicked => { open-child(i); } }
+                }
+            }
+        }
+        Text { text: summary; color: Theme.muted; wrap: word-wrap; accessible-live-region: polite; }
+    }
+}

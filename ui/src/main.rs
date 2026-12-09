@@ -26,6 +26,8 @@ mod calendar;
 mod commands;
 mod config_recovery;
 mod desktop_appearance;
+mod disk_usage;
+mod downloads;
 mod file_jobs;
 mod folder_setup;
 mod hotkey;
@@ -37,6 +39,7 @@ mod preview;
 mod project_search;
 mod query_help;
 mod quick_access;
+mod shelf;
 mod window_placement;
 mod workspace;
 
@@ -488,6 +491,17 @@ fn main() -> VelocityResult<()> {
         .transpose()?;
     archives::initialize(runtime.handle().clone(), archive_settings)
         .map_err(|error| VelocityError::Config(error.to_string()))?;
+    let shelf_settings = (!temporary)
+        .then(|| folder_setup::settings_path("shelf.toml"))
+        .transpose()?;
+    shelf::initialize(runtime.handle().clone(), shelf_settings)
+        .map_err(|error| VelocityError::Config(error.to_string()))?;
+    let download_settings = (!temporary)
+        .then(|| folder_setup::settings_path("download-reminders.toml"))
+        .transpose()?;
+    downloads::initialize(runtime.handle().clone(), download_settings)
+        .map_err(|error| VelocityError::Config(error.to_string()))?;
+    disk_usage::initialize(runtime.handle().clone())?;
     #[cfg(feature = "desktop-acceptance")]
     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
         workspace_window.window().set_rendering_notifier(|state, _| {
@@ -500,6 +514,7 @@ fn main() -> VelocityResult<()> {
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
     let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
+    browser.record_archive_extractions();
     let indexed_workspace = browser.clone();
     let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
@@ -1314,7 +1329,9 @@ fn main() -> VelocityResult<()> {
     let theme = MenuItem::new("Toggle light / dark", true, None);
     let quit = MenuItem::new("Quit Velocity Search", true, None);
     let shortcut = MenuItem::new("Change shortcut", true, None);
-    for item in [&show, &theme, &quit, &shortcut] {
+    let downloads = MenuItem::new("Downloads reminders", true, None);
+    downloads::bind_tray(downloads.clone());
+    for item in [&show, &theme, &quit, &shortcut, &downloads] {
         menu.append(item)
             .map_err(|err| VelocityError::Config(err.to_string()))?;
     }
@@ -1343,6 +1360,7 @@ fn main() -> VelocityResult<()> {
     let weak = ui.as_weak();
     let (show_id, theme_id, quit_id) = (show.id().clone(), theme.id().clone(), quit.id().clone());
     let shortcut_id = shortcut.id().clone();
+    let downloads_id = downloads.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
             let _ = slint::invoke_from_event_loop(|| {
@@ -1352,6 +1370,8 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(show_window);
         } else if event.id == theme_id {
             let _ = weak.upgrade_in_event_loop(|ui| ui.set_dark(!ui.get_dark()));
+        } else if event.id == downloads_id {
+            let _ = weak.upgrade_in_event_loop(|ui| downloads::show(ui.get_dark()));
         } else if event.id == shortcut_id {
             let _ = weak.upgrade_in_event_loop(|ui| {
                 show_window(ui.clone_strong());

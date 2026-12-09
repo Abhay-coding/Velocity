@@ -413,11 +413,23 @@ export component WorkspaceWindow inherits Window {
     in property <string> preview-name;
     in property <string> action-notice;
     in property <bool> transfer-busy;
+    in property <bool> transfer-paused;
+    in property <bool> can-pause-transfer;
+    in-out property <bool> verify-copy;
     in property <bool> can-undo-transfer;
     in property <bool> can-redo-transfer;
     in-out property <bool> transfer-panel;
     in-out property <bool> keep-both;
     in-out property <int> archive-format;
+    in-out property <bool> confirm-recycle;
+    in-out property <bool> edit-filename;
+    in-out property <bool> edit-zip;
+    in-out property <bool> organize-panel;
+    in-out property <bool> more-file-tools;
+    in-out property <int> organizer-field: 1;
+    in property <[string]> rename-plan;
+    changed selected-row => { confirm-recycle = false; }
+    changed active-pane => { confirm-recycle = false; }
     in property <[WorkspacePlace]> places;
     property <bool> places-expanded: true;
     property <bool> expand-places-when-narrow;
@@ -479,8 +491,18 @@ export component WorkspaceWindow inherits Window {
     callback copy-files();
     callback paste-files(bool);
     callback inspect-file(int);
+    callback show-disk-usage();
     callback create-archive(int);
+    callback append-zip(string);
+    callback rename-selection(string);
+    callback plan-rename(string);
+    callback plan-organize(int, string);
+    callback apply-rename(bool);
+    callback duplicate-selection();
+    callback recycle-selection();
+    callback paste-text-file();
     callback cancel-transfer();
+    callback pause-transfer();
     callback reverse-transfer(bool);
     callback refresh-transfer-state();
     callback transfer-done();
@@ -823,6 +845,8 @@ export component WorkspaceWindow inherits Window {
                 Button { text: "Move across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(true, keep-both); } }
                 Button { text: keep-both ? "Keep both" : "Skip conflicts"; accessible-name: "Conflict policy: " + self.text; compact: true; quiet: true; clicked => { keep-both = !keep-both; } }
                 Rectangle { horizontal-stretch: 1; }
+                if !transfer-busy: Button { text: "Verify copies"; compact: true; quiet: true; active: verify-copy; clicked => { verify-copy = !verify-copy; } }
+                if transfer-busy && can-pause-transfer: Button { text: transfer-paused ? "Resume" : "Pause"; compact: true; clicked => { pause-transfer(); } }
                 Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !transfer-busy; clicked => { reverse-transfer(false); } }
                 Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !transfer-busy; clicked => { reverse-transfer(true); } }
                 if transfer-busy: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
@@ -835,17 +859,95 @@ export component WorkspaceWindow inherits Window {
                 Button { text: "Properties"; compact: true; quiet: true; clicked => { inspect-file(0); } }
                 Button { text: "Copy SHA-256"; compact: true; quiet: true; clicked => { inspect-file(1); } }
                 Button { text: "Git status"; compact: true; quiet: true; clicked => { inspect-file(2); } }
+                Button { text: "Disk usage"; compact: true; quiet: true; clicked => { show-disk-usage(); } }
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
                 Button { text: archive-format == 0 ? "ZIP" : archive-format == 1 ? "7z" : "tar.zst"; accessible-name: "Archive format: " + self.text; quiet: true; compact: true; clicked => { archive-format = archive-format == 2 ? 0 : archive-format + 1; } }
                 Button { text: "Create archive"; compact: true; enabled: !transfer-busy; clicked => { create-archive(archive-format); } }
+                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-zip = !edit-zip; } }
                 Rectangle { horizontal-stretch: 1; }
+                Button { text: "More file tools"; compact: true; quiet: true; active: more-file-tools; clicked => { more-file-tools = !more-file-tools; } }
+            }
+            if transfer-panel && more-file-tools: HorizontalLayout {
+                spacing: 5px;
+                Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { paste-text-file(); } }
+                Button { text: "Duplicate"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { duplicate-selection(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Rename"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-filename = !edit-filename; } }
+                Button { text: "Organize"; compact: true; quiet: true; enabled: split && !transfer-busy; clicked => { organize-panel = !organize-panel; } }
+                Button { text: "Recycle"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { confirm-recycle = !confirm-recycle; } }
+            }
+            if transfer-panel && organize-panel: HorizontalLayout {
+                spacing: 5px;
+                Button {
+                    text: organizer-field == 0 ? "Filename" : organizer-field == 1 ? "Extension" : organizer-field == 2 ? "Kind" : organizer-field == 3 ? "Minimum MiB" : "Older than days";
+                    accessible-name: "Organizer rule type: " + self.text;
+                    compact: true; quiet: true;
+                    clicked => { organizer-field = organizer-field == 4 ? 0 : organizer-field + 1; }
+                }
+                Rectangle {
+                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 30px;
+                    Text {
+                        x: 7px; width: parent.width - 14px; height: parent.height;
+                        text: organizer-field == 0 ? "Name contains" : organizer-field == 1 ? "File extension" : organizer-field == 2 ? "image, media, document, or archive" : organizer-field == 3 ? "Minimum size in MiB" : "Older than this many days";
+                        vertical-alignment: center; color: Theme.muted; overflow: elide;
+                        visible: rule-value.text == "" && !rule-value.has-focus;
+                    }
+                    rule-value := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "Organizer rule value"; }
+                }
+                Button { text: "Review moves"; compact: true; primary: true; enabled: !transfer-busy && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
+                Button { text: "Close"; compact: true; quiet: true; clicked => { organize-panel = false; } }
+            }
+            if transfer-panel && edit-zip: HorizontalLayout {
+                spacing: 5px;
+                Text { text: "Add selected files to a ZIP"; color: Theme.ink; vertical-alignment: center; }
+                Rectangle {
+                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 30px;
+                    Text { x: 7px; height: parent.height; text: "ZIP password if protected"; vertical-alignment: center; color: Theme.muted; visible: secret.text == "" && !secret.has-focus; }
+                    secret := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; input-type: InputType.password; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "ZIP password if protected"; }
+                }
+                Button { text: "Choose ZIP…"; primary: true; compact: true; clicked => { append-zip(secret.text); secret.text = ""; edit-zip = false; } }
+                Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-zip = false; } }
+            }
+            if transfer-panel && edit-filename: HorizontalLayout {
+                spacing: 5px;
+                Rectangle {
+                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 31px;
+                    Text { x: 7px; height: parent.height; text: "New filename or template with {n}, {name}, {ext}"; vertical-alignment: center; color: Theme.muted; visible: name.text == "" && !name.has-focus; }
+                    name := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "New filename"; accepted => { if self.text != "" { rename-selection(self.text); edit-filename = false; } } }
+                }
+                Button { text: "Rename item"; primary: true; compact: true; enabled: name.text != ""; clicked => { rename-selection(name.text); edit-filename = false; } }
+                Button { text: "Review batch"; compact: true; enabled: name.text != ""; clicked => { plan-rename(name.text); } }
+                Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-filename = false; } }
+            }
+            if transfer-panel && rename-plan.length > 0: VerticalLayout {
+                spacing: 3px;
+                ListView {
+                    height: min(100px, 23px * rename-plan.length);
+                    accessible-label: "Proposed changes";
+                    for change in rename-plan: Text { height: 23px; text: change; color: Theme.ink; overflow: elide; }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !transfer-busy; clicked => { apply-rename(true); edit-filename = false; } }
+                    Button { text: "Discard plan"; compact: true; quiet: true; clicked => { apply-rename(false); } }
+                }
+            }
+            if transfer-panel && confirm-recycle: HorizontalLayout {
+                spacing: 5px;
+                Text { text: "Send selected files to the Windows Recycle Bin?"; color: Theme.ink; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                Button { text: "Send to Recycle Bin"; compact: true; primary: true; clicked => { confirm-recycle = false; recycle-selection(); } }
+                Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; } }
             }
             HorizontalLayout {
                 spacing: 4px;
                 Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
-                Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => { transfer-panel = !transfer-panel; refresh-transfer-state(); } }
+                Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
+                    transfer-panel = !transfer-panel; confirm-recycle = false; edit-filename = false;
+                    edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();
+                } }
             }
         }
         if menu-open: TouchArea {

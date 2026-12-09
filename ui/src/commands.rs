@@ -34,11 +34,14 @@ pub(crate) enum Action {
     MoveTabRight,
     Reveal,
     FolderSize,
+    AddToShelf,
+    Shelf,
+    Downloads,
     Shortcuts,
 }
 
 impl Action {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 24] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -59,6 +62,9 @@ impl Action {
         Self::MoveTabRight,
         Self::Reveal,
         Self::FolderSize,
+        Self::AddToShelf,
+        Self::Shelf,
+        Self::Downloads,
         Self::Shortcuts,
     ];
 
@@ -84,6 +90,9 @@ impl Action {
             Self::MoveTabRight => "Move tab right",
             Self::Reveal => "Show in other pane",
             Self::FolderSize => "Calculate folder size",
+            Self::AddToShelf => "Add to Shelf",
+            Self::Shelf => "Open Shelf",
+            Self::Downloads => "Downloads reminders",
             Self::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -108,7 +117,7 @@ impl Action {
     fn file(self) -> bool {
         matches!(
             self,
-            Self::CopyPath | Self::CopyName | Self::OpenContaining | Self::Mark
+            Self::CopyPath | Self::CopyName | Self::OpenContaining | Self::Mark | Self::AddToShelf
         )
     }
 }
@@ -246,7 +255,7 @@ impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads => true,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
             Action::Reveal => self.split && self.files,
@@ -726,6 +735,14 @@ pub(crate) fn wire_search(
                     ui.invoke_mark_result(ui.get_detail().id);
                     return;
                 }
+                Target::Action(Action::Shelf) => {
+                    crate::shelf::show(ui.get_dark());
+                    return;
+                }
+                Target::Action(Action::Downloads) => {
+                    crate::downloads::show(ui.get_dark());
+                    return;
+                }
                 Target::Folder(path) => {
                     browse(ui, path);
                     return;
@@ -743,6 +760,11 @@ pub(crate) fn wire_search(
                 (paths, cursor.cloned())
             };
             if paths.is_empty() {
+                return;
+            }
+            if action == Action::AddToShelf {
+                crate::shelf::add(paths, None);
+                crate::shelf::show(ui.get_dark());
                 return;
             }
             let weak = ui.as_weak();

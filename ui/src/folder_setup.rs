@@ -147,6 +147,21 @@ pub(crate) fn choose_titled(
     window: &slint::Window,
     title: windows::core::PCWSTR,
 ) -> windows::core::Result<Option<PathBuf>> {
+    choose_item(window, title, true)
+}
+
+pub(crate) fn choose_existing_file(
+    window: &slint::Window,
+    title: windows::core::PCWSTR,
+) -> windows::core::Result<Option<PathBuf>> {
+    choose_item(window, title, false)
+}
+
+fn choose_item(
+    window: &slint::Window,
+    title: windows::core::PCWSTR,
+    folder: bool,
+) -> windows::core::Result<Option<PathBuf>> {
     let window = window.window_handle();
     let owner = match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as _),
@@ -168,9 +183,8 @@ pub(crate) fn choose_titled(
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetTitle(title)?;
-        dialog.SetOptions(
-            dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
-        )?;
+        let kind = if folder { FOS_PICKFOLDERS } else { windows::Win32::UI::Shell::FOS_FILEMUSTEXIST };
+        dialog.SetOptions(dialog.GetOptions()? | kind | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
         match dialog.Show(owner) {
             Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => return Ok(None),
             result => result?,

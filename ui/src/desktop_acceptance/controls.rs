@@ -46,6 +46,8 @@ mod command_palette;
 pub(super) mod folder_views;
 #[path = "archive_browsing.rs"]
 mod archive_browsing;
+#[path = "file_operations.rs"]
+mod file_operations;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -155,6 +157,7 @@ async fn verify(
     workspace_browsing::verify(ui, workspace, stage).await?;
     command_palette::verify(ui, workspace, stage).await?;
     folder_views::verify(ui, workspace, stage).await?;
+    file_operations::verify(ui, workspace, stage).await?;
     search(ui, "recovered-root").await?;
     ui_wait(ui, "a targeted retry for an offline folder", |ui| {
         ui.get_empty_action() == "Retry unavailable folder" && ui.get_empty_scope().contains("unavailable")

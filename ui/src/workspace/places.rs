@@ -34,6 +34,10 @@ pub(super) struct Place {
     pub destination: Destination,
 }
 
+pub(super) fn downloads_address() -> Option<PathBuf> {
+    known_path(&FOLDERID_Downloads)
+}
+
 pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
     let mut places = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE")
@@ -42,7 +46,7 @@ pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
     {
         push(&mut places, "Home", "home", Destination::Folder(home));
     }
-    if let Some(path) = known_path(&FOLDERID_Downloads) {
+    if let Some(path) = downloads_address() {
         push(
             &mut places,
             "Downloads",

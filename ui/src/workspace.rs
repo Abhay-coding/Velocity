@@ -50,6 +50,10 @@ pub(crate) fn for_each_detached(mut update: impl FnMut(&WorkspaceWindow)) {
     DETACHED.with_borrow(|windows| windows.values().for_each(&mut update));
 }
 
+pub(crate) fn downloads_address() -> Option<PathBuf> {
+    places::downloads_address()
+}
+
 struct Services {
     runtime: Handle,
     slots: Arc<Semaphore>,
@@ -72,6 +76,7 @@ pub(crate) struct Browser {
     dock: dock::Dock,
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
+    review_plan: Arc<Mutex<Option<transfers::Plan>>>,
 }
 
 impl Browser {
@@ -115,6 +120,7 @@ impl Browser {
             state: Arc::default(),
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            review_plan: Arc::default(),
             places: Arc::default(),
             services,
             detached,
@@ -128,6 +134,7 @@ impl Browser {
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
+            this.services.transfers.unpause();
             let mut state = this.state.lock().unwrap();
             if let Some(ui) = weak.upgrade() {
                 save_scroll(&ui, &mut state);
@@ -593,6 +600,7 @@ impl Browser {
             this.dock.update(&ui, &state, &this.services.runtime);
         });
         handle!(on_mark_row, |this, ui, index| {
+            ui.set_confirm_recycle(false);
             this.edit(&ui, |state| {
                 if let Some(tab) = state.active_mut() {
                     let slot = tab.active;
@@ -819,6 +827,12 @@ impl Browser {
                     Action::MoveTabRight => ui.invoke_move_tab(false),
                     Action::Reveal => ui.invoke_show_other(),
                     Action::FolderSize => this.measure_folder(ui),
+                    Action::AddToShelf => {
+                        crate::shelf::add(this.selected_files(), None);
+                        crate::shelf::show(ui.get_dark());
+                    }
+                    Action::Shelf => crate::shelf::show(ui.get_dark()),
+                    Action::Downloads => crate::downloads::show(ui.get_dark()),
                     Action::CopyPath | Action::CopyName | Action::OpenContaining => {
                         this.file_command(ui, action)
                     }
@@ -988,9 +1002,12 @@ impl Browser {
                 entry.row.folder,
                 entry.shell,
                 pane.view().location.path().is_some() && !pane.view().recursive,
+                tab.split.then(|| tab.panes.get(1 - tab.active))
+                    .flatten()
+                    .and_then(|other| other.view().location.path().map(Path::to_owned)),
             ))
         });
-        let Some((key, path, folder, shell, folder_context)) = target else {
+        let Some((key, path, folder, shell, folder_context, destination)) = target else {
             return;
         };
         if shell {
@@ -1005,7 +1022,7 @@ impl Browser {
             return;
         }
         if crate::archives::supports(&path) {
-            crate::archives::open(path, ui.get_dark());
+            crate::archives::open_from_workspace(path, ui.get_dark(), destination);
             return;
         }
         if folder_context && crate::file_icon_category(&path) == "image" {

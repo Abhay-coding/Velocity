@@ -1,0 +1,57 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+
+export struct ShelfRow { name: string, location: string, tag: int, unresolved: bool }
+
+export component ShelfWindow inherits Window {
+    title: "Velocity Shelf";
+    preferred-width: 650px; preferred-height: 470px;
+    min-width: 420px; min-height: 300px;
+    background: Theme.canvas; default-font-family: "Segoe UI";
+    in property <bool> dark: true;
+    in property <[ShelfRow]> rows;
+    in property <string> message;
+    in property <string> revision;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    callback open-reference(int);
+    callback tag-reference(int);
+    callback remove-reference(int);
+    callback refresh();
+    VerticalLayout {
+        padding: 15px; spacing: 9px;
+        HorizontalLayout {
+            Text { text: "Shelf"; color: Theme.ink; font-size: 21px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "Refresh"; quiet: true; clicked => { refresh(); } }
+        }
+        if rows.length == 0: Text {
+            text: "Use Add to Shelf from a file or archive member to keep it here.";
+            color: Theme.muted; wrap: word-wrap;
+        }
+        ListView {
+            vertical-stretch: 1;
+            accessible-label: "Shelf items";
+            for row[index] in rows: Rectangle {
+                height: 55px; border-width: 1px; border-color: Theme.line; border-radius: 5px;
+                background: Theme.surface;
+                HorizontalLayout {
+                    padding: 6px; spacing: 6px;
+                    Rectangle {
+                        width: 4px; border-radius: 2px;
+                        background: row.tag == 1 ? #529aff : row.tag == 2 ? #e5a740 : row.tag == 3 ? #ef779c : Theme.line;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: row.name; color: Theme.ink; font-weight: 600; overflow: elide; }
+                        Text { text: row.unresolved ? "Unavailable · " + row.location : row.location; color: row.unresolved ? Theme.danger : Theme.muted; overflow: elide; }
+                    }
+                    Button { text: "Open"; compact: true; enabled: !row.unresolved; clicked => { open-reference(index); } }
+                    Button { text: row.tag == 1 ? "Blue" : row.tag == 2 ? "Amber" : row.tag == 3 ? "Rose" : "Tag"; accessible-name: "Change color tag " + row.name; quiet: true; compact: true; clicked => { tag-reference(index); } }
+                    Button { text: "Remove"; accessible-name: "Remove " + row.name + " from Shelf"; quiet: true; compact: true; clicked => { remove-reference(index); } }
+                }
+            }
+        }
+        if message != "": Text { text: message; overflow: elide; color: Theme.muted; accessible-live-region: polite; }
+    }
+}

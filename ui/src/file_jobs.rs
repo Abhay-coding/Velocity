@@ -67,7 +67,7 @@ impl Identity {
         })
     }
 
-    fn same_object(self, other: Self) -> bool {
+    pub(crate) fn same_object(self, other: Self) -> bool {
         (self.volume, self.index, self.created) == (other.volume, other.index, other.created)
     }
 }
@@ -163,6 +163,32 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TransferControl<'a> {
+    pub cancel: &'a AtomicBool,
+    pub pause: Option<&'a AtomicBool>,
+    pub verify: bool,
+    pub expected: Option<Identity>,
+}
+
+impl TransferControl<'_> {
+    fn ready(&self) -> bool {
+        while self
+            .pause
+            .is_some_and(|pause| pause.load(Ordering::Acquire))
+            && !self.cancel.load(Ordering::Acquire)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+        !self.cancel.load(Ordering::Acquire)
+    }
+
+    fn check(&self) -> Result<()> {
+        ensure!(self.ready(), "Canceled");
+        Ok(())
+    }
+}
+
 unsafe extern "system" fn copy_progress(
     _: i64,
     _: i64,
@@ -174,18 +200,23 @@ unsafe extern "system" fn copy_progress(
     _: HANDLE,
     data: *const c_void,
 ) -> u32 {
-    let cancel = unsafe { &*data.cast::<AtomicBool>() };
-    if cancel.load(Ordering::Relaxed) {
-        PROGRESS_CANCEL
-    } else {
+    let control = unsafe { &*data.cast::<TransferControl<'_>>() };
+    if control.ready() {
         PROGRESS_CONTINUE
+    } else {
+        PROGRESS_CANCEL
     }
 }
 
-fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, depth: usize) -> Result<()> {
-    check(cancel)?;
+fn copy_entry(
+    source: &Path,
+    target: &Path,
+    control: &TransferControl<'_>,
+    depth: usize,
+) -> Result<()> {
+    control.check()?;
     ensure!(depth < 128, "The folder tree exceeds 128 levels");
-    let file = open_entry(source, FILE_SHARE_READ, false)?;
+    let mut file = open_entry(source, FILE_SHARE_READ, false)?;
     if file.metadata()?.is_dir() {
         fs::create_dir(target)?;
         for entry in fs::read_dir(source)? {
@@ -193,7 +224,7 @@ fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, depth: usize) -
             copy_entry(
                 &entry.path(),
                 &target.join(entry.file_name()),
-                cancel,
+                control,
                 depth + 1,
             )?;
         }
@@ -203,15 +234,36 @@ fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, depth: usize) -
                 wide(source).as_ptr(),
                 wide(target).as_ptr(),
                 Some(copy_progress),
-                (cancel as *const AtomicBool).cast(),
+                (control as *const TransferControl<'_>).cast(),
                 null_mut(),
                 COPY_FILE_FAIL_IF_EXISTS,
             )
         };
         if success == 0 {
             let error = io::Error::last_os_error();
-            check(cancel)?;
+            control.check()?;
             return Err(error.into());
+        }
+        if control.verify {
+            use std::io::Read;
+            let mut copied = File::open(target)?;
+            let mut remaining = file.metadata()?.len();
+            ensure!(
+                copied.metadata()?.len() == remaining,
+                "Destination length differs from source"
+            );
+            let (mut original_bytes, mut copied_bytes) = ([0; 64 * 1024], [0; 64 * 1024]);
+            while remaining > 0 {
+                control.check()?;
+                let length = remaining.min(original_bytes.len() as u64) as usize;
+                file.read_exact(&mut original_bytes[..length])?;
+                copied.read_exact(&mut copied_bytes[..length])?;
+                ensure!(
+                    original_bytes[..length] == copied_bytes[..length],
+                    "Destination data differs from source"
+                );
+                remaining -= length as u64;
+            }
         }
     }
     Ok(())
@@ -237,6 +289,7 @@ pub(crate) struct Receipt {
     undone: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn transfer_one(
     source: &Path,
     folder: &Path,
@@ -244,7 +297,28 @@ pub(crate) fn transfer_one(
     conflict: Conflict,
     cancel: &AtomicBool,
 ) -> Result<Option<(PathBuf, Option<Receipt>)>> {
-    check(cancel)?;
+    transfer_with_options(
+        source,
+        folder,
+        transfer,
+        conflict,
+        &TransferControl {
+            cancel,
+            pause: None,
+            verify: false,
+            expected: None,
+        },
+    )
+}
+
+pub(crate) fn transfer_with_options(
+    source: &Path,
+    folder: &Path,
+    transfer: Transfer,
+    conflict: Conflict,
+    control: &TransferControl<'_>,
+) -> Result<Option<(PathBuf, Option<Receipt>)>> {
+    control.check()?;
     let name = source
         .file_name()
         .context("A whole drive cannot be transferred")?;
@@ -253,6 +327,12 @@ pub(crate) fn transfer_one(
     let destination_chain = pin_folders(folder)?;
     let source_handle = open_entry(source, FILE_SHARE_READ, transfer == Transfer::Move)?;
     let fingerprint = Identity::read(&source_handle)?;
+    ensure!(
+        control
+            .expected
+            .is_none_or(|expected| expected == fingerprint),
+        "File changed after the review"
+    );
     let directory = source_handle.metadata()?.is_dir();
     if directory {
         for ancestor in destination_chain.iter() {
@@ -271,8 +351,8 @@ pub(crate) fn transfer_one(
                 .prefix(".velocity-copy-")
                 .tempdir_in(folder)?;
             let item = staging.path().join("item");
-            copy_entry(source, &item, cancel, 0)?;
-            check(cancel)?;
+            copy_entry(source, &item, control, 0)?;
+            control.check()?;
             let output_identity = file_identity(&item)?;
             publish(&item, &destination)?;
             output_identity
@@ -280,11 +360,36 @@ pub(crate) fn transfer_one(
         Transfer::Move => {
             let target_volume =
                 Identity::read(destination_chain.last().context("Missing destination")?)?.volume;
-            ensure!(
-                fingerprint.volume == target_volume,
-                "Use Copy for transfers between volumes"
-            );
-            check(cancel)?;
+            if fingerprint.volume != target_volume {
+                ensure!(
+                    !directory,
+                    "Cross-volume folder moves are unavailable. Copy the folder first."
+                );
+                drop(source_handle);
+                let verify = TransferControl {
+                    verify: true,
+                    ..*control
+                };
+                let staged = tempfile::Builder::new()
+                    .prefix(".velocity-copy-")
+                    .tempdir_in(folder)?;
+                let item = staged.path().join("item");
+                copy_entry(source, &item, &verify, 0)?;
+                control.check()?;
+                ensure!(
+                    file_identity(source)? == fingerprint,
+                    "Source changed before cross-volume move"
+                );
+                publish(&item, &destination)?;
+                recycle_verified(source, Some(fingerprint), control.cancel).with_context(|| {
+                    format!(
+                        "Verified copy saved to {}. Check the source before retrying",
+                        destination.display()
+                    )
+                })?;
+                return Ok(Some((destination, None)));
+            }
+            control.check()?;
             rename_handle(&source_handle, &destination)?;
             fingerprint
         }
@@ -344,6 +449,17 @@ pub(crate) fn available_output(folder: &Path, name: &OsStr) -> io::Result<PathBu
 }
 
 impl Receipt {
+    pub(crate) fn created(path: PathBuf, file: &File) -> Result<Self> {
+        Ok(Self {
+            fingerprint: Identity::read(file)?,
+            source: path.clone(),
+            destination: path,
+            transfer: Transfer::Copy,
+            saved: None,
+            undone: false,
+        })
+    }
+
     pub(crate) fn toggle(&mut self) -> Result<()> {
         let parked;
         let (from, to) = match (self.transfer, self.undone) {
@@ -565,5 +681,524 @@ mod tests {
         )
         .is_err());
         assert!(!root.path().join("source (2)").exists());
+    }
+}
+
+pub(crate) fn rename_one(
+    path: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, Option<Receipt>)> {
+    rename_verified(path, name, None, cancel)
+}
+
+fn rename_verified(
+    path: &Path,
+    name: &str,
+    expected: Option<Identity>,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, Option<Receipt>)> {
+    check(cancel)?;
+    ensure!(
+        crate::archives::valid_filename(name),
+        "Enter a valid Windows filename"
+    );
+    let folder = path.parent().context("Item has no containing folder")?;
+    let _parents = pin_folders(folder)?;
+    let target = folder.join(name);
+    ensure!(
+        target.as_os_str() != path.as_os_str(),
+        "The name is already in use by this item"
+    );
+    let file = open_entry(path, FILE_SHARE_READ, true)?;
+    let fingerprint = Identity::read(&file)?;
+    ensure!(
+        expected.is_none_or(|expected| expected == fingerprint),
+        "File changed after the review"
+    );
+    let regular = file.metadata()?.is_file();
+    rename_handle(&file, &target)?;
+    let receipt = regular.then(|| Receipt {
+        source: path.to_owned(),
+        destination: target.clone(),
+        transfer: Transfer::Move,
+        fingerprint,
+        saved: None,
+        undone: false,
+    });
+    Ok((target, receipt))
+}
+
+pub(crate) struct RenamePlan {
+    files: Vec<(PathBuf, String, Identity)>,
+}
+
+impl RenamePlan {
+    pub(crate) fn prepare(paths: Vec<PathBuf>, template: &str) -> Result<Self> {
+        ensure!(
+            (2..=100).contains(&paths.len()),
+            "Mark between 2 and 100 files for a batch rename"
+        );
+        let mut files = Vec::new();
+        let mut destinations = std::collections::HashSet::new();
+        for (number, path) in paths.into_iter().enumerate() {
+            let parent = path.parent().context("Source has no parent folder")?;
+            let _parents = pin_folders(parent)?;
+            let original = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .context("Filename is unavailable")?;
+            let name = path.file_stem().and_then(OsStr::to_str).unwrap_or(original);
+            let extension = path
+                .extension()
+                .and_then(OsStr::to_str)
+                .map(|ext| format!(".{ext}"))
+                .unwrap_or_default();
+            let target_name = template
+                .replace("{n}", &(number + 1).to_string())
+                .replace("{ext}", &extension)
+                .replace("{name}", name);
+            ensure!(
+                crate::archives::valid_filename(&target_name),
+                "Invalid proposed name for {original}"
+            );
+            let source = source_file(&path)?;
+            let identity = Identity::read(&source)?;
+            let target = parent.join(&target_name);
+            ensure!(
+                destinations.insert(target.to_string_lossy().to_lowercase()),
+                "{} is proposed more than once",
+                target.display()
+            );
+            match target.symlink_metadata() {
+                Ok(_) => ensure!(
+                    target_name.eq_ignore_ascii_case(original)
+                        && file_identity(&target)?.same_object(identity),
+                    "A file already occupies {}",
+                    target.display()
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            if target_name != original {
+                files.push((path, target_name, identity));
+            }
+        }
+        ensure!(
+            !files.is_empty(),
+            "The template did not change any filenames"
+        );
+        Ok(Self { files })
+    }
+
+    pub(crate) fn rows(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(path, replacement, _)| {
+                format!(
+                    "{} → {}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    replacement
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn run(self, cancel: &AtomicBool) -> (Vec<Receipt>, String) {
+        let mut receipts = Vec::new();
+        let mut failures = Vec::new();
+        let total = self.files.len();
+        for (path, name, identity) in self.files {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            match rename_verified(&path, &name, Some(identity), cancel) {
+                Ok((_, receipt)) => receipts.extend(receipt),
+                Err(error) => failures.push(format!("{} · {error:#}", path.display())),
+            }
+        }
+        let mut status = format!(
+            "{} renamed · {} failed · {} not started",
+            receipts.len(),
+            failures.len(),
+            total - receipts.len() - failures.len()
+        );
+        if !failures.is_empty() {
+            status.push_str(&format!(" · {}", failures.join(" / ")));
+        }
+        (receipts, status)
+    }
+}
+
+pub(crate) fn recycle(path: &Path, cancel: &AtomicBool) -> Result<()> {
+    recycle_verified(path, None, cancel)
+}
+
+fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool) -> Result<()> {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+                COINIT_APARTMENTTHREADED,
+            },
+            UI::Shell::{
+                FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
+                SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
+                FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT,
+            },
+        },
+    };
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, FILE_SHARE_DELETE};
+
+    let folder = path.parent().context("Item has no containing folder")?;
+    let _parents = pin_folders(folder)?;
+    let root = folder
+        .ancestors()
+        .filter(|candidate| candidate.has_root())
+        .last()
+        .context("Drive root unavailable")?;
+    ensure!(
+        unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 3,
+        "Recycle Bin is available for local fixed drives"
+    );
+    let item = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
+    ensure!(
+        expected
+            .is_none_or(|expected| Identity::read(&item).is_ok_and(|current| current == expected)),
+        "The file changed before it could be recycled"
+    );
+    ensure!(
+        item.metadata()?.is_file(),
+        "Recycle individual files from this view"
+    );
+    check(cancel)?;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        let _apartment = Apartment;
+        let name = wide(path);
+        let source: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None)?;
+        let operation: IFileOperation =
+            CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        operation.SetOperationFlags(
+            FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_SILENT | FOFX_EARLYFAILURE,
+        )?;
+        operation.DeleteItem(&source, None::<&IFileOperationProgressSink>)?;
+        check(cancel)?;
+        operation.PerformOperations()?;
+        ensure!(
+            !operation.GetAnyOperationsAborted()?.as_bool(),
+            "Windows could not move the file to the Recycle Bin"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Receipt)> {
+    use std::io::Write;
+
+    let _parents = pin_folders(folder)?;
+    let text = arboard::Clipboard::new()?.get_text()?;
+    ensure!(
+        text.len() <= 8 * 1024 * 1024,
+        "Clipboard text exceeds 8 MiB"
+    );
+    let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+    staged.write_all(text.as_bytes())?;
+    staged.as_file().sync_all()?;
+    check(cancel)?;
+    let target = available_output(folder, OsStr::new("Clipboard.txt"))?;
+    let fingerprint = Identity::read(staged.as_file())?;
+    staged
+        .persist_noclobber(&target)
+        .map_err(|error| error.error)?;
+    let receipt = Receipt {
+        source: target.clone(),
+        destination: target.clone(),
+        transfer: Transfer::Copy,
+        fingerprint,
+        saved: None,
+        undone: false,
+    };
+    Ok((target, receipt))
+}
+
+pub(crate) fn allocation(path: &Path) -> Result<((u32, u64), bool, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+    };
+    let file = open_entry(path, FILE_SHARE_READ | FILE_SHARE_WRITE, false)?;
+    let id = Identity::read(&file)?;
+    if file.metadata()?.is_dir() {
+        return Ok(((id.volume, id.index), true, 0));
+    }
+    let mut info = FILE_STANDARD_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(),
+            std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((
+        (id.volume, id.index),
+        false,
+        info.AllocationSize.max(0) as u64,
+    ))
+}
+
+pub(crate) fn open_for_replacement(path: &Path) -> Result<(File, Identity)> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    let file = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
+    ensure!(file.metadata()?.is_file(), "Choose a regular file");
+    let identity = Identity::read(&file)?;
+    Ok((file, identity))
+}
+
+pub(crate) fn replace_with_backup(
+    target: &Path,
+    stage: &Path,
+    backup: &Path,
+    expected: Identity,
+) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
+    ensure!(
+        file_identity(target)? == expected,
+        "The archive changed during the edit"
+    );
+    ensure!(
+        !backup.symlink_metadata().is_ok(),
+        "The proposed backup name is already in use"
+    );
+    if unsafe {
+        ReplaceFileW(
+            wide(target).as_ptr(),
+            wide(stage).as_ptr(),
+            wide(backup).as_ptr(),
+            0 as REPLACE_FILE_FLAGS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error()).context(format!(
+            "Could not replace the archive. Check the original path and {}",
+            backup.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct OrganizePlan {
+    destination: PathBuf,
+    files: Vec<(PathBuf, Identity)>,
+}
+
+impl OrganizePlan {
+    pub(crate) fn prepare(
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        kind: i32,
+        value: &str,
+    ) -> Result<Self> {
+        let text = value.trim().to_lowercase();
+        ensure!(!text.is_empty(), "Enter a value for the organizer rule");
+        let threshold = match kind {
+            3 => text
+                .parse::<u64>()?
+                .checked_mul(1024 * 1024)
+                .context("Size is too large")?,
+            4 => text
+                .parse::<u64>()?
+                .checked_mul(86400)
+                .context("Age is too large")?,
+            _ => 0,
+        };
+        if kind == 2 {
+            ensure!(
+                matches!(text.as_str(), "image" | "media" | "document" | "archive"),
+                "Enter image, media, document, or archive"
+            );
+        }
+        let directories = pin_folders(&destination)?;
+        let volume =
+            Identity::read(directories.last().context("Missing destination folder")?)?.volume;
+        let mut files = Vec::new();
+        let mut output_names = std::collections::HashSet::new();
+        for path in paths.into_iter().take(10_000) {
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+            let extension = path
+                .extension()
+                .and_then(OsStr::to_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let known_match = match kind {
+                0 => name.to_lowercase().contains(&text),
+                1 => extension == text.trim_start_matches('.'),
+                2 => match text.as_str() {
+                    "document" => matches!(
+                        extension.as_str(),
+                        "pdf" | "docx" | "doc" | "pptx" | "xlsx" | "txt" | "md" | "csv" | "odt"
+                    ),
+                    "archive" => crate::archives::supports(&path),
+                    _ => crate::file_icon_category(&path) == text,
+                },
+                3 | 4 => true,
+                _ => false,
+            };
+            if !known_match {
+                continue;
+            }
+            let _parents = pin_folders(path.parent().context("Missing source folder")?)?;
+            let file = source_file(&path)?;
+            let metadata = file.metadata()?;
+            let matched = match kind {
+                3 => metadata.len() >= threshold,
+                4 => metadata
+                    .modified()?
+                    .elapsed()
+                    .is_ok_and(|age| age.as_secs() >= threshold),
+                _ => true,
+            };
+            if !matched {
+                continue;
+            }
+            let identity = Identity::read(&file)?;
+            ensure!(
+                identity.volume == volume,
+                "Choose a destination on the same volume for reversible organizing"
+            );
+            ensure!(
+                output_names.insert(name.to_lowercase()),
+                "More than one source has the name {name}"
+            );
+            ensure!(
+                destination
+                    .join(name)
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+                "A file already occupies {}",
+                destination.join(name).display()
+            );
+            files.push((path, identity));
+            ensure!(files.len() <= 100, "Narrow the rule to at most 100 files");
+        }
+        ensure!(!files.is_empty(), "No displayed files match this rule");
+        Ok(Self { destination, files })
+    }
+
+    pub(crate) fn rows(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(path, _)| {
+                format!(
+                    "{} → {}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    self.destination.display()
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn run(self, cancel: &AtomicBool) -> (Vec<Receipt>, String) {
+        let mut receipts = Vec::new();
+        let mut errors = Vec::new();
+        let total = self.files.len();
+        for (path, identity) in self.files {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let control = TransferControl {
+                cancel,
+                pause: None,
+                verify: false,
+                expected: Some(identity),
+            };
+            match transfer_with_options(
+                &path,
+                &self.destination,
+                Transfer::Move,
+                Conflict::Skip,
+                &control,
+            ) {
+                Ok(Some((_, Some(receipt)))) => receipts.push(receipt),
+                Ok(_) => errors.push(format!("{} · destination changed", path.display())),
+                Err(error) => errors.push(format!("{} · {error:#}", path.display())),
+            }
+        }
+        let mut status = format!(
+            "{} moved · {} failed · {} not started",
+            receipts.len(),
+            errors.len(),
+            total - receipts.len() - errors.len()
+        );
+        if !errors.is_empty() {
+            status.push_str(&format!(" · {}", errors.join(" / ")));
+        }
+        (receipts, status)
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn organizer_reviews_then_moves_matching_files_and_can_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("report.pdf");
+        let unrelated = root.path().join("notes.txt");
+        let destination = root.path().join("destination");
+        fs::write(&source, b"pdf fixture").unwrap();
+        fs::write(&unrelated, b"notes").unwrap();
+        fs::create_dir(&destination).unwrap();
+        let cancel = AtomicBool::new(false);
+        let plan = OrganizePlan::prepare(
+            vec![source.clone(), unrelated.clone()],
+            destination.clone(),
+            1,
+            "pdf",
+        )
+        .unwrap();
+        assert_eq!(plan.rows().len(), 1);
+        assert!(source.exists() && unrelated.exists());
+        let (mut receipts, _) = plan.run(&cancel);
+        assert_eq!(receipts.len(), 1);
+        assert!(!source.exists() && unrelated.exists() && destination.join("report.pdf").exists());
+        receipts[0].toggle().unwrap();
+        assert!(source.exists() && !destination.join("report.pdf").exists());
+    }
+
+    #[test]
+    fn batch_rename_rejects_collisions_and_skips_replaced_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("alpha.txt");
+        let second = root.path().join("beta.txt");
+        fs::write(&first, b"original A").unwrap();
+        fs::write(&second, b"original B").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(RenamePlan::prepare(vec![first.clone(), second.clone()], "same.txt").is_err());
+        let plan =
+            RenamePlan::prepare(vec![first.clone(), second.clone()], "renamed-{n}{ext}").unwrap();
+        fs::write(&first, b"changed after review").unwrap();
+        let (mut receipts, result) = plan.run(&cancel);
+        assert_eq!(receipts.len(), 1);
+        assert!(result.contains("File changed after the review"));
+        assert_eq!(fs::read(&first).unwrap(), b"changed after review");
+        assert!(root.path().join("renamed-2.txt").exists());
+        receipts[0].toggle().unwrap();
+        assert_eq!(fs::read(&second).unwrap(), b"original B");
     }
 }

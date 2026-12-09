@@ -177,3 +177,194 @@ mod tests {
         assert!(!folder.path().join("Selection (3).zip").exists());
     }
 }
+
+pub(crate) fn append_zip(
+    target: &Path,
+    sources: &[PathBuf],
+    password: &str,
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
+    use std::io::{Seek, SeekFrom};
+    let deadline = Instant::now() + Duration::from_secs(45);
+    zip_reader::check_job(cancel, deadline)?;
+    ensure!(zip_reader::is_zip(target), "Choose an existing ZIP archive");
+    ensure!(
+        !sources.is_empty() && sources.len() <= 250,
+        "Select between 1 and 250 files"
+    );
+    let parent = target
+        .parent()
+        .context("Archive has no containing directory")?;
+    let _parents = crate::file_jobs::pin_folders(parent)?;
+    let (mut original, identity) = crate::file_jobs::open_for_replacement(target)?;
+    let archive_len = original.metadata()?.len();
+    ensure!(archive_len <= MAX_INPUT, "ZIP input exceeds 128 MiB");
+    let archive = zip::ZipArchive::new(&mut original)?;
+    ensure!(
+        !archive.has_duplicate_names() && archive.len() <= zip_reader::MAX_ENTRIES,
+        "The ZIP directory is ambiguous or exceeds its limits"
+    );
+    let mut names = std::collections::HashSet::new();
+    let mut members = Vec::new();
+    let mut total = 0u64;
+    let mut encrypted = false;
+    for index in 0..archive.len() {
+        zip_reader::check_job(cancel, deadline)?;
+        let item = archive.by_index_data(index)?;
+        ensure!(!item.is_symlink(), "ZIPs containing links cannot be edited");
+        let name = item.name()?.into_owned();
+        ensure!(
+            zip_reader::safe_name(name.trim_end_matches('/')),
+            "ZIP contains an unsafe member name"
+        );
+        ensure!(
+            names.insert(name.to_lowercase()),
+            "ZIP contains ambiguous member paths"
+        );
+        encrypted |= item.encrypted();
+        total = total.saturating_add(item.size());
+        members.push((name, item.size(), item.crc32(), item.encrypted()));
+    }
+    ensure!(
+        !encrypted || !password.is_empty(),
+        "Enter the ZIP password to preserve protection and verify the edit"
+    );
+    drop(archive);
+    original.seek(SeekFrom::Start(0))?;
+    let stage = tempfile::Builder::new()
+        .prefix(".velocity-zip-")
+        .tempdir_in(parent)?;
+    let staged_path = stage.path().join("updated.zip");
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&staged_path)?;
+    zip_reader::copy_bounded(
+        &mut original,
+        &mut file,
+        archive_len,
+        MAX_INPUT,
+        cancel,
+        deadline,
+    )?;
+    let mut writer = ZipWriter::new_append(file)?;
+    let default = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for source in sources {
+        zip_reader::check_job(cancel, deadline)?;
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("Source has no Unicode filename")?;
+        ensure!(
+            crate::archives::valid_filename(name) && names.insert(name.to_lowercase()),
+            "ZIP already contains an entry named {name}"
+        );
+        let _directories =
+            crate::file_jobs::pin_folders(source.parent().context("Source folder unavailable")?)?;
+        let input = crate::file_jobs::source_file(source)?;
+        ensure!(
+            !crate::file_jobs::file_identity(source)?.same_object(identity),
+            "Do not add a ZIP to itself"
+        );
+        let size = input.metadata()?.len();
+        total = total.saturating_add(size);
+        ensure!(
+            total <= MAX_INPUT,
+            "ZIP editing exceeds the 128 MiB expanded data limit"
+        );
+        let options = if encrypted {
+            default.with_aes_encryption(zip::AesMode::Aes256, password)
+        } else {
+            default
+        };
+        writer.start_file(name, options)?;
+        zip_reader::copy_bounded(input, &mut writer, size, MAX_INPUT, cancel, deadline)?;
+    }
+    let mut result = writer.finish()?;
+    result.sync_all()?;
+    result.seek(SeekFrom::Start(0))?;
+    let mut verify = zip::ZipArchive::new(result)?;
+    ensure!(
+        verify.len() == members.len() + sources.len(),
+        "The staged ZIP is missing entries"
+    );
+    for index in 0..verify.len() {
+        zip_reader::check_job(cancel, deadline)?;
+        let info = verify.by_index_data(index)?;
+        if let Some((name, size, crc, protected)) = members.get(index) {
+            ensure!(
+                info.name()? == *name
+                    && info.size() == *size
+                    && info.crc32() == *crc
+                    && info.encrypted() == *protected,
+                "Existing ZIP entry did not survive the rewrite"
+            );
+        } else {
+            ensure!(
+                info.encrypted() == encrypted,
+                "New ZIP member has unexpected password protection"
+            );
+        }
+        let size = info.size();
+        let protection = info.encrypted();
+        let member = if protection {
+            verify.by_index_decrypt(index, password.as_bytes())?
+        } else {
+            verify.by_index(index)?
+        };
+        zip_reader::copy_bounded(member, io::sink(), size, MAX_INPUT, cancel, deadline)?;
+    }
+    drop(verify);
+    zip_reader::check_job(cancel, deadline)?;
+    let recovery = tempfile::Builder::new()
+        .prefix("Velocity ZIP backup open-")
+        .tempdir_in(parent)?;
+    let backup = recovery
+        .path()
+        .join(target.file_name().context("ZIP has no filename")?);
+    let replaced = crate::file_jobs::replace_with_backup(target, &staged_path, &backup, identity);
+    if replaced.is_ok() || backup.symlink_metadata().is_ok() {
+        let _ = recovery.keep();
+    }
+    replaced.map(|_| backup)
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn canceled_or_unverified_protected_edit_keeps_original_and_verified_edit_preserves_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("protected.zip");
+        let source = directory.path().join("new.txt");
+        std::fs::write(&source, b"new content").unwrap();
+        let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file(
+            "original.txt",
+            SimpleFileOptions::default()
+                .with_aes_encryption(zip::AesMode::Aes256, "fixture password"),
+        )
+        .unwrap();
+        zip.write_all(b"original protected content").unwrap();
+        zip.finish().unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let sources = [source];
+        let cancel = AtomicBool::new(true);
+        assert!(append_zip(&path, &sources, "fixture password", &cancel).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(append_zip(&path, &sources, "wrong password", &cancel).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let backup = append_zip(&path, &sources, "fixture password", &cancel).unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), original);
+        let archive = zip_reader::list(path, &cancel).unwrap();
+        assert_eq!(archive.members.len(), 2);
+        for member in &archive.members {
+            assert!(member.encrypted);
+            assert!(zip_reader::preview(&archive, member, "fixture password", &cancel).is_ok());
+        }
+    }
+}

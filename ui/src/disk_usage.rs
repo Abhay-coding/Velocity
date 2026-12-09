@@ -1,0 +1,297 @@
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use tokio::runtime::Handle;
+
+use crate::{file_jobs, format_bytes, DiskUsageWindow, UsageRow};
+
+thread_local! {
+    static WINDOW: RefCell<Option<(DiskUsageWindow, Browser)>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone)]
+struct Browser {
+    runtime: Handle,
+    state: Rc<RefCell<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    home: PathBuf,
+    location: PathBuf,
+    children: Vec<PathBuf>,
+    token: Option<Arc<AtomicBool>>,
+}
+
+pub(crate) fn initialize(runtime: Handle) -> Result<(), slint::PlatformError> {
+    let ui = DiskUsageWindow::new()?;
+    let browser = Browser {
+        runtime,
+        state: Rc::default(),
+    };
+    browser.wire(&ui);
+    WINDOW.with_borrow_mut(|slot| *slot = Some((ui, browser)));
+    Ok(())
+}
+
+pub(crate) fn open(path: PathBuf, dark: bool) {
+    WINDOW.with_borrow(|slot| {
+        if let Some((ui, browser)) = slot {
+            browser.state.borrow_mut().home = path.clone();
+            ui.set_dark(dark);
+            let _ = ui.show();
+            browser.request(ui, path);
+        }
+    });
+}
+
+impl Browser {
+    fn wire(&self, ui: &DiskUsageWindow) {
+        for tiles in [true, false] {
+            let this = self.clone();
+            let weak = ui.as_weak();
+            let open = move |index| {
+                let Some(ui) = weak.upgrade() else { return };
+                let child = this.state.borrow().children.get(index as usize).cloned();
+                if let Some(child) = child {
+                    this.request(&ui, child);
+                }
+            };
+            if tiles {
+                ui.on_open_tile(open);
+            } else {
+                ui.on_open_child(open);
+            }
+        }
+        let this = self.clone();
+        let weak = ui.as_weak();
+        ui.on_back(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let parent = {
+                let state = this.state.borrow();
+                state
+                    .location
+                    .parent()
+                    .filter(|parent| parent.starts_with(&state.home))
+                    .map(Path::to_owned)
+            };
+            if let Some(parent) = parent {
+                this.request(&ui, parent);
+            }
+        });
+        let this = self.clone();
+        let weak = ui.as_weak();
+        ui.on_refresh(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let location = this.state.borrow().location.clone();
+            this.request(&ui, location);
+        });
+        let state = self.state.clone();
+        ui.on_cancel(move || {
+            if let Some(token) = state.borrow().token.as_ref() {
+                token.store(true, Ordering::Release);
+            }
+        });
+        let state = self.state.clone();
+        ui.window().on_close_requested(move || {
+            if let Some(token) = state.borrow().token.as_ref() {
+                token.store(true, Ordering::Release);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    fn request(&self, ui: &DiskUsageWindow, path: PathBuf) {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut state = self.state.borrow_mut();
+        if let Some(prior) = state.token.replace(token.clone()) {
+            prior.store(true, Ordering::Release);
+        }
+        state.location = path.clone();
+        state.children.clear();
+        ui.set_can_back(path != state.home);
+        drop(state);
+        ui.set_busy(true);
+        ui.set_path(path.display().to_string().into());
+        ui.set_summary("Measuring allocated bytes…".into());
+        ui.set_rows(ModelRc::default());
+        ui.set_tiles(ModelRc::default());
+        let weak = ui.as_weak();
+        self.runtime.spawn_blocking(move || {
+            let result = scan(&path, &token);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                WINDOW.with_borrow(|slot| {
+                    if let Some((_, browser)) = slot {
+                        let mut state = browser.state.borrow_mut();
+                        if !state
+                            .token
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &token))
+                        {
+                            return;
+                        }
+                        state.token.take();
+                        ui.set_busy(false);
+                        match result {
+                            Ok((entries, partial)) => {
+                                state.children =
+                                    entries.iter().map(|item| item.path.clone()).collect();
+                                let total = entries
+                                    .iter()
+                                    .map(|item| item.bytes)
+                                    .fold(0u64, u64::saturating_add);
+                                let mut rows = entries
+                                    .iter()
+                                    .map(|item| UsageRow {
+                                        name: item
+                                            .path
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned()
+                                            .into(),
+                                        detail: format_bytes(item.bytes).into(),
+                                        folder: item.folder,
+                                        ..UsageRow::default()
+                                    })
+                                    .collect::<Vec<_>>();
+                                ui.set_rows(ModelRc::new(VecModel::from(rows.clone())));
+                                rows.truncate(12);
+                                let shown = entries
+                                    .iter()
+                                    .take(rows.len())
+                                    .map(|item| item.bytes)
+                                    .fold(0u64, u64::saturating_add);
+                                let mut x = 0.;
+                                for (tile, entry) in rows.iter_mut().zip(&entries) {
+                                    tile.x = x;
+                                    tile.width = (entry.bytes as f64 / shown.max(1) as f64) as f32;
+                                    tile.height = 1.;
+                                    x += tile.width;
+                                }
+                                ui.set_tiles(ModelRc::new(VecModel::from(rows)));
+                                ui.set_summary(
+                                    format!(
+                                        "{} allocated · {} items{}",
+                                        format_bytes(total),
+                                        entries.len(),
+                                        if partial { " · Partial result" } else { "" }
+                                    )
+                                    .into(),
+                                );
+                            }
+                            Err(error) => ui.set_summary(format!("{error:#}").into()),
+                        }
+                    }
+                });
+            });
+        });
+    }
+}
+
+struct Item {
+    path: PathBuf,
+    folder: bool,
+    bytes: u64,
+}
+
+fn scan(root: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vec<Item>, bool)> {
+    let _directory = file_jobs::pin_folders(root)?;
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    let mut top = fs::read_dir(root)?
+        .take(4_001)
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    top.sort_unstable();
+    let mut partial = top.len() > 4_000;
+    let mut remaining = 30_000;
+    for path in top.into_iter().take(4_000) {
+        let mut pending = vec![path.clone()];
+        let mut folder = false;
+        let mut bytes = 0u64;
+        while let Some(entry) = pending.pop() {
+            if remaining == 0 || Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+                partial = true;
+                break;
+            }
+            remaining -= 1;
+            let _parents = match entry.parent().map(file_jobs::pin_folders).transpose() {
+                Ok(parents) => parents,
+                Err(_) => {
+                    partial = true;
+                    continue;
+                }
+            };
+            match file_jobs::allocation(&entry) {
+                Ok((_, true, _)) => {
+                    if entry == path {
+                        folder = true;
+                    }
+                    let Ok(_directory) = file_jobs::pin_folders(&entry) else {
+                        partial = true;
+                        continue;
+                    };
+                    let additions = fs::read_dir(&entry);
+                    match additions {
+                        Ok(entries) => {
+                            for next in entries.take(remaining.min(30_000)) {
+                                if let Ok(next) = next {
+                                    pending.push(next.path());
+                                } else {
+                                    partial = true;
+                                }
+                            }
+                        }
+                        Err(_) => partial = true,
+                    }
+                }
+                Ok((id, false, allocated)) => {
+                    if seen.insert(id) {
+                        bytes = bytes.saturating_add(allocated);
+                    }
+                }
+                Err(_) => partial = true,
+            }
+        }
+        rows.push(Item {
+            path,
+            folder,
+            bytes,
+        });
+        if remaining == 0 || Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    Ok((rows, partial))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_usage_counts_hard_links_once_and_rejects_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("data");
+        fs::write(&file, vec![8; 64 * 1024]).unwrap();
+        fs::hard_link(&file, temp.path().join("data copy")).unwrap();
+        let bytes = file_jobs::allocation(&file).unwrap().2;
+        let (rows, partial) = scan(temp.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(rows.iter().map(|row| row.bytes).sum::<u64>(), bytes);
+        assert!(!partial);
+    }
+}

@@ -14,9 +14,13 @@ use tokio::runtime::Handle;
 
 use crate::{folder_setup, ArchiveRow, ArchiveWindow, PreviewKind, PreviewView};
 
-mod member_index;
 mod author;
-pub(crate) use author::create as create_archive;
+mod member_index;
+pub(crate) use author::{append_zip, create as create_archive};
+
+pub(crate) fn valid_filename(name: &str) -> bool {
+    !name.contains(['/', '\\']) && zip_reader::safe_name(name)
+}
 mod system_reader;
 mod zip_reader;
 use member_index::{Hit, Index, Projects};
@@ -24,6 +28,15 @@ use zip_reader::{Archive, Member};
 
 thread_local! {
     static BROWSER: RefCell<Option<(ArchiveWindow, Controller)>> = const { RefCell::new(None) };
+    static EXTRACTION_RECEIPT: RefCell<Option<ReceiptHandler>> = const { RefCell::new(None) };
+}
+
+type ReceiptHandler = Arc<dyn Fn(crate::file_jobs::Receipt) + Send + Sync>;
+
+pub(crate) fn record_extractions(
+    record: impl Fn(crate::file_jobs::Receipt) + Send + Sync + 'static,
+) {
+    EXTRACTION_RECEIPT.with_borrow_mut(|slot| *slot = Some(Arc::new(record)));
 }
 
 pub(crate) fn initialize(runtime: Handle, settings: Option<PathBuf>) -> anyhow::Result<()> {
@@ -64,6 +77,39 @@ pub(crate) fn supports(path: &Path) -> bool {
 pub(crate) fn open(path: PathBuf, dark: bool) {
     show(dark, move |controller, ui| {
         controller.open_archive(ui, path, None)
+    });
+}
+
+pub(crate) fn open_from_workspace(path: PathBuf, dark: bool, destination: Option<PathBuf>) {
+    show(dark, move |controller, ui| {
+        controller.open_archive(ui, path, None);
+        if let Some(destination) = destination {
+            let weak = ui.as_weak();
+            let location = ui.get_location().to_string();
+            controller.runtime.spawn_blocking(move || {
+                let Ok(expected) = crate::file_jobs::file_identity(&destination) else {
+                    return;
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if ui.get_location().as_str() != location {
+                        return;
+                    }
+                    BROWSER.with_borrow(|slot| {
+                        if let Some((_, controller)) = slot {
+                            ui.set_workspace_destination(destination.display().to_string().into());
+                            controller.view.borrow_mut().workspace_destination =
+                                Some((destination, expected));
+                        }
+                    });
+                });
+            });
+        }
+    });
+}
+
+pub(crate) fn open_member(path: PathBuf, name: String, dark: bool) {
+    show(dark, move |controller, ui| {
+        controller.open_archive(ui, path, Some(MemberTarget::Name(name)))
     });
 }
 
@@ -118,6 +164,11 @@ enum Row {
     Hit(Hit),
 }
 
+enum MemberTarget {
+    Exact(Member),
+    Name(String),
+}
+
 #[derive(Default)]
 struct View {
     project: Option<PathBuf>,
@@ -125,6 +176,7 @@ struct View {
     folder: String,
     query: String,
     rows: Vec<Row>,
+    workspace_destination: Option<(PathBuf, crate::file_jobs::Identity)>,
 }
 
 #[derive(Clone)]
@@ -184,7 +236,7 @@ impl Controller {
                     let path = hit.archive.path.clone();
                     let member = hit.member.clone();
                     drop(view);
-                    this.open_archive(&ui, path, Some(member));
+                    this.open_archive(&ui, path, Some(MemberTarget::Exact(member)));
                 }
                 Some(Row::Member(_)) if !ui.get_encrypted() => {
                     drop(view);
@@ -207,14 +259,49 @@ impl Controller {
         wire!(on_preview_row, |this, ui, index, password| {
             this.member_job(&ui, index, password.to_string(), None);
         });
+        wire!(on_member_to_shelf, |this, ui, index| {
+            let view = this.view.borrow();
+            if let (Some(archive), Some(Row::Member(member))) =
+                (&view.archive, view.rows.get(index as usize))
+            {
+                if archive
+                    .members
+                    .iter()
+                    .filter(|candidate| candidate.name == member.name && !candidate.folder)
+                    .take(2)
+                    .count()
+                    == 1
+                {
+                    crate::shelf::add(vec![archive.path.clone()], Some(member.name.clone()));
+                    crate::shelf::show(ui.get_dark());
+                } else {
+                    ui.set_status(
+                        "Duplicate member names cannot be saved as a Shelf reference".into(),
+                    );
+                }
+            }
+        });
         wire!(on_extract_row, |this, ui, index, password| {
             match folder_setup::choose_titled(
                 ui.window(),
                 windows::core::w!("Choose where to extract this file"),
             ) {
-                Ok(Some(folder)) => this.member_job(&ui, index, password.to_string(), Some(folder)),
+                Ok(Some(folder)) => {
+                    this.member_job(&ui, index, password.to_string(), Some((folder, None)))
+                }
                 Ok(None) => {}
                 Err(error) => ui.set_status(error.to_string().into()),
+            }
+        });
+        wire!(on_extract_to_workspace, |this, ui, index, password| {
+            let destination = this.view.borrow().workspace_destination.clone();
+            if let Some((destination, expected)) = destination {
+                this.member_job(
+                    &ui,
+                    index,
+                    password.to_string(),
+                    Some((destination, Some(expected))),
+                );
             }
         });
         wire!(on_choose_project, |this, ui| {
@@ -321,6 +408,7 @@ impl Controller {
         ui.set_selected(-1);
         ui.set_status("".into());
         ui.set_location("".into());
+        ui.set_workspace_destination("".into());
         ui.set_show_preview(false);
         ui.invoke_reset_input();
     }
@@ -400,7 +488,7 @@ impl Controller {
         );
     }
 
-    fn open_archive(&self, ui: &ArchiveWindow, path: PathBuf, member: Option<Member>) {
+    fn open_archive(&self, ui: &ArchiveWindow, path: PathBuf, requested: Option<MemberTarget>) {
         self.reset(ui);
         ui.set_browsing(true);
         ui.set_location(path.display().to_string().into());
@@ -416,6 +504,17 @@ impl Controller {
                 }
             },
             move |this, ui, archive| {
+                let member = match &requested {
+                    Some(MemberTarget::Exact(member)) => Some(member.clone()),
+                    Some(MemberTarget::Name(name)) => {
+                        let mut matches = archive
+                            .members
+                            .iter()
+                            .filter(|member| !member.folder && member.name == *name);
+                        matches.next().filter(|_| matches.next().is_none()).cloned()
+                    }
+                    None => None,
+                };
                 let mut view = this.view.borrow_mut();
                 if let Some(name) = &member {
                     view.folder = name
@@ -427,6 +526,9 @@ impl Controller {
                 view.archive = Some(Arc::new(archive));
                 drop(view);
                 this.render_archive(ui, member.as_ref());
+                if requested.is_some() && ui.get_selected() < 0 {
+                    ui.set_status("The saved archive member is unavailable".into());
+                }
             },
         );
     }
@@ -541,7 +643,7 @@ impl Controller {
         ui: &ArchiveWindow,
         id: i32,
         password: String,
-        destination: Option<PathBuf>,
+        destination: Option<(PathBuf, Option<crate::file_jobs::Identity>)>,
     ) {
         if ui.get_busy() {
             return;
@@ -558,15 +660,35 @@ impl Controller {
         }
         drop(view);
         ui.invoke_clear_password();
-        if let Some(destination) = destination {
+        if let Some((destination, expected)) = destination {
+            let record = EXTRACTION_RECEIPT.with_borrow(Clone::clone);
             self.run(
                 ui,
                 "Extracting selected file…",
                 move |cancel| {
-                    zip_reader::extract(&archive, &member, &password, &destination, cancel)
+                    let (output, receipt) = zip_reader::extract_with_receipt(
+                        &archive,
+                        &member,
+                        &password,
+                        &destination,
+                        expected,
+                        cancel,
+                    )?;
+                    let undoable = receipt.is_some() && record.is_some();
+                    if let (Some(record), Some(receipt)) = (record, receipt) {
+                        record(receipt);
+                    }
+                    Ok((output, undoable))
                 },
-                |_, ui, output| {
-                    ui.set_status(format!("Extracted one file to {}", output.display()).into())
+                |_, ui, (output, undoable)| {
+                    let suffix = if undoable {
+                        ""
+                    } else {
+                        " · Undo unavailable for this destination"
+                    };
+                    ui.set_status(
+                        format!("Extracted one file to {}{suffix}", output.display()).into(),
+                    )
                 },
             );
         } else {

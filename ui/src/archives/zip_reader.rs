@@ -311,6 +311,7 @@ fn lock_destination(path: &Path) -> Result<Vec<File>> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn extract(
     archive: &Archive,
     member: &Member,
@@ -318,11 +319,28 @@ pub(super) fn extract(
     destination: &Path,
     cancel: &AtomicBool,
 ) -> Result<PathBuf> {
+    extract_with_receipt(archive, member, password, destination, None, cancel).map(|(path, _)| path)
+}
+
+pub(super) fn extract_with_receipt(
+    archive: &Archive,
+    member: &Member,
+    password: &str,
+    destination: &Path,
+    expected: Option<crate::file_jobs::Identity>,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, Option<crate::file_jobs::Receipt>)> {
     let limit = Instant::now() + Duration::from_secs(30);
     check_job(cancel, limit)?;
     anyhow::ensure!(safe_name(&member.name), "Unsafe member name");
     let basename = member.name.rsplit('/').next().unwrap();
     let _locks = lock_destination(destination)?;
+    if let Some(expected) = expected {
+        anyhow::ensure!(
+            expected.same_object(crate::file_jobs::file_identity(destination)?),
+            "The workspace destination changed. Reopen the archive from the workspace"
+        );
+    }
     let output = destination.join(basename);
     let mut staged =
         tempfile::NamedTempFile::new_in(destination).context("Could not stage extracted file")?;
@@ -337,12 +355,13 @@ pub(super) fn extract(
     )
     .context("No file extracted")?;
     staged.as_file().sync_all().context("No file extracted")?;
+    let receipt = crate::file_jobs::Receipt::created(output.clone(), staged.as_file()).ok();
     check_job(cancel, limit).context("No file extracted")?;
     staged
         .persist_noclobber(&output)
         .map_err(|error| error.error)
         .context("No file extracted. Existing files are left in place")?;
-    Ok(output)
+    Ok((output, receipt))
 }
 
 #[cfg(test)]

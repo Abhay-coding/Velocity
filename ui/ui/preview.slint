@@ -1,7 +1,8 @@
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
 export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing }
+export struct PreviewLine { text: string, kind: int }
 
 export struct PreviewView {
     kind: PreviewKind,
@@ -9,6 +10,7 @@ export struct PreviewView {
     text: string,
     status: string,
     metadata: string,
+    lines: [PreviewLine],
 }
 
 export component PreviewContent inherits Rectangle {
@@ -27,9 +29,24 @@ export component PreviewContent inherits Rectangle {
             wrap: word-wrap;
             accessible-live-region: polite;
         }
-        if ready && (view.kind == PreviewKind.Text || view.kind == PreviewKind.Listing): ScrollView {
+        if ready && view.lines.length == 0 && (view.kind == PreviewKind.Text || view.kind == PreviewKind.Listing): ScrollView {
             min-height: 0px; vertical-stretch: 1;
             Text { text: view.text; font-family: "Consolas"; font-size: 13px * Theme.text-scale; color: Theme.ink; wrap: char-wrap; }
+        }
+        if ready && view.lines.length > 0: ListView {
+            min-height: 0px; vertical-stretch: 1; horizontal-scrollbar-policy: as-needed;
+            for line[i] in view.lines: Rectangle {
+                height: (line.kind == 2 ? 29px : 21px) * Theme.text-scale;
+                background: line.kind == 3 ? Theme.selection : line.kind == 5 && mod(i, 2) == 0 ? Theme.surface : Theme.canvas;
+                Text {
+                    x: 5px; width: parent.width - 10px; height: parent.height;
+                    text: line.text; overflow: elide; vertical-alignment: center;
+                    color: line.kind == 4 ? Theme.muted : line.kind == 1 || line.kind == 2 ? Theme.accent : Theme.ink;
+                    font-weight: line.kind == 2 || line.kind == 3 ? 670 : 500;
+                    font-family: line.kind == 2 || line.kind == 6 ? "Segoe UI" : "Consolas";
+                    font-size: (line.kind == 2 ? 17px : 13px) * Theme.text-scale;
+                }
+            }
         }
         if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame): Image {
             vertical-stretch: 1; min-height: 0px;

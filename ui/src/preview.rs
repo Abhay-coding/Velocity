@@ -16,17 +16,18 @@ use std::{
 };
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
-use slint::{ComponentHandle, Image, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, ModelRc, SharedPixelBuffer, VecModel};
 use tokio::{runtime::Runtime, sync::watch, task::JoinSet};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
-use crate::{format_bytes, format_timestamp, PreviewKind, PreviewView, SearchBar};
+use crate::{format_bytes, format_timestamp, PreviewKind, PreviewLine, PreviewView, SearchBar};
 
 mod media;
 mod document;
+mod styled;
 pub(crate) use document::worker as run_document_worker;
 
 const TEXT_BYTES: usize = 32 * 1024;
@@ -52,6 +53,11 @@ pub(crate) struct Loaded {
 
 enum Content {
     Text {
+        excerpt: String,
+        clipped: bool,
+    },
+    Styled {
+        lines: Vec<PreviewLine>,
         excerpt: String,
         clipped: bool,
     },
@@ -113,6 +119,12 @@ impl Loaded {
                 } else {
                     "".into()
                 };
+            }
+            Content::Styled { lines, excerpt, clipped } => {
+                view.kind = PreviewKind::Text;
+                view.text = excerpt.into();
+                view.lines = ModelRc::new(VecModel::from(lines));
+                if clipped { view.status = "Beginning of file".into(); }
             }
             Content::Listing {
                 entries,
@@ -486,7 +498,7 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
         media::archive_listing(&bytes)
             .unwrap_or(Content::Details("This ZIP listing could not be read."))
     } else if text {
-        preview_text(&bytes).unwrap_or_else(|| hex_preview(&bytes))
+        preview_text(&bytes).map_or_else(|| hex_preview(&bytes), |content| styled::format(content, &extension))
     } else {
         hex_preview(&bytes)
     };

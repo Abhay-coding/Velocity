@@ -1,0 +1,71 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+
+export struct DownloadRow { name: string, path: string, status: string }
+
+export component DownloadsWindow inherits Window {
+    title: "Velocity Downloads";
+    preferred-width: 680px; preferred-height: 490px;
+    min-width: 480px; min-height: 330px;
+    background: Theme.canvas; default-font-family: "Segoe UI";
+    in property <bool> dark: true;
+    in property <bool> watching;
+    in property <string> folder;
+    in property <string> message;
+    in property <string> revision;
+    in property <[DownloadRow]> rows;
+    in-out property <int> selected: -1;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    callback toggle-monitor();
+    callback update-reminder(int, int, string);
+    callback check-now();
+    callback refresh-inbox();
+    VerticalLayout {
+        padding: 15px; spacing: 8px;
+        HorizontalLayout {
+            Text { text: "Downloads reminders"; font-size: 20px; font-weight: 700; color: Theme.ink; horizontal-stretch: 1; vertical-alignment: center; }
+            Button { text: watching ? "Pause watching" : "Watch Downloads"; primary: !watching; clicked => { toggle-monitor(); } }
+        }
+        Text { text: watching ? folder : "Enable reminders for new files in your Windows Downloads folder."; color: Theme.muted; overflow: elide; }
+        ListView {
+            vertical-stretch: 1; accessible-label: "Downloads inbox";
+            for row[index] in rows: Rectangle {
+                height: 53px;
+                background: selected == index ? Theme.selection : point.has-hover ? Theme.hover : Theme.surface;
+                accessible-role: list-item; accessible-label: row.name + ", " + row.status; accessible-item-selected: selected == index;
+                accessible-action-default => { selected = index; }
+                VerticalLayout {
+                    padding: 7px; spacing: 3px;
+                    Text { text: row.name; color: Theme.ink; font-weight: 600; overflow: elide; }
+                    Text { text: row.status + " · " + row.path; color: Theme.muted; overflow: elide; }
+                }
+                point := TouchArea { clicked => { selected = index; } }
+            }
+        }
+        if selected >= 0: HorizontalLayout {
+            spacing: 4px;
+            Button { text: "In 2 hours"; compact: true; clicked => { update-reminder(selected, 0, ""); } }
+            Button { text: "In 1 day"; compact: true; clicked => { update-reminder(selected, 1, ""); } }
+            Button { text: "Unsure"; compact: true; clicked => { update-reminder(selected, 2, ""); } }
+            Button { text: "Dismiss"; compact: true; quiet: true; clicked => { update-reminder(selected, 3, ""); } }
+            Button { text: "Keep"; compact: true; quiet: true; clicked => { update-reminder(selected, 4, ""); } }
+        }
+        if selected >= 0: HorizontalLayout {
+            spacing: 5px;
+            Text { text: "Choose a date"; color: Theme.muted; vertical-alignment: center; }
+            Rectangle {
+                border-radius: 4px; border-width: 1px; border-color: Theme.line; width: 132px; min-height: 32px;
+                date := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; single-line: true; color: Theme.ink; vertical-alignment: center; text: ""; accessible-role: text-input; accessible-label: "Reminder date in YYYY-MM-DD format"; }
+            }
+            Button { text: "Set date"; compact: true; enabled: date.text != ""; clicked => { update-reminder(selected, 5, date.text); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            Text { text: message; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; accessible-live-region: polite; }
+            Button { text: "Check now"; compact: true; quiet: true; enabled: watching; clicked => { check-now(); } }
+        }
+    }
+}

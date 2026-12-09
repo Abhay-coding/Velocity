@@ -102,6 +102,10 @@ Choose **Archives → Add project folder** to opt a folder into ZIP member searc
 
 [Archive format capabilities and limits](docs/archive-capabilities.md)
 
+Use **File operations** in Workspace to transfer files, review a batch rename, create archives, or inspect disk usage. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
+
+[Phase 8 file tools and validation](docs/phase-8-file-tools.md)
+
 ## Browse folders in the workspace
 
 Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. Velocity switches from compact search to the workspace and returns to search when you close it. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
