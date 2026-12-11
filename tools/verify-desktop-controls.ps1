@@ -24,8 +24,8 @@ try {
     if ($Target) { $buildArgs += @('--target', $Target) }
     cargo @buildArgs
     if ($LASTEXITCODE) { throw "Desktop acceptance build exited with code $LASTEXITCODE." }
-    $target = (Resolve-Path -LiteralPath target).Path
-    $stage = Join-Path $target ('velocity-controls-' + [Guid]::NewGuid().ToString('N'))
+    $targetDir = (Resolve-Path -LiteralPath target).Path
+    $stage = Join-Path $targetDir ('velocity-controls-' + [Guid]::NewGuid().ToString('N'))
     $healthy = Join-Path $stage 'healthy'
     $reservoir = Join-Path $stage 'reservoir'
     $process = $null
@@ -83,7 +83,7 @@ try {
             }
             [IO.File]::Create((Join-Path $group "shutdown-$index.txt")).Dispose()
         }
-        $binary = if ($Target) { Join-Path $target "$Target/debug/velocity-ui.exe" } else { Join-Path $target 'debug/velocity-ui.exe' }
+        $binary = if ($Target) { Join-Path $targetDir "$Target/debug/velocity-ui.exe" } else { Join-Path $targetDir 'debug/velocity-ui.exe' }
         Copy-Item -LiteralPath $binary -Destination $stage
         $excluded = Join-Path $stage 'phase-three-excluded'
         $null = New-Item -ItemType Directory -Path $excluded
@@ -137,7 +137,7 @@ try {
         }
         if (Test-Path -LiteralPath $stage) {
             $resolved = (Resolve-Path -LiteralPath $stage).Path
-            if ($resolved -ine $stage -or [IO.Path]::GetDirectoryName($resolved) -ine $target) {
+            if ($resolved -ine $stage -or [IO.Path]::GetDirectoryName($resolved) -ine $targetDir) {
                 throw 'Unexpected desktop test fixture path.'
             }
             Remove-Item -LiteralPath $resolved -Recurse -Force

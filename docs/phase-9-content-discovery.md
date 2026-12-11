@@ -22,6 +22,8 @@ Text, OCR output, and related-search data use zero bytes of persistent index sto
 | Duplicate review | Three equal-size physical files and one hard link required 15 bytes of verification reads. The two identical files grouped together, the different file stayed out, and the alias appeared as a hard link. |
 | Drive catalog | Tests exercised a mounted volume, simulated letter reuse and reconnection, and checked that the stored snapshot omits file content. A test with two physical removable drives remains open. |
 
+The workspace suite passed 83 tests. The Windows desktop acceptance run passed remembered-phrase search, keyboard opening, access rechecks, related search, duplicate verification, and clearing the catalog and scope.
+
 ## Repeat validation
 
 ```powershell
