@@ -22,7 +22,9 @@ Text, OCR output, and related-search data use zero bytes of persistent index sto
 | Duplicate review | Three equal-size physical files and one hard link required 15 bytes of verification reads. The two identical files grouped together, the different file stayed out, and the alias appeared as a hard link. |
 | Drive catalog | Tests exercised a mounted volume, simulated letter reuse and reconnection, and checked that the stored snapshot omits file content. A test with two physical removable drives remains open. |
 
-The workspace suite passed 83 tests. The Windows desktop acceptance run passed remembered-phrase search, keyboard opening, access rechecks, related search, duplicate verification, and clearing the catalog and scope.
+The Windows desktop acceptance run passed remembered-phrase search, keyboard opening, access rechecks, related search, duplicate verification, and clearing the catalog and scope.
+
+On December 11, 2026, the workspace suite passed 84 tests and the dedicated discovery desktop suite passed again. A follow-up benchmark indexed the same 1,600 documents in 898 ms and answered the exact query in 17 ms. Filename median/p95 were 254/314 µs before and 176/296 µs during indexing. The upright and rotated OCR images both matched in a 379 ms scan. The bilingual check again reported that the Hindi OCR language was unavailable. Windows listed only `en-GB` and `en-US` on this machine. A real two-drive letter reuse trial still requires two removable drives. The related search pilot still needs users working with their own project files.
 
 ## Repeat validation
 
