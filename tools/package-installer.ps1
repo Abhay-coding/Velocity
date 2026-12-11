@@ -39,7 +39,7 @@ try {
     $stage = Join-Path $target ('velocity-installer-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $stage
     try {
-        Copy-Item -LiteralPath target/release/velocity-ui.exe,config.example.toml -Destination $stage
+        Copy-Item -LiteralPath target/release/velocity-ui.exe,docs/config.example.toml -Destination $stage
         $id = if ($LocalTest) { 'VelocitySearchPilot' } else { 'VelocitySearch' }
         $channel = if ($LocalTest) { 'pilot' } else { 'stable' }
         $title = if ($LocalTest) { 'Velocity Search Pilot' } else { 'Velocity Search' }
