@@ -106,6 +106,14 @@ Use **File operations** in Workspace to transfer files, review a batch rename, c
 
 [Phase 8 file tools and validation](docs/phase-8-file-tools.md)
 
+## Find text, screenshots, and copies
+
+Open **Find in files** from Search or from the command palette in Search or Workspace. Choose **Add folder** and select a folder to search. **Content** finds phrases in text and Markdown, shows the matching line, and opens the file with <kbd>Enter</kbd>. **Screenshots** searches text recognized by Windows OCR and shows the source image. **Related** is a local search pilot for paraphrased queries.
+
+Use **Duplicates → Verify duplicates** for a read-only check of matching copies and hard links. Use **Drive catalog → Catalog folder** to keep a list of filenames from a drive you choose. Offline matches are available in **Drive catalog** and open when the same volume and file are available.
+
+[Phase 9 content discovery and validation](docs/phase-9-content-discovery.md)
+
 ## Browse folders in the workspace
 
 Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. Velocity switches from compact search to the workspace and returns to search when you close it. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.

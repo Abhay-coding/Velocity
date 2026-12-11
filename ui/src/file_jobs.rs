@@ -40,7 +40,7 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    fn read(file: &File) -> io::Result<Self> {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error());
@@ -69,6 +69,14 @@ impl Identity {
 
     pub(crate) fn same_object(self, other: Self) -> bool {
         (self.volume, self.index, self.created) == (other.volume, other.index, other.created)
+    }
+
+    pub(crate) fn object_key(self) -> (u32, u64, u64) {
+        (self.volume, self.index, self.created)
+    }
+
+    pub(crate) fn size(self) -> u64 {
+        self.size
     }
 }
 

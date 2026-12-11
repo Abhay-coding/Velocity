@@ -37,11 +37,12 @@ pub(crate) enum Action {
     AddToShelf,
     Shelf,
     Downloads,
+    Discovery,
     Shortcuts,
 }
 
 impl Action {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -65,6 +66,7 @@ impl Action {
         Self::AddToShelf,
         Self::Shelf,
         Self::Downloads,
+        Self::Discovery,
         Self::Shortcuts,
     ];
 
@@ -93,6 +95,7 @@ impl Action {
             Self::AddToShelf => "Add to Shelf",
             Self::Shelf => "Open Shelf",
             Self::Downloads => "Downloads reminders",
+            Self::Discovery => "Find in files",
             Self::Shortcuts => "Keyboard shortcuts",
         }
     }
@@ -255,7 +258,7 @@ impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
             Action::Reveal => self.split && self.files,
@@ -741,6 +744,10 @@ pub(crate) fn wire_search(
                 }
                 Target::Action(Action::Downloads) => {
                     crate::downloads::show(ui.get_dark());
+                    return;
+                }
+                Target::Action(Action::Discovery) => {
+                    ui.invoke_find_in_files();
                     return;
                 }
                 Target::Folder(path) => {

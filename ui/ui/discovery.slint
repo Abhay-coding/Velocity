@@ -1,0 +1,169 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+import { PreviewView, PreviewContent } from "preview.slint";
+
+export struct DiscoveryRow { title: string, path: string, detail: string, snippet: string, openable: bool }
+
+export component DiscoveryWindow inherits Window {
+    title: "Velocity Find in Files";
+    preferred-width: 900px; preferred-height: 615px;
+    min-width: 600px; min-height: 380px;
+    background: Theme.canvas; default-font-family: "Segoe UI";
+
+    in property <bool> dark: true;
+    in property <int> mode;
+    in property <[string]> folders;
+    in property <int> scope: -1;
+    in property <string> scope-path;
+    in property <[DiscoveryRow]> rows;
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <string> status;
+    in property <bool> preview-ready;
+    in property <PreviewView> preview;
+    in-out property <int> selected: -1;
+    in-out property <bool> show-folders;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    changed selected => { select-row(selected); }
+
+    callback change-mode(int);
+    callback add-scope();
+    callback choose-scope(int);
+    callback remove-scope(int);
+    callback search(string, bool, string);
+    callback open-result(int);
+    callback select-row(int);
+    callback cancel-search();
+    callback forget-catalog();
+    callback scan-catalog();
+
+    public function reset-query() { field.text = ""; selected = -1; }
+    public function focus-query() { field.focus(); }
+    public function has-list-focus() -> bool { keys.has-focus; }
+    function navigate(index: int) {
+        if rows.length == 0 { return; }
+        selected = clamp(index, 0, rows.length - 1);
+        let top = selected * 72px + list.content-y;
+        if top < 0px { list.content-y -= top; }
+        if top + 72px > list.visible-height { list.content-y -= top + 72px - list.visible-height; }
+    }
+
+    VerticalLayout {
+        padding: 14px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 5px;
+            for tab[index] in ["Content", "Screenshots", "Related", "Duplicates", "Drive catalog"]: Button {
+                text: tab; quiet: true; filter: true; compact: true; active: index == mode;
+                clicked => { change-mode(index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Folders"; quiet: true; compact: true; active: show-folders; clicked => { show-folders = !show-folders; } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: scope-path == "" ? "No search folder selected" : scope-path;
+                color: Theme.muted; overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
+            }
+            Button { text: "Add folder"; compact: true; enabled: !busy; clicked => { add-scope(); } }
+        }
+        if show-folders && folders.length > 0: ListView {
+            height: min(folders.length * 36px, 108px);
+            accessible-label: "Opted-in search folders";
+            for folder[i] in folders: HorizontalLayout {
+                height: 36px; spacing: 5px;
+                Button { text: folder; align-left: true; fill-width: true; quiet: true; compact: true; active: i == scope; horizontal-stretch: 1; clicked => { choose-scope(i); } }
+                Button { text: "Remove"; quiet: true; compact: true; accessible-name: "Remove " + folder; clicked => { remove-scope(i); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                min-height: 37px; horizontal-stretch: 1; border-width: 1px; border-radius: 5px;
+                border-color: field.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
+                Text {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    text: mode == 0 ? "Remembered phrase" : mode == 1 ? "Text in images" : mode == 2 ? "Describe the document" : mode == 3 ? "Filter groups by filename (optional)" : "Filter catalog by filename";
+                    visible: field.text == "" && !field.has-focus; color: Theme.muted; vertical-alignment: center; overflow: elide;
+                }
+                field := TextInput {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    text: ""; single-line: true; color: Theme.ink; vertical-alignment: center;
+                    accessible-role: text-input; accessible-label: "Find in files";
+                    accepted => { if !busy { search(self.text, false, language.text); } }
+                    key-pressed(event) => {
+                        if event.text == Key.DownArrow && rows.length > 0 { navigate(0); keys.focus(); return accept; }
+                        return reject;
+                    }
+                }
+            }
+            Rectangle {
+                visible: mode == 1; width: mode == 1 ? 94px : 0px; min-height: 33px; border-width: 1px; border-radius: 5px;
+                border-color: language.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
+                Text { x: 6px; width: parent.width - 12px; height: parent.height; text: "Language"; visible: language.text == "" && !language.has-focus; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                language := TextInput {
+                    x: 6px; width: parent.width - 12px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center;
+                    accessible-role: text-input; accessible-label: "OCR language tag, for example en-US or hi-IN; blank uses Windows settings";
+                    accepted => { if mode == 1 && !busy { search(field.text, false, self.text); } }
+                }
+            }
+            Button { text: mode == 3 ? "Verify duplicates" : "Search"; primary: true; enabled: !busy && (scope >= 0 || mode == 4); clicked => { search(field.text, false, language.text); } }
+            if mode < 3: Button { text: mode == 1 ? "Scan images" : "Refresh index"; compact: true; enabled: !busy && scope >= 0; clicked => { search(field.text, true, language.text); } }
+            if mode == 4: Button { text: "Catalog folder"; compact: true; enabled: !busy && scope >= 0; clicked => { scan-catalog(); } }
+            if mode == 4: Button { text: "Clear catalog"; quiet: true; compact: true; enabled: !busy; clicked => { forget-catalog(); } }
+            if busy: Button { text: "Cancel"; quiet: true; compact: true; clicked => { cancel-search(); } }
+        }
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            key-pressed(event) => {
+                if event.text == Key.DownArrow { navigate(selected + 1); return accept; }
+                if event.text == Key.UpArrow { navigate(selected - 1); return accept; }
+                if event.text == Key.Return && selected >= 0 && selected < rows.length && rows[selected].openable { open-result(selected); return accept; }
+                if event.text == Key.Escape { field.focus(); return accept; }
+                return reject;
+            }
+        }
+        HorizontalLayout {
+            spacing: 9px; vertical-stretch: 1;
+            Rectangle {
+                background: Theme.surface; border-radius: 6px; border-color: Theme.line; border-width: 1px; clip: true; horizontal-stretch: 1;
+                list := ListView {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    accessible-label: "Find in files results";
+                    for row[index] in rows: Rectangle {
+                        height: 72px; background: selected == index ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+                        accessible-role: list-item; accessible-label: row.title + ", " + row.detail + ", " + row.snippet;
+                        accessible-item-selected: selected == index;
+                        accessible-action-default => { selected = index; if row.openable { open-result(index); } }
+                        VerticalLayout {
+                            padding: 6px; padding-left: 10px; spacing: 2px;
+                            Text { text: row.title; color: Theme.ink; font-weight: 650; overflow: elide; }
+                            Text { text: row.detail; color: Theme.accent; overflow: elide; }
+                            Text { text: row.snippet == "" ? row.path : row.snippet; color: Theme.muted; overflow: elide; }
+                        }
+                        hit := TouchArea {
+                            clicked => { selected = index; keys.focus(); }
+                            double-clicked => { selected = index; if row.openable { open-result(index); } }
+                        }
+                    }
+                }
+                if rows.length == 0 && !busy: Text {
+                    x: 14px; width: parent.width - 28px; height: parent.height;
+                    text: ready ? "No matching files" : "Select a folder and choose a search above.";
+                    color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+                }
+            }
+            if mode == 1 && selected >= 0 && selected < rows.length: Rectangle {
+                width: 236px; border-radius: 6px; background: Theme.surface; clip: true;
+                PreviewContent { x: 0; y: 0; width: parent.width; height: parent.height; view: preview; ready: preview-ready; item-name: rows[selected].title; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: status; color: Theme.muted; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; accessible-live-region: polite; }
+            if selected >= 0 && selected < rows.length && rows[selected].openable: Button { text: "Open file"; compact: true; clicked => { open-result(selected); } }
+        }
+    }
+}

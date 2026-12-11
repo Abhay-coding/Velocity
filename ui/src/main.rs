@@ -26,6 +26,7 @@ mod calendar;
 mod commands;
 mod config_recovery;
 mod desktop_appearance;
+mod discovery;
 mod disk_usage;
 mod downloads;
 mod file_jobs;
@@ -502,6 +503,17 @@ fn main() -> VelocityResult<()> {
     downloads::initialize(runtime.handle().clone(), download_settings)
         .map_err(|error| VelocityError::Config(error.to_string()))?;
     disk_usage::initialize(runtime.handle().clone())?;
+    let discovery_settings = (!temporary)
+        .then(|| folder_setup::settings_path("discovery.toml"))
+        .transpose()?;
+    discovery::initialize(runtime.handle().clone(), discovery_settings)
+        .map_err(|error| VelocityError::Config(error.to_string()))?;
+    let find = ui.as_weak();
+    ui.on_find_in_files(move || {
+        if let Some(ui) = find.upgrade() {
+            discovery::open(ui.get_dark());
+        }
+    });
     #[cfg(feature = "desktop-acceptance")]
     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
         workspace_window.window().set_rendering_notifier(|state, _| {

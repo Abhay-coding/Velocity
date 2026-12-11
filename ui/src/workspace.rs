@@ -833,6 +833,7 @@ impl Browser {
                     }
                     Action::Shelf => crate::shelf::show(ui.get_dark()),
                     Action::Downloads => crate::downloads::show(ui.get_dark()),
+                    Action::Discovery => crate::discovery::open(ui.get_dark()),
                     Action::CopyPath | Action::CopyName | Action::OpenContaining => {
                         this.file_command(ui, action)
                     }
