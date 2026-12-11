@@ -42,10 +42,6 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 - **All** clears the file or folder filter. If a refresh removes the selected result, select a new one before opening it.
 - The wide layout shows item details. Choose **Load metadata** for size and modification time. Switch between light and dark appearance in the app or tray. Velocity follows Windows contrast themes, animation preferences, and text size.
 
-<p align="center">
-  <img src="screenshots/compact-layout.png" alt="Compact Velocity window in light mode with the Files filter selected" width="395">
-</p>
-
 </details>
 
 ## Browse archives and search their members

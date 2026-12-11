@@ -1,15 +1,15 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
 
 export struct UsageRow {
     name: string, detail: string, folder: bool, x: float, y: float, width: float, height: float,
 }
 
-export component DiskUsageWindow inherits Window {
+export component DiskUsageWindow inherits VelocityWindow {
     title: "Velocity Disk Usage";
     preferred-width: 760px; preferred-height: 560px;
     min-width: 490px; min-height: 340px;
-    background: Theme.canvas; default-font-family: "Segoe UI";
+    default-font-family: "Segoe UI";
     in property <bool> dark: true;
     in property <bool> busy;
     in property <bool> can-back;

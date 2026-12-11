@@ -1,5 +1,5 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, EntryIcon, Theme } from "theme.slint";
+import { Button, EntryIcon, Theme, VelocityWindow } from "theme.slint";
 import { PreviewContent, PreviewView } from "preview.slint";
 
 export struct ArchiveRow {
@@ -8,14 +8,13 @@ export struct ArchiveRow {
     folder: bool,
 }
 
-export component ArchiveWindow inherits Window {
+export component ArchiveWindow inherits VelocityWindow {
     title: "Velocity Archives";
     preferred-width: 880px;
     preferred-height: 590px;
     min-width: 530px;
     min-height: 360px;
     default-font-family: "Segoe UI";
-    background: Theme.canvas;
 
     in property <bool> dark: true;
     function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
@@ -117,7 +116,7 @@ export component ArchiveWindow inherits Window {
         HorizontalLayout {
             spacing: 10px; vertical-stretch: 1;
             Rectangle {
-                border-radius: 7px; border-width: 1px; border-color: Theme.line; background: Theme.surface; clip: true;
+                border-radius: 10px; border-width: 1px; border-color: Theme.line; background: Theme.glass; clip: true;
                 horizontal-stretch: 1; min-width: 0px;
                 if !browsing && location == "": ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
@@ -162,7 +161,7 @@ export component ArchiveWindow inherits Window {
             }
             if show-preview: Rectangle {
                 horizontal-stretch: 0; width: 220px;
-                border-color: Theme.line; border-width: 1px; border-radius: 7px; background: Theme.surface; clip: true;
+                border-color: Theme.line; border-width: 1px; border-radius: 10px; background: Theme.glass; clip: true;
                 VerticalLayout {
                     padding: 10px; spacing: 8px;
                     HorizontalLayout {

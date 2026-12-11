@@ -1,13 +1,13 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
 
 export struct DownloadRow { name: string, path: string, status: string }
 
-export component DownloadsWindow inherits Window {
+export component DownloadsWindow inherits VelocityWindow {
     title: "Velocity Downloads";
     preferred-width: 680px; preferred-height: 490px;
     min-width: 480px; min-height: 330px;
-    background: Theme.canvas; default-font-family: "Segoe UI";
+    default-font-family: "Segoe UI";
     in property <bool> dark: true;
     in property <bool> watching;
     in property <string> folder;

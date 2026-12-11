@@ -1,5 +1,7 @@
 # Velocity for Windows
 
+<img src="../ui/assets/velocity.svg" alt="" width="72">
+
 Velocity searches files and folders you choose. Press **Alt+Space** to show search and **Enter** to open a result.
 
 | Build | Availability |

@@ -11,7 +11,7 @@ import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 
-import { Button, ChromeSurface, EntryIcon, SatinBackdrop, ShortcutKey, Theme, VelocityMark } from "theme.slint";
+import { Button, ChromeSurface, EntryIcon, SatinBackdrop, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 export { WorkspaceWindow, WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -70,13 +70,12 @@ component SearchInput inherits UiverseInputSurface {
     }
 }
 
-export component ConfigRecovery inherits Window {
+export component ConfigRecovery inherits VelocityWindow {
     title: "Velocity Search · Configuration recovery";
     preferred-width: 680px;
     preferred-height: 390px;
     min-width: 475px;
     min-height: 350px;
-    background: Theme.canvas;
     in property <string> config-path;
     in property <string> diagnostic;
     in property <string> action-error;
@@ -165,7 +164,6 @@ component SearchField inherits Rectangle {
     border-radius: 4px;
     border-width: field.has-focus ? 2px : 1px;
     border-color: field.has-focus ? Theme.accent : Theme.line;
-    background: Theme.canvas;
     forward-focus: field;
     public function edit() { field.focus(); field.select-all(); }
 
@@ -223,14 +221,13 @@ struct CalendarDay {
 
 struct CalendarWeek { days: [CalendarDay] }
 
-export component SearchBar inherits Window {
+export component SearchBar inherits VelocityWindow {
     title: "Velocity Search";
     preferred-width: 984px;
     preferred-height: 640px;
     min-width: 420px;
     min-height: 360px;
     default-font-family: "Segoe UI";
-    background: Theme.canvas;
 
     in-out property <bool> dark: true;
     in property <string> hotkey-hint: "Alt+Space";
@@ -964,12 +961,14 @@ export component SearchBar inherits Window {
                     max-width: wide || !show-saved-panel ? 10000px : 0px;
                     property <length> name-column: self.width * 0.48 - 38px;
                     property <length> header-height: search-results.length > 0 && !quick-view && !launcher-view ? 26px * Theme.text-scale : 0px;
-                    background: quick-view && quick-items.length == 0 ? Theme.canvas : Theme.surface;
+                    background: quick-view && quick-items.length == 0 ? transparent : Theme.glass;
                     horizontal-stretch: 1;
-                    border-radius: 4px; clip: true;
+                    border-radius: 10px; clip: true;
+                    border-width: quick-view && quick-items.length == 0 ? 0px : 1px;
+                    border-color: Theme.line;
                     if table.header-height > 0px: Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: table.header-height;
-                        background: Theme.canvas;
+                        background: Theme.chrome.with-alpha(Theme.high-contrast ? 1 : 0.80);
                         Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         if wide: Text { x: 50px + table.name-column; text: "Location"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         Text {
@@ -997,7 +996,7 @@ export component SearchBar inherits Window {
                             height: row-height;
                             property <bool> marked: index < marked-results.length && marked-results[index];
                             property <bool> ctrl-click;
-                            background: row.pressed ? Theme.pressed : selected == index || marked ? Theme.selection : row.has-hover ? Theme.hover : Theme.surface;
+                            background: row.pressed ? Theme.pressed : selected == index || marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path
                                 + (item.match_note == "" ? "" : ", " + item.match_note)

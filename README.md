@@ -1,5 +1,6 @@
 <h1 align="center">
-  <img src="docs/screenshots/readme-hero.webp" alt="Velocity Search" width="960">
+  <img src="ui/assets/velocity.svg" alt="" width="96"><br>
+  Velocity
 </h1>
 
 <p align="center">
@@ -8,17 +9,22 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><strong>Try Velocity</strong></a> ·
+  <a href="#watch-velocity-in-action"><strong>Watch the demo</strong></a> ·
+  <a href="#get-started">Try Velocity</a> ·
   <a href="docs/usage.md">User guide</a> ·
   <a href="#performance">Benchmarks</a> ·
   <a href="https://github.com/Abhay-coding/Velocity/issues">Feedback</a>
 </p>
 
-<p align="center">
-  <a href="docs/screenshots/search-results.png"><img src="docs/screenshots/readme-preview.webp" alt="Velocity search showing matching files, their folders, and a preview alongside the results" width="820"></a>
-</p>
-
 Press <kbd>Alt</kbd> + <kbd>Space</kbd> from any app to search the folders you choose. Type part of a filename, compare results with <kbd>Space</kbd>, and open the right one with <kbd>Enter</kbd>. Velocity's default index runs on your PC.
+
+## Watch Velocity in action
+
+[![Velocity search in the dark glass theme. Play the 19-second demo.](docs/media/velocity-demo.jpg)](https://raw.githubusercontent.com/Abhay-coding/Velocity/main/docs/media/velocity-demo.mp4)
+
+See **Alt+Space** launch search, find a phrase inside a file, and work across split panes. The demo ends with three steps for your first search.
+
+Music excerpt from *Happy Beats / Business Moves Vol. 10* by [Sascha Ende](https://ende.app/en), under [CC BY 4.0](https://ende.app/en/standard-license).
 
 ## What you can do
 
@@ -53,6 +59,7 @@ In a Windows test with a warm, million-entry filename index, Velocity painted th
 ## Explore further
 
 - [User guide](docs/usage.md) for filters, shortcuts, Workspace, and settings.
+- [The Velocity mark](docs/brand.md) and what its two shapes mean.
 - [Archive format support](docs/archive-capabilities.md) and [file tools validation](docs/phase-8-file-tools.md).
 - [Content search validation](docs/phase-9-content-discovery.md) for OCR, related search, duplicate review, and offline drive catalogs.
 - [Report a bug or share a workflow](https://github.com/Abhay-coding/Velocity/issues). For a search or file operation that went wrong, include the steps and what you expected to happen.

@@ -1,5 +1,5 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, ChromeSurface, EntryIcon, Glyph, SatinBackdrop, Theme } from "theme.slint";
+import { Button, ChromeSurface, EntryIcon, Glyph, SatinBackdrop, Theme, VelocityWindow } from "theme.slint";
 import { PreviewContent, PreviewView } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
@@ -127,7 +127,7 @@ component PanePanel inherits Rectangle {
         }
     }
 
-    background: Theme.surface; border-radius: 4px; clip: true;
+    background: Theme.glass; border-radius: 10px; clip: true;
     border-width: 1px;
     border-color: active && position-label != "" ? Theme.accent : Theme.divider;
     Rectangle {
@@ -375,11 +375,10 @@ component PanePanel inherits Rectangle {
     }
 }
 
-export component WorkspaceWindow inherits Window {
+export component WorkspaceWindow inherits VelocityWindow {
     title: "Velocity Workspace";
     preferred-width: 1080px; preferred-height: 690px;
     min-width: 520px; min-height: 430px;
-    background: Theme.canvas;
     default-font-family: "Segoe UI";
 
     in property <bool> dark: true;

@@ -1,13 +1,13 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
 
 export struct ShelfRow { name: string, location: string, tag: int, unresolved: bool }
 
-export component ShelfWindow inherits Window {
+export component ShelfWindow inherits VelocityWindow {
     title: "Velocity Shelf";
     preferred-width: 650px; preferred-height: 470px;
     min-width: 420px; min-height: 300px;
-    background: Theme.canvas; default-font-family: "Segoe UI";
+    default-font-family: "Segoe UI";
     in property <bool> dark: true;
     in property <[ShelfRow]> rows;
     in property <string> message;

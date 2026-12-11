@@ -1,14 +1,14 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
 import { PreviewView, PreviewContent } from "preview.slint";
 
 export struct DiscoveryRow { title: string, path: string, detail: string, snippet: string, openable: bool }
 
-export component DiscoveryWindow inherits Window {
+export component DiscoveryWindow inherits VelocityWindow {
     title: "Velocity Find in Files";
     preferred-width: 900px; preferred-height: 615px;
     min-width: 600px; min-height: 380px;
-    background: Theme.canvas; default-font-family: "Segoe UI";
+    default-font-family: "Segoe UI";
 
     in property <bool> dark: true;
     in property <int> mode;
@@ -128,7 +128,7 @@ export component DiscoveryWindow inherits Window {
         HorizontalLayout {
             spacing: 9px; vertical-stretch: 1;
             Rectangle {
-                background: Theme.surface; border-radius: 6px; border-color: Theme.line; border-width: 1px; clip: true; horizontal-stretch: 1;
+                background: Theme.glass; border-radius: 10px; border-color: Theme.line; border-width: 1px; clip: true; horizontal-stretch: 1;
                 list := ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     accessible-label: "Find in files results";
@@ -156,7 +156,7 @@ export component DiscoveryWindow inherits Window {
                 }
             }
             if mode == 1 && selected >= 0 && selected < rows.length: Rectangle {
-                width: 236px; border-radius: 6px; background: Theme.surface; clip: true;
+                width: 236px; border-radius: 10px; background: Theme.glass; clip: true;
                 PreviewContent { x: 0; y: 0; width: parent.width; height: parent.height; view: preview; ready: preview-ready; item-name: rows[selected].title; }
             }
         }

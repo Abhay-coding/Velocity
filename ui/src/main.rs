@@ -1347,20 +1347,14 @@ fn main() -> VelocityResult<()> {
         menu.append(item)
             .map_err(|err| VelocityError::Config(err.to_string()))?;
     }
-    let mut pixels = vec![0; 32 * 32 * 4];
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let (x, y) = (i % 32, i / 32);
-        if (3..29).contains(&x) && (3..29).contains(&y) {
-            let arm = 3 + (28 - y) / 2;
-            let is_mark = (7..25).contains(&y) && x.abs_diff(15).abs_diff(arm) <= 2;
-            pixel.copy_from_slice(if is_mark {
-                &[189, 221, 252, 255]
-            } else {
-                &[56, 73, 89, 255]
-            });
-        }
-    }
-    let icon = tray_icon::Icon::from_rgba(pixels, 32, 32)
+    let tray_mark = image::load_from_memory_with_format(
+        include_bytes!("../assets/velocity.png"),
+        image::ImageFormat::Png,
+    )
+    .map_err(|err| VelocityError::Config(err.to_string()))?
+    .into_rgba8();
+    let (width, height) = tray_mark.dimensions();
+    let icon = tray_icon::Icon::from_rgba(tray_mark.into_raw(), width, height)
         .map_err(|err| VelocityError::Config(err.to_string()))?;
     let _tray = TrayIconBuilder::new()
         .with_icon(icon)

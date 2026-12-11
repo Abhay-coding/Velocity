@@ -45,6 +45,7 @@ try {
         $title = if ($LocalTest) { 'Velocity Search Pilot' } else { 'Velocity Search' }
         $arguments = @('--legacyConsole', '--skip-updates', 'pack', '--packId', $id, '--packVersion', $Version, '--packDir', $stage,
             '--mainExe', 'velocity-ui.exe', '--packTitle', $title, '--channel', $channel,
+            '--icon', (Join-Path $repo 'ui/assets/velocity.ico'),
             '--outputDir', $output, '--runtime', 'win-x64')
         if (!$LocalTest) { $arguments += @('--signParams', $SignParams) }
         & $tool @entryPoint @arguments
