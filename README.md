@@ -20,7 +20,7 @@ Press <kbd>Alt</kbd> + <kbd>Space</kbd> from any app to search the folders you c
 
 ## Watch Velocity in action
 
-[![Velocity search in the dark glass theme. Play the 19-second demo.](docs/media/velocity-demo.jpg)](https://raw.githubusercontent.com/Abhay-coding/Velocity/main/docs/media/velocity-demo.mp4)
+https://github.com/user-attachments/assets/2654ef10-d7ea-4727-b3df-9b975c0ea16d
 
 See **Alt+Space** launch search, find a phrase inside a file, and work across split panes. The demo ends with three steps for your first search.
 
