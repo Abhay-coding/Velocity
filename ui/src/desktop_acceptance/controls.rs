@@ -48,6 +48,8 @@ pub(super) mod folder_views;
 mod archive_browsing;
 #[path = "file_operations.rs"]
 mod file_operations;
+#[path = "content_discovery.rs"]
+mod content_discovery;
 
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAUNCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -79,6 +81,14 @@ pub(crate) fn start_controls(
     let Some(stage) = std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE") else {
         return Ok(None);
     };
+    if std::env::var_os("VELOCITY_DISCOVERY_ACCEPTANCE").is_some() {
+        let (search, stage) = (ui.as_weak(), PathBuf::from(stage));
+        return Ok(Some(runtime.spawn(async move {
+            let result = content_discovery::verify(&search, &stage).await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
     if std::env::var_os("VELOCITY_ARCHIVE_ACCEPTANCE").is_some() {
         let (search, stage) = (ui.as_weak(), PathBuf::from(stage));
         return Ok(Some(runtime.spawn(async move {

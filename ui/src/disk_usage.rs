@@ -284,6 +284,54 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "creates a 2,400-file repository fixture on Windows"]
+    fn measures_repository_scan_with_hard_links_and_a_junction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("outside.bin"), vec![1; 128 * 1024]).unwrap();
+        let body = vec![23; 8192];
+        let mut expected = 0;
+        for module in 0..24 {
+            let folder = root.join(format!("module-{module:02}"));
+            fs::create_dir(&folder).unwrap();
+            for index in 0..100 {
+                let file = folder.join(format!("unit-{index:03}.bin"));
+                fs::write(&file, &body).unwrap();
+                expected += file_jobs::allocation(&file).unwrap().2;
+                if index == 0 {
+                    fs::hard_link(&file, folder.join("alias.bin")).unwrap();
+                }
+            }
+        }
+        let link = root.join("outside-link");
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result);
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = scan(&root, &cancel);
+        let elapsed = started.elapsed();
+        fs::remove_dir(&link).unwrap();
+        let (rows, partial) = result.unwrap();
+        assert!(partial, "the skipped junction must mark the total partial");
+        assert_eq!(rows.iter().map(|row| row.bytes).sum::<u64>(), expected);
+        cancel.store(true, Ordering::Release);
+        let (rows, partial) = scan(&root, &cancel).unwrap();
+        assert!(partial);
+        assert!(rows.iter().all(|row| row.bytes == 0));
+        println!(
+            "Scanned 2,400 files and 24 hard links in {elapsed:?}, {expected} allocated bytes"
+        );
+    }
+
+    #[test]
     fn disk_usage_counts_hard_links_once_and_rejects_links() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("data");

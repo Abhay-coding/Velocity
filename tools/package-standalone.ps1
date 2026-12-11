@@ -23,7 +23,7 @@ try {
     cargo rustc --release --locked --no-default-features --target-dir $target -p velocity-ui --bin velocity-ui -- -C target-feature=+crt-static
     if ($LASTEXITCODE -ne 0) { throw 'Standalone release build failed.' }
 
-    $files = @((Join-Path $target 'release/velocity-ui.exe'), (Join-Path $repo 'config.example.toml'))
+    $files = @((Join-Path $target 'release/velocity-ui.exe'), (Join-Path $repo 'docs/config.example.toml'))
     $archive = Join-Path $target "velocity-standalone-windows-x64-$revision.zip"
     Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
     Get-FileHash -LiteralPath $archive -Algorithm SHA256

@@ -40,7 +40,7 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    fn read(file: &File) -> io::Result<Self> {
+    pub(crate) fn read(file: &File) -> io::Result<Self> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error());
@@ -69,6 +69,14 @@ impl Identity {
 
     pub(crate) fn same_object(self, other: Self) -> bool {
         (self.volume, self.index, self.created) == (other.volume, other.index, other.created)
+    }
+
+    pub(crate) fn object_key(self) -> (u32, u64, u64) {
+        (self.volume, self.index, self.created)
+    }
+
+    pub(crate) fn size(self) -> u64 {
+        self.size
     }
 }
 
@@ -612,6 +620,88 @@ pub(crate) fn inspect(path: &Path, kind: i32, cancel: &AtomicBool) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_destination_stays_unchanged_on_skip_and_keep_both() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).unwrap();
+        let source = root.path().join("report.txt");
+        let existing = destination.join("report.txt");
+        fs::write(&source, b"source contents").unwrap();
+        fs::write(&existing, b"original destination").unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&existing)
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(transfer_one(
+            &source,
+            &destination,
+            Transfer::Copy,
+            Conflict::Skip,
+            &cancel
+        )
+        .unwrap()
+        .is_none());
+        let (copied, _) = transfer_one(
+            &source,
+            &destination,
+            Transfer::Copy,
+            Conflict::KeepBoth,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(copied, destination.join("report (2).txt"));
+        assert_eq!(fs::read(&copied).unwrap(), b"source contents");
+        drop(locked);
+        assert_eq!(fs::read(&existing).unwrap(), b"original destination");
+        assert_eq!(fs::read(&source).unwrap(), b"source contents");
+    }
+
+    #[test]
+    #[ignore = "requires two writable Windows fixed volumes and the Recycle Bin"]
+    fn cross_volume_move_verifies_before_recycling() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir_in(
+            std::env::var_os("VELOCITY_SECOND_VOLUME_FIXTURE")
+                .expect("Set a writable test directory on a second fixed volume"),
+        )
+        .unwrap();
+        let source = source_dir.path().join(format!(
+            "velocity-cross-volume-{}.txt",
+            source_dir.path().file_name().unwrap().to_string_lossy()
+        ));
+        let expected = b"verified cross-volume data".repeat(65_536);
+        fs::write(&source, &expected).unwrap();
+        let _destination_handle = pin_folders(destination.path()).unwrap();
+        assert_ne!(
+            file_identity(&source).unwrap().volume,
+            Identity::read(_destination_handle.last().unwrap())
+                .unwrap()
+                .volume
+        );
+        let cancel = AtomicBool::new(false);
+        let (moved, receipt) = transfer_one(
+            &source,
+            destination.path(),
+            Transfer::Move,
+            Conflict::Skip,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(receipt.is_none());
+        assert!(!source.exists());
+        assert_eq!(fs::read(moved).unwrap(), expected);
+        println!(
+            "Verified {} bytes and recycled {}",
+            expected.len(),
+            source.display()
+        );
+    }
 
     #[test]
     fn copy_move_undo_and_redo_preserve_bytes_and_refuse_edited_targets() {

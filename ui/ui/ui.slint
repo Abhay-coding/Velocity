@@ -2,6 +2,7 @@ export { ArchiveWindow, ArchiveRow } from "archives.slint";
 export { ShelfWindow, ShelfRow } from "shelf.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
+export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
 import { PreviewKind, PreviewView, PreviewContent } from "preview.slint";
 export { PreviewKind, PreviewView, PreviewLine } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
@@ -419,6 +420,7 @@ export component SearchBar inherits Window {
     callback result-opened-folder(int);
     callback browse-result(int);
     callback search-archive-members();
+    callback find-in-files();
     callback show-browsing-workspace();
     callback workspace-theme-changed(bool);
     callback open-when-ready(bool);
@@ -732,6 +734,7 @@ export component SearchBar inherits Window {
                     accessible-live-region: polite;
                 }
                 Button { text: "Archives"; accessible-name: "Search archive members"; quiet: true; compact: true; clicked => { search-archive-members(); } }
+                if wide: Button { text: "Find in files"; quiet: true; compact: true; clicked => { find-in-files(); } }
                 if native-backend && !needs-folder && !launcher-view: Button {
                     text: wide ? "Saved searches" : "Saved";
                     accessible-name: "Saved searches"; filter: true; compact: true; active: show-saved-panel;

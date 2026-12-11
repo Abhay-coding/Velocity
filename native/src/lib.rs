@@ -10,6 +10,11 @@ mod suggestions;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub fn local_volume(path: &std::path::Path) -> Option<Volume> {
+    windows::volume(path)
+}
+
 use std::{
     collections::HashSet,
     ffi::OsString,

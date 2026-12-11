@@ -5,6 +5,8 @@ param(
     [switch]$Accessibility,
     [switch]$WorkspaceViews,
     [switch]$Archives,
+    [switch]$Discovery,
+    [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Target,
     [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
 )
 
@@ -18,10 +20,12 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repo
 try {
-    cargo build --locked -p velocity-ui --features desktop-acceptance
+    $buildArgs = @('build', '--locked', '-p', 'velocity-ui', '--features', 'desktop-acceptance')
+    if ($Target) { $buildArgs += @('--target', $Target) }
+    cargo @buildArgs
     if ($LASTEXITCODE) { throw "Desktop acceptance build exited with code $LASTEXITCODE." }
-    $target = (Resolve-Path -LiteralPath target).Path
-    $stage = Join-Path $target ('velocity-controls-' + [Guid]::NewGuid().ToString('N'))
+    $targetDir = (Resolve-Path -LiteralPath target).Path
+    $stage = Join-Path $targetDir ('velocity-controls-' + [Guid]::NewGuid().ToString('N'))
     $healthy = Join-Path $stage 'healthy'
     $reservoir = Join-Path $stage 'reservoir'
     $process = $null
@@ -72,14 +76,15 @@ try {
         for ($index = 1; $index -le 105; $index++) {
             [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
-        for ($index = 0; !$WorkspaceViews -and !$Archives -and $index -lt 25000; $index++) {
+        for ($index = 0; !$WorkspaceViews -and !$Archives -and !$Discovery -and $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {
                 $group = Join-Path $reservoir "group-$index"
                 $null = [IO.Directory]::CreateDirectory($group)
             }
             [IO.File]::Create((Join-Path $group "shutdown-$index.txt")).Dispose()
         }
-        Copy-Item -LiteralPath target/debug/velocity-ui.exe -Destination $stage
+        $binary = if ($Target) { Join-Path $targetDir "$Target/debug/velocity-ui.exe" } else { Join-Path $targetDir 'debug/velocity-ui.exe' }
+        Copy-Item -LiteralPath $binary -Destination $stage
         $excluded = Join-Path $stage 'phase-three-excluded'
         $null = New-Item -ItemType Directory -Path $excluded
         [IO.File]::WriteAllText((Join-Path $excluded 'excluded-empty-proof.txt'), 'Excluded fixture')
@@ -107,9 +112,10 @@ try {
         if ($Scale) { $launch.EnvironmentVariables['SLINT_SCALE_FACTOR'] = $Scale }
         if ($WorkspaceViews) { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_VIEWS_ONLY'] = '1' }
         if ($Archives) { $launch.EnvironmentVariables['VELOCITY_ARCHIVE_ACCEPTANCE'] = '1' }
+        if ($Discovery) { $launch.EnvironmentVariables['VELOCITY_DISCOVERY_ACCEPTANCE'] = '1' }
         $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        $checks = if ($Archives) { 'archive browsing and project search' } elseif ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
+        $checks = if ($Discovery) { 'content discovery' } elseif ($Archives) { 'archive browsing and project search' } elseif ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
         foreach ($check in $checks) {
             if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
             $process = [Diagnostics.Process]::Start($launch)
@@ -131,7 +137,7 @@ try {
         }
         if (Test-Path -LiteralPath $stage) {
             $resolved = (Resolve-Path -LiteralPath $stage).Path
-            if ($resolved -ine $stage -or [IO.Path]::GetDirectoryName($resolved) -ine $target) {
+            if ($resolved -ine $stage -or [IO.Path]::GetDirectoryName($resolved) -ine $targetDir) {
                 throw 'Unexpected desktop test fixture path.'
             }
             Remove-Item -LiteralPath $resolved -Recurse -Force
