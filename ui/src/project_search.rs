@@ -195,7 +195,7 @@ pub(crate) fn wire(
     scope
 }
 
-fn set_scope(ui: &SearchBar, scope: &RefCell<Option<PathBuf>>, folder: Option<PathBuf>) {
+pub(crate) fn set_scope(ui: &SearchBar, scope: &RefCell<Option<PathBuf>>, folder: Option<PathBuf>) {
     ui.set_project_scope(
         folder
             .as_ref()

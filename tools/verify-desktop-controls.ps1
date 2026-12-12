@@ -6,11 +6,15 @@ param(
     [switch]$WorkspaceViews,
     [switch]$Archives,
     [switch]$Discovery,
+    [switch]$Integrations,
+    [switch]$Software,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Target,
     [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Software -and !$Integrations) { throw 'Software mode requires -Integrations because workspace timing needs GPU frame notifications.' }
+if ($Integrations -and ($Discovery -or $Archives -or $WorkspaceViews)) { throw 'Run each desktop suite separately.' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -76,7 +80,7 @@ try {
         for ($index = 1; $index -le 105; $index++) {
             [IO.File]::Create((Join-Path $healthy ('dispatch-{0:d3}.txt' -f $index))).Dispose()
         }
-        for ($index = 0; !$WorkspaceViews -and !$Archives -and !$Discovery -and $index -lt 25000; $index++) {
+        for ($index = 0; !$WorkspaceViews -and !$Archives -and !$Discovery -and !$Integrations -and $index -lt 25000; $index++) {
             if (($index % 500) -eq 0) {
                 $group = Join-Path $reservoir "group-$index"
                 $null = [IO.Directory]::CreateDirectory($group)
@@ -90,6 +94,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $excluded 'excluded-empty-proof.txt'), 'Excluded fixture')
         $roots = ConvertTo-Json -InputObject @($healthy, (Join-Path $stage 'missing'), $excluded) -Compress
         $config = @('[search]', "roots = $roots", '[excludes]', 'patterns = ["**/phase-three-excluded/**"]')
+        if ($Integrations) { $config += @('[ui]', 'preview_enabled = false') }
         if (!$DefaultHotkey) { $config += @('[hotkey]', 'key = "Ctrl+Shift+F9"') }
         [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config, [Text.UTF8Encoding]::new($false))
         if ($SavedShortcut) {
@@ -113,12 +118,23 @@ try {
         if ($WorkspaceViews) { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_VIEWS_ONLY'] = '1' }
         if ($Archives) { $launch.EnvironmentVariables['VELOCITY_ARCHIVE_ACCEPTANCE'] = '1' }
         if ($Discovery) { $launch.EnvironmentVariables['VELOCITY_DISCOVERY_ACCEPTANCE'] = '1' }
-        $launch.EnvironmentVariables['SLINT_BACKEND'] = 'winit-femtovg'
+        if ($Integrations) { $launch.EnvironmentVariables['VELOCITY_INTEGRATIONS_ACCEPTANCE'] = '1' }
+        $launch.EnvironmentVariables['SLINT_BACKEND'] = if ($Software) { 'winit-software' } else { 'winit-femtovg' }
         $launch.EnvironmentVariables['RUST_LOG'] = 'velocity_ui::hotkey=debug,warn'
-        $checks = if ($Discovery) { 'content discovery' } elseif ($Archives) { 'archive browsing and project search' } elseif ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
+        $checks = if ($Integrations) { 'Windows integration' } elseif ($Discovery) { 'content discovery' } elseif ($Archives) { 'archive browsing and project search' } elseif ($WorkspaceViews) { 'workspace views' } else { 'desktop controls', 'workspace restart' }
         foreach ($check in $checks) {
             if ($check -eq 'workspace restart') { $launch.EnvironmentVariables['VELOCITY_WORKSPACE_RESTART'] = '1' }
+            $started = [Diagnostics.Stopwatch]::StartNew()
             $process = [Diagnostics.Process]::Start($launch)
+            if ($Integrations) {
+                while (!$process.HasExited -and $process.MainWindowHandle -eq [IntPtr]::Zero -and $started.Elapsed.TotalSeconds -lt 10) {
+                    Start-Sleep -Milliseconds 10
+                    $process.Refresh()
+                }
+                if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+                    "Preview disabled, first window observed after $($started.ElapsedMilliseconds) ms, executable $((Get-Item -LiteralPath $binary).Length) bytes"
+                }
+            }
             $out = $process.StandardOutput.ReadToEndAsync()
             $err = $process.StandardError.ReadToEndAsync()
             if (!$process.WaitForExit(90000)) { throw "Acceptance timed out during $check." }

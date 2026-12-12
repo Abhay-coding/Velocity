@@ -34,6 +34,73 @@ pub(super) struct Place {
     pub destination: Destination,
 }
 
+pub(super) fn address_path(address: &str) -> Option<PathBuf> {
+    if Path::new(address).is_absolute() {
+        return Some(address.into());
+    }
+    let mut expanded = OsString::new();
+    let mut rest = address;
+    while let Some((prefix, tail)) = rest.split_once('%') {
+        expanded.push(prefix);
+        let Some((name, suffix)) = tail.split_once('%') else {
+            expanded.push("%");
+            rest = tail;
+            break;
+        };
+        expanded.push(std::env::var_os(name)?);
+        rest = suffix;
+    }
+    expanded.push(rest);
+    if let Some(drive) = expanded
+        .to_str()
+        .filter(|s| s.len() == 2 && s.ends_with(':') && s.as_bytes()[0].is_ascii_alphabetic())
+    {
+        return Some(PathBuf::from(format!("{drive}\\")));
+    }
+    let path = PathBuf::from(expanded);
+    path.is_absolute().then_some(path)
+}
+
+pub(super) fn launch(action: crate::commands::Action, path: &Path) -> io::Result<()> {
+    use crate::commands::Action;
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+    let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?)
+        .join("System32");
+    match action {
+        Action::PowerShell => Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .arg("-NoProfile")
+            .current_dir(path)
+            .spawn()?,
+        Action::Terminal => {
+            let local = std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
+            Command::new(PathBuf::from(local).join(r"Microsoft\WindowsApps\wt.exe"))
+                .current_dir(path)
+                .args(["-d", "."])
+                .spawn()?
+        }
+        Action::Notepad => Command::new(system.join("notepad.exe")).arg(path).spawn()?,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    Ok(())
+}
+
+#[test]
+fn addresses_preserve_literal_paths_and_never_run_commands() {
+    assert_eq!(address_path("D:"), Some(PathBuf::from("D:\\")));
+    assert_eq!(
+        address_path(r"%SystemRoot%\System32"),
+        Some(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32"))
+    );
+    assert_eq!(
+        address_path(r"C:\100% ready"),
+        Some(PathBuf::from(r"C:\100% ready"))
+    );
+    assert_eq!(address_path("cmd /c dir"), None);
+    assert_eq!(address_path(r"%VELOCITY_MISSING_TEST_VAR%\x"), None);
+}
+
 pub(super) fn downloads_address() -> Option<PathBuf> {
     known_path(&FOLDERID_Downloads)
 }

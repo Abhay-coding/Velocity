@@ -21,6 +21,7 @@ use crate::Theme;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Appearance {
+    pub dark: bool,
     contrast: bool,
     motion: bool,
     scale: f32,
@@ -84,6 +85,7 @@ impl Appearance {
         #[cfg(feature = "desktop-acceptance")]
         if std::env::var_os("VELOCITY_ACCESSIBILITY_ACCEPTANCE").is_some() {
             return Self {
+                dark: true,
                 contrast: true,
                 motion: false,
                 scale: 1.5,
@@ -97,6 +99,11 @@ impl Appearance {
             };
         }
         Self {
+            dark: settings
+                .and_then(|settings| settings.GetColorValue(UIColorType::Background).ok())
+                .is_none_or(|color| {
+                    u16::from(color.R) + u16::from(color.G) + u16::from(color.B) < 384
+                }),
             contrast: contrast.dwFlags & HCF_HIGHCONTRASTON != 0,
             motion: animation != 0,
             scale: scale.clamp(1.0, 2.25) as f32,

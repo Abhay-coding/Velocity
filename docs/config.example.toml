@@ -5,7 +5,7 @@ roots = ['C:\Users\you\Documents']
 # ntfs_snapshots = true
 
 [ui]
-# Use "light" or "dark" to choose a startup appearance.
+# Use "system" to follow Windows or choose "light" or "dark".
 theme = "dark"
 max_results = 100
 # Set to false to hide file previews, or lower the maximum eligible file size.

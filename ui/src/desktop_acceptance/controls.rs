@@ -81,6 +81,31 @@ pub(crate) fn start_controls(
     let Some(stage) = std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE") else {
         return Ok(None);
     };
+    if std::env::var_os("VELOCITY_INTEGRATIONS_ACCEPTANCE").is_some() {
+        let (ui, stage) = (ui.as_weak(), PathBuf::from(stage));
+        return Ok(Some(runtime.spawn(async move {
+            let result = async {
+                ui_wait(&ui, "ready native folder", |ui| ui.get_coverage().contains("ready")).await?;
+                search(&ui, "report-同名").await?;
+                ui_wait(&ui, "both matching paths", |ui| {
+                    !ui.get_searching() && ui.get_search_results().row_count() == 2
+                }).await?;
+                verify_external_search(&ui, &stage).await?;
+                let rtl = stage.join("healthy/مشروع-בדיקה.txt");
+                fs::write(&rtl, "RTL filename")?;
+                search(&ui, "مشروع").await?;
+                ui_wait(&ui, "RTL filename", |ui| ui.get_result_summary() == "1 result").await?;
+                expect_selection(&ui, &rtl).await?;
+                take_opened();
+                press(&ui, Key::Return).await?;
+                expect_opened(&rtl).await?;
+                println!("Arabic and Hebrew filename selected and opened correctly");
+                Ok(())
+            }.await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
     if std::env::var_os("VELOCITY_DISCOVERY_ACCEPTANCE").is_some() {
         let (search, stage) = (ui.as_weak(), PathBuf::from(stage));
         return Ok(Some(runtime.spawn(async move {
@@ -148,6 +173,16 @@ async fn verify(
     trigger: impl Fn() -> io::Result<()>,
 ) -> VelocityResult<()> {
     verify_monitor_placement(ui).await?;
+    // A forced Slint scale can differ from the native monitor DPI. Establish the
+    // normal logical size before individual cases save and restore window bounds.
+    if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        on_ui(ui, |ui| {
+            ui.window().set_size(slint::LogicalSize::new(984., 640.).to_physical(ui.window().scale_factor()));
+        }).await?;
+        on_ui(workspace, |ui| {
+            ui.window().set_size(slint::LogicalSize::new(1080., 690.).to_physical(ui.window().scale_factor()));
+        }).await?;
+    }
     ui_wait(ui, "a ready folder and an unavailable root", |ui| {
         ui.get_index_needs_retry()
             && ui.get_coverage().contains("Folder index")
@@ -229,6 +264,7 @@ async fn verify(
         !ui.get_searching() && ui.get_search_results().row_count() == 2
     })
     .await?;
+    verify_external_search(ui, stage).await?;
     let first = stage.join("healthy/alpha/report-同名.txt");
     let second = stage.join("healthy/beta/report-同名.txt");
     expect_selection(ui, &first).await?;
@@ -493,6 +529,49 @@ async fn verify(
     Ok(())
 }
 
+async fn verify_external_search(ui: &Weak<SearchBar>, stage: &Path) -> VelocityResult<()> {
+    let executable = std::env::current_exe()?;
+    let folder = stage.join("healthy/alpha");
+    for scoped in [false, true] {
+        if scoped {
+            let output = tokio::process::Command::new(&executable)
+                .arg("--search-folder").arg(&folder).output().await?;
+            if !output.status.success() {
+                return Err(failure(&String::from_utf8_lossy(&output.stderr)));
+            }
+            ui_wait(ui, "Explorer folder scope", |ui| {
+                ui.get_project_scope().ends_with("alpha") && ui.get_query_text().is_empty()
+            }).await?;
+            search(ui, "report-同名").await?;
+            ui_wait(ui, "one scoped Unicode result", |ui| {
+                !ui.get_searching() && ui.get_search_results().row_count() == 1
+            }).await?;
+        }
+        let mut command = tokio::process::Command::new(&executable);
+        command.args(["search", "--json", "report-同名"]);
+        if scoped {
+            command.arg("--in").arg(&folder);
+        }
+        let output = command.output().await?;
+        if !output.status.success() {
+            return Err(failure(&String::from_utf8_lossy(&output.stderr)));
+        }
+        let page: crate::SearchResults = serde_json::from_slice(&output.stdout)
+            .map_err(|e| failure(&format!("CLI response: {e}")))?;
+        let paths = on_ui(ui, |ui| ui.get_search_results().iter()
+            .map(|row| PathBuf::from(row.path.as_str())).collect::<Vec<_>>()).await?;
+        if !page.results.iter().map(|row| &row.path).eq(paths.iter()) {
+            return Err(failure("CLI and desktop paths differ"));
+        }
+    }
+    on_ui(ui, |ui| ui.invoke_scope_requested(-1)).await?;
+    ui_wait(ui, "restore all projects", |ui| {
+        ui.get_project_scope().is_empty() && ui.get_result_summary() == "2 results"
+    }).await?;
+    println!("CLI order matched desktop before and after Explorer scope");
+    Ok(())
+}
+
 async fn verify_accessible_search(ui: &Weak<SearchBar>, folder: &Path) -> VelocityResult<()> {
     let theme_ok = on_ui(ui, |ui| {
         let theme = ui.global::<crate::Theme>();
@@ -614,7 +693,7 @@ async fn verify_distinct_locations(ui: &Weak<SearchBar>, root: &Path) -> Velocit
         ("compact", 650., r"Acme\2026", "Acme/2026"),
     ];
     for (layout, width, label, folder) in cases {
-        on_ui(ui, move |ui| ui.window().set_size(slint::LogicalSize::new(width, 620.))).await?;
+        on_ui(ui, move |ui| ui.window().set_size(slint::LogicalSize::new(width, 620.).to_physical(ui.window().scale_factor()))).await?;
         ui_wait(ui, "the requested results layout", move |ui| {
             let window = ui.window();
             (window.size().to_logical(window.scale_factor()).width < 780.) == (layout == "compact")

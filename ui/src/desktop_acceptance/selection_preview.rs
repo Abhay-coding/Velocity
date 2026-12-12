@@ -109,13 +109,13 @@ async fn body(ui: &Weak<SearchBar>, kind: PreviewKind, text: &'static str) -> Ve
 
 async fn set_layout(ui: &Weak<SearchBar>, width: f32) -> VelocityResult<()> {
     on_ui(ui, move |ui| {
-        ui.window().set_size(LogicalSize::new(width, 620.))
+        ui.window().set_size(LogicalSize::new(width, 620.).to_physical(ui.window().scale_factor()))
     })
     .await?;
     ui_wait(ui, "the preview window size", move |ui| {
         let window = ui.window();
         let actual = window.size().to_logical(window.scale_factor()).width;
-        (actual < 780.) == (width < 780.)
+        (actual - width).abs() < 2.
     })
     .await
 }
@@ -154,7 +154,15 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
         time
     })
     .await?;
-    body(ui, PreviewKind::Text, "First copy").await?;
+    if let Err(error) = body(ui, PreviewKind::Text, "First copy").await {
+        on_ui(ui, |ui| {
+            let view = ui.get_preview_view();
+            eprintln!("Preview timeout. Selected {:?}, open {}, query focus {}, requested {:?}, received {:?}, status {:?}",
+                ui.get_detail().path, ui.get_preview_open(), ui.get_query_focused(),
+                ui.get_preview_path(), ui.get_preview_response_path(), view.status);
+        }).await?;
+        return Err(error);
+    }
     tokio::time::timeout(Duration::from_secs(4), async {
         while PAINT.lock().unwrap().elapsed.is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;

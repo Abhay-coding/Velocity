@@ -489,8 +489,19 @@ impl Browser {
             this.navigate(&ui, |_| true);
         });
         handle!(on_enter_address, |this, ui, address| {
-            let path = PathBuf::from(address.trim());
-            if path.is_absolute() {
+            let address = address.trim();
+            if let Some(place) = address.strip_prefix("shell:") {
+                let index = this.places.lock().unwrap().iter().position(|item| {
+                    item.name.eq_ignore_ascii_case(place) || matches!(&item.destination,
+                        places::Destination::Shell(target) if target.eq_ignore_ascii_case(address))
+                });
+                if let Some(index) = index {
+                    ui.invoke_close_address();
+                    this.open_place(&ui, index);
+                } else {
+                    this.problem(&ui, "Choose a name from Places, such as shell:Downloads".into());
+                }
+            } else if let Some(path) = places::address_path(address) {
                 ui.invoke_close_address();
                 this.navigate(&ui, |pane| {
                     pane.visit(path);
@@ -774,6 +785,11 @@ impl Browser {
                 let tab = state.active();
                 Context {
                     workspace: true,
+                    local_folder: tab.is_some_and(|tab| tab.active().view().location.path().is_some()),
+                    editable_file: tab.is_some_and(|tab| {
+                        let pane = tab.active();
+                        pane.selected().is_some_and(|i| !pane.entries[i].shell && !pane.entries[i].row.folder)
+                    }),
                     split: tab.is_some_and(|tab| tab.split),
                     files: tab.is_some_and(|tab| {
                         let pane = tab.active();
@@ -810,6 +826,25 @@ impl Browser {
                     });
                 }
                 Target::Action(action) => match action {
+                    Action::Terminal | Action::PowerShell | Action::Notepad => {
+                        let target = {
+                            let state = this.state.lock().unwrap();
+                            let Some(tab) = state.active() else { return };
+                            let pane = tab.active();
+                            if action == Action::Notepad {
+                                pane.selected().map(|i| &pane.entries[i])
+                                    .filter(|entry| !entry.shell && !entry.row.folder)
+                                    .map(|entry| entry.path.clone())
+                            } else {
+                                pane.view().location.path().map(Path::to_owned)
+                            }
+                        };
+                        if let Some(path) = target {
+                            if let Err(error) = places::launch(action, &path) {
+                                this.problem(ui, format!("Could not start the Windows app. {error}"));
+                            }
+                        }
+                    }
                     Action::SwitchPane => {
                         ui.invoke_activate_pane(1 - ui.get_active_pane());
                         ui.invoke_focus_list();

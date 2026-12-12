@@ -374,7 +374,7 @@ async fn save_split(
     .await?;
     let original = on_ui(ui, |ui| {
         let original = ui.window().size();
-        ui.window().set_size(LogicalSize::new(1080., 690.));
+        ui.window().set_size(LogicalSize::new(1080., 690.).to_physical(ui.window().scale_factor()));
         original
     })
     .await?;
@@ -391,7 +391,7 @@ async fn save_split(
     })
     .await?;
     on_ui(ui, |ui| {
-        ui.window().set_size(LogicalSize::new(620., 620.));
+        ui.window().set_size(LogicalSize::new(620., 620.).to_physical(ui.window().scale_factor()));
     })
     .await?;
     workspace_wait(ui, "independent panes stacked in a narrow window", |ui| {

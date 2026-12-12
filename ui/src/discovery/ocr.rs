@@ -75,6 +75,13 @@ fn complete<T: RuntimeType + 'static>(
 pub(super) fn scan(root: &Path, tags: &str, cancel: &AtomicBool) -> Result<Index> {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(25);
+    // WinRT caches agile activation factories across worker threads. Keep the MTA
+    // alive for their process lifetime, including after a failed language lookup.
+    static MTA: std::sync::LazyLock<windows::core::Result<()>> =
+        std::sync::LazyLock::new(|| unsafe {
+            windows::Win32::System::Com::CoIncrementMTAUsage().map(|_| ())
+        });
+    (*MTA).clone()?;
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
     }
@@ -86,6 +93,8 @@ pub(super) fn scan(root: &Path, tags: &str, cancel: &AtomicBool) -> Result<Index
         tags.split(',')
             .map(|tag| {
                 let language = Language::CreateLanguage(&HSTRING::from(tag))?;
+                ensure!(OcrEngine::IsLanguageSupported(&language)?,
+                    "Windows OCR language {tag} is unavailable");
                 OcrEngine::TryCreateFromLanguage(&language)
                     .with_context(|| format!("Windows OCR language {tag} is unavailable"))
             })
@@ -231,6 +240,10 @@ mod tests {
     fn recognizes_upright_and_rotated_windows_fixtures() {
         let root = std::env::var_os("VELOCITY_OCR_FIXTURES").unwrap();
         let cancel = AtomicBool::new(false);
+        // Retry on a new worker after an unavailable language, as the desktop does.
+        std::thread::scope(|threads| {
+            threads.spawn(|| assert!(scan(Path::new(&root), "en-US,zz-ZZ", &cancel).is_err()));
+        });
         let index = scan(Path::new(&root), "en-US", &cancel).unwrap();
         let hits = index.exact("reference number", &cancel);
         assert_eq!(hits.len(), 2, "{:?}", index.docs);

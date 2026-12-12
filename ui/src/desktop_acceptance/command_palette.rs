@@ -30,7 +30,7 @@ async fn verify_compact(search_window: &Weak<SearchBar>, stage: &Path) -> Veloci
     }
     let size = on_ui(search_window, |ui| {
         let original = ui.window().size();
-        ui.window().set_size(LogicalSize::new(590., 470.));
+        ui.window().set_size(LogicalSize::new(590., 470.).to_physical(ui.window().scale_factor()));
         original
     })
     .await?;
@@ -125,6 +125,7 @@ async fn verify_workspace(
     on_ui(search_window, |ui| ui.invoke_show_browsing_workspace()).await?;
     let path = target.clone();
     on_ui(ui, move |ui| {
+        ui.window().set_size(LogicalSize::new(1080., 690.).to_physical(ui.window().scale_factor()));
         ui.invoke_enter_address(path.into());
         for _ in 0..11 {
             ui.invoke_new_search();

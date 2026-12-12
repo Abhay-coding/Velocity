@@ -32,6 +32,7 @@ mod downloads;
 mod file_jobs;
 mod folder_setup;
 mod hotkey;
+mod integration;
 mod launcher;
 mod launcher_catalog;
 mod locations;
@@ -377,6 +378,10 @@ fn main() -> VelocityResult<()> {
         return preview::run_document_worker(Path::new(&source), Path::new(&output))
             .map_err(|error| VelocityError::Config(error.to_string()));
     }
+    let startup = integration::dispatch().map_err(|e| VelocityError::Config(e.to_string()))?;
+    if matches!(startup, integration::Startup::Handled) {
+        return Ok(());
+    }
     // Velopack calls these hooks synchronously and continues once we exit.
     // Launching Velocity never checks, downloads or applies a package.
     if matches!(
@@ -515,7 +520,9 @@ fn main() -> VelocityResult<()> {
         }
     });
     #[cfg(feature = "desktop-acceptance")]
-    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
+    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some()
+        && std::env::var_os("VELOCITY_INTEGRATIONS_ACCEPTANCE").is_none()
+    {
         workspace_window.window().set_rendering_notifier(|state, _| {
             if matches!(state, slint::RenderingState::AfterRendering) { desktop_acceptance::record_workspace_frame(); }
         }).map_err(|err| VelocityError::Config(format!("Workspace acceptance requires paint notifications: {err:?}")))?;
@@ -530,7 +537,15 @@ fn main() -> VelocityResult<()> {
     let indexed_workspace = browser.clone();
     let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
+    let follow_windows = config.ui.theme == "system";
+    ui.set_dark(config.ui.theme != "light");
+    let previous_dark = std::cell::Cell::new(None);
     let _appearance = desktop_appearance::watch(move |appearance| {
+        if follow_windows && previous_dark.replace(Some(appearance.dark)) != Some(appearance.dark) {
+            if let Some(ui) = weak.upgrade() { ui.set_dark(appearance.dark); }
+            if let Some(ui) = workspace_appearance.upgrade() { ui.set_dark(appearance.dark); }
+            workspace::for_each_detached(|ui| ui.set_dark(appearance.dark));
+        }
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
@@ -542,7 +557,6 @@ fn main() -> VelocityResult<()> {
         workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
-    ui.set_dark(config.ui.theme != "light");
     ui.set_hotkey_hint(config.hotkey.hotkey_hint().into());
     ui.set_backend_name(backend.clone().into());
     ui.set_native_backend(native.is_some());
@@ -614,6 +628,7 @@ fn main() -> VelocityResult<()> {
         state.clone(),
         (!temporary && native.is_some()).then(|| folder_setup::settings_path("saved-searches.toml")).transpose()?,
     );
+    let external_scope = project_scope.clone();
     let quick = native.as_ref().map(|provider| {
         let path = (!temporary).then(|| folder_setup::settings_path("history.toml")).transpose()?;
         Ok::<_, VelocityError>(quick_access::QuickAccess::wire(&ui, provider.clone(), state.clone(), runtime.handle().clone(), path))
@@ -1396,6 +1411,14 @@ fn main() -> VelocityResult<()> {
 
     info!("Starting Velocity Search");
     ui.show()?;
+    if let Some(engine) = native.as_ref().filter(|_| !temporary) {
+        integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone());
+        if let integration::Startup::Folder(folder) = startup {
+            integration::show_folder(&ui, &external_scope, folder);
+        }
+    } else if matches!(startup, integration::Startup::Folder(_)) {
+        return Err(VelocityError::Config("Folder search requires the native index".into()));
+    }
     window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance

@@ -90,7 +90,7 @@ pub(super) async fn verify(
         let path = project.to_string_lossy().into_owned();
         move |ui| {
             let size = ui.window().size();
-            ui.window().set_size(LogicalSize::new(1040., 620.));
+            ui.window().set_size(LogicalSize::new(1040., 620.).to_physical(ui.window().scale_factor()));
             ui.invoke_enter_address(path.as_str().into());
             (path, size)
         }

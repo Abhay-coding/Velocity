@@ -2,6 +2,38 @@
 
 [Back to Velocity](../README.md) · [Build and package for Windows](download.md)
 
+## Search from Windows and scripts
+
+Start Velocity with native search and wait for a folder to become ready. From the folder containing the same executable, run these commands in PowerShell.
+
+```powershell
+$page = .\velocity-ui.exe search --json "report" | ConvertFrom-Json
+$page.results | Select-Object name, path
+.\velocity-ui.exe search --json "ext:pdf" --in "$env:USERPROFILE\Downloads"
+.\velocity-ui.exe --search-folder "$env:USERPROFILE\Downloads"
+```
+
+The JSON command accepts a filename or native query with at least two characters. It returns the first page in desktop order, the total count when available, and a partial flag. An unavailable desktop or index produces a nonzero exit code. Folder search opens the desktop if needed and narrows the existing index. Add an unindexed folder through **Manage folders** first. Press **Ctrl+Shift+L** to clear the scope.
+
+To add **Search this folder with Velocity** to the current user's Explorer menu, run the following from the repository with the path to your copy. Windows 11 may put the action under **Show more options**. The optional taskbar Jump List adds **Search Downloads** and **Search home folder**.
+
+```powershell
+$exe = (Resolve-Path .\target\release\velocity-ui.exe).Path
+.\tools\explorer-search.ps1 -Executable $exe
+& $exe --jump-list enable
+```
+
+Remove the actions before moving or uninstalling that copy.
+
+```powershell
+.\tools\explorer-search.ps1 -Executable $exe -Remove
+& $exe --jump-list disable
+```
+
+In Workspace, enter a drive such as `D:`, a path beginning with `%USERPROFILE%`, or a place such as `shell:Downloads` or `shell:This PC`. Press **Ctrl+K** in a folder to launch Windows Terminal or PowerShell there. Select a file to open it in Notepad. Terminal requires its Windows app execution alias.
+
+Set `theme = "system"` in the `[ui]` section of `config.toml` to follow Windows light and dark mode. Workspace Settings also offers **Windows accent**.
+
 ## Search examples
 
 Start with part of a name, then narrow the result set with phrases, extensions, paths, or the **Files** and **Folders** buttons.

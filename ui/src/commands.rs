@@ -14,6 +14,9 @@ use crate::{CommandItem, CommandState};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
+    Terminal,
+    PowerShell,
+    Notepad,
     FindTab,
     VisitedFolders,
     SwitchPane,
@@ -42,7 +45,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 28] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -67,11 +70,17 @@ impl Action {
         Self::Shelf,
         Self::Downloads,
         Self::Discovery,
+        Self::Terminal,
+        Self::PowerShell,
+        Self::Notepad,
         Self::Shortcuts,
     ];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Terminal => "Open Windows Terminal here",
+            Self::PowerShell => "Open PowerShell here",
+            Self::Notepad => "Open selected file in Notepad",
             Self::FindTab => "Find tab",
             Self::VisitedFolders => "Visited folders",
             Self::SwitchPane => "Switch pane",
@@ -251,12 +260,16 @@ pub(crate) struct Context {
     pub files: bool,
     pub preview: bool,
     pub folder: bool,
+    pub local_folder: bool,
+    pub editable_file: bool,
     pub tabs: Vec<(i32, String, String)>,
 }
 
 impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
+            Action::Terminal | Action::PowerShell => self.local_folder,
+            Action::Notepad => self.editable_file,
             Action::OpenWorkspace => !self.workspace,
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,
             Action::SwitchPane => self.split,
