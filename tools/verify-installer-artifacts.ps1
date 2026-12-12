@@ -42,9 +42,41 @@ try {
     if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Setup is not a Windows x64 executable.' }
 } finally { $reader.Dispose() }
 if (!$LocalTest) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $setupPath
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -cne $SignerSubject) {
-        throw 'The installer publisher did not pass Authenticode verification.'
+    function Assert-Publisher([string]$Path, [string]$Label) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $Path
+        if ($signature.Status -ne 'Valid' -or
+            $signature.SignerCertificate.Subject -cne $SignerSubject -or
+            !$signature.TimeStamperCertificate) {
+            throw "$Label did not pass timestamped Authenticode publisher verification."
+        }
+    }
+
+    function Copy-ApplicationFromArchive([string]$ArchivePath, [string]$EntryName, [string]$Destination) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+        try {
+            $entries = @($archive.Entries | Where-Object FullName -CEQ $EntryName)
+            if ($entries.Count -ne 1) { throw "Expected one $EntryName in $ArchivePath." }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $Destination)
+        } finally { $archive.Dispose() }
+    }
+
+    Assert-Publisher $setupPath 'Setup'
+    $scratch = [IO.Directory]::CreateTempSubdirectory('velocity-verify-')
+    $updateExe = Join-Path $scratch.FullName 'update.exe'
+    $portableExe = Join-Path $scratch.FullName 'portable.exe'
+    try {
+        Copy-ApplicationFromArchive (Join-Path $root $packageName) 'lib/app/velocity-ui.exe' $updateExe
+        Copy-ApplicationFromArchive (Join-Path $root $portable) 'velocity-ui.exe' $portableExe
+        Assert-Publisher $updateExe 'Update application'
+        Assert-Publisher $portableExe 'Portable application'
+        if ((Get-FileHash -LiteralPath $updateExe).Hash -cne (Get-FileHash -LiteralPath $portableExe).Hash) {
+            throw 'The portable application does not match the signed update application.'
+        }
+    } finally {
+        foreach ($path in $updateExe, $portableExe) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+        $scratch.Delete()
     }
 }
 "Verified $channel $Version x64 installer, portable archive, versioned feed and checksums"

@@ -30,3 +30,17 @@ pwsh -NoProfile -File tools/verify-desktop-controls.ps1 -Target x86_64-pc-window
 - **Phase 5** — [Index and delivery trials](benchmarks/2026-12-06-phase-5-search.md) include the unsigned installer pilot. Public releases and automatic updates require verified signing and upgrade, rollback and uninstall checks. Battery energy measurements are outstanding.
 - **Phases 6–7** — [Compact preview](benchmarks/2026-12-07-phase-6-preview.md) and [Workspace](benchmarks/2026-12-07-phase-7-workspace.md) have local fixtures. The comparison with Explorer and RustyFiles needs participants and a real network share.
 - **Phases 8–9** — [File tools](phase-8-file-tools.md) keep Downloads in the reminder pilot until users have evaluated accidental choices. [Discovery](phase-9-content-discovery.md) needs two physical removable drives, bilingual OCR and project-document trials.
+
+## Participant and removable-drive qualification
+
+The [participant study kit](windows-participant-study.md) defines recruitment, comparable fixtures, app order, moderator prompts and the results sheet. The study awaits participants.
+
+Both catalog tests passed on 12 December. They covered reconnecting a mounted volume and simulating drive-letter reuse. Two physical removable drives were unavailable for this run.
+
+For physical drive qualification, use two spare USB volumes. Record their distinct volume IDs and put a file with the same name but different text in a fresh test folder on each. Catalog the first folder in **Find in files → Drive catalog**. Eject the first drive. Connect the second using the original letter in a disposable test account and check that the first result remains offline and cannot open the second drive's file. Reconnect the first drive under another letter, choose **Search**, and verify Enter opens the first drive's file. Clear the catalog, restart Velocity, and verify the catalog stays empty. Record both original and reassigned letters and the actual open outcomes.
+
+## Unsigned x64 pilot
+
+The `0.1.2` pilot used the optimized GNU LLVM build from `windows_integration`. The local verifier passed the setup, portable ZIP, versioned feed and checksums. The extracted portable build started with software rendering and returned the exact path of a synthetic search result through the CLI. A release-mode verification also rejected an unsigned setup even when its version, architecture, feed and hashes matched.
+
+On 12 December, an offline standard-user Windows 11 x64 guest booted from a disposable snapshot. Installing the `0.1.0` baseline and opening its first result took 5.149 seconds in one run. The guest rejected an incomplete staged package, upgraded offline to `0.1.2` while preserving roots and the shortcut, rolled back, uninstalled, and launched the portable build. The guest was hardware accelerated and Velocity used software rendering. The signed MSVC release, download discovery, and signed update channel still need qualification.

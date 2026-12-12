@@ -35,4 +35,10 @@ Run `Velocity-Windows-x64-Setup.exe` from that directory. The standard-user Wind
 
 To repeat the local upgrade pilot, build a second version into another directory. Copy both complete output directories, `verify-installer-pilot.ps1` and `verify-installer-artifacts.ps1` into a disposable standard-user Windows VM. Run the pilot verifier there with the two directory paths and exact versions. The pilot explicitly applies local packages while automatic updates remain disabled.
 
+## Publisher signing
+
+Public installer releases and automatic updates require trusted signing. The release verifier checks the timestamped publisher signature on the setup executable and on the application inside both the update package and the portable ZIP. It also compares the two application payloads.
+
+SignPath Foundation is under evaluation. Its program requires an OSI-approved project license and an existing release in the format to be signed. Velocity's third-party notices cover bundled materials. The project still needs an owner-selected license. The GitHub Releases page currently has no releases, so confirm whether the Foundation accepts evidence from the existing private installer pilot before applying. The Foundation also requires verifiable builds, manual signing approval, and a published signing and privacy policy. [SignPath Foundation terms](https://signpath.org/terms)
+
 [Build from source](../README.md#get-started) · [Release notes](https://github.com/Abhay-coding/Velocity/releases) · [Phase 5 verification](benchmarks/2026-12-06-phase-5-search.md)
