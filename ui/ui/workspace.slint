@@ -127,7 +127,7 @@ component PanePanel inherits Rectangle {
         }
     }
 
-    background: Theme.glass; border-radius: 10px; clip: true;
+    background: Theme.glass; border-radius: 13px; clip: true;
     border-width: 1px;
     border-color: active && position-label != "" ? Theme.accent : Theme.divider;
     Rectangle {
@@ -263,7 +263,7 @@ component PanePanel inherits Rectangle {
                 accessible-item-selected: index == pane.selected || item.marked;
                 accessible-action-default => { select(index); open(index); }
                 if index == pane.selected: Rectangle {
-                    x: 0px; y: 0px; width: keys.has-focus ? 3px : 1px; height: parent.height;
+                    x: 2px; y: 5px; width: keys.has-focus ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
                     background: Theme.accent;
                 }
                 HorizontalLayout {
@@ -324,7 +324,7 @@ component PanePanel inherits Rectangle {
                                 property <image> empty-image;
                                 property <image> thumbnail: row-index < pane.thumbnails.length ? pane.thumbnails[row-index] : empty-image;
                                 background: !exists ? transparent : row-index == pane.selected || item.marked ? Theme.selection : tile-hit.has-hover ? Theme.hover : Theme.canvas;
-                                border-radius: 5px; clip: true;
+                                border-radius: 9px; clip: true;
                                 if exists: VerticalLayout {
                                     padding: 6px; spacing: 4px;
                                     accessible-role: list-item;

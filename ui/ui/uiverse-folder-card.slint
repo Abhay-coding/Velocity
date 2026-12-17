@@ -44,17 +44,19 @@ component FolderLayer inherits Path {
 }
 
 export component UiverseFolderCard inherits Rectangle {
-    in property <color> caption-color;
+    callback choose();
     in property <bool> reduce-motion;
-    property <float> scale: min(1, self.height / 224px);
+    property <float> scale: min(1, self.height / 180px);
     property <float> opening: group.has-hover && !reduce-motion ? 1 : 0;
     animate opening { duration: root.reduce-motion ? 0ms : 300ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
 
     width: 272px;
-    height: 224px;
+    height: 180px;
     horizontal-stretch: 0;
 
     group := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.choose(); }
         Rectangle {
             width: 272px * root.scale;
             height: 180px * root.scale;
@@ -65,36 +67,25 @@ export component UiverseFolderCard inherits Rectangle {
                 y: 16px * root.scale;
                 width: 240px * root.scale; height: 160px * root.scale;
                 border-radius: 16px * root.scale;
-                background: #d97706;
+                background: #285698;
                 opacity: root.opening;
                 drop-shadow-offset-y: 20px * root.scale;
                 drop-shadow-blur: 40px * root.scale;
                 drop-shadow-color: #00000033;
             }
-            FolderLayer { scale: root.scale; fill: #d97706; back-tab: true; }
-            FolderLayer { scale: root.scale; fill: #a1a1aa; inset: 4; top-edge: 20; tilt: 20deg * root.opening; }
-            FolderLayer { scale: root.scale; fill: #d4d4d8; inset: 4; top-edge: 20; tilt: 30deg * root.opening; }
-            FolderLayer { scale: root.scale; fill: #e4e4e7; inset: 4; top-edge: 20; tilt: 38deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #285698; back-tab: true; }
+            FolderLayer { scale: root.scale; fill: #87a9d3; inset: 4; top-edge: 20; tilt: 20deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #c3d9f5; inset: 4; top-edge: 20; tilt: 30deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #edf6ff; inset: 4; top-edge: 20; tilt: 38deg * root.opening; }
             FolderLayer {
                 scale: root.scale;
-                fill: @linear-gradient(0deg, #f59e0b.mix(#d97706, root.opening), #fbbf24);
+                fill: @linear-gradient(0deg, #4489de.mix(#285698, root.opening), #9cdcff);
                 front-tab: true;
                 top-edge: 20;
                 tilt: 46deg * root.opening;
                 offset: root.opening;
             }
-            TouchArea { mouse-cursor: pointer; }
-        }
-        Text {
-            y: 188px * root.scale;
-            height: 36px * root.scale;
-            text: "Hover over";
-            color: root.caption-color;
-            opacity: 0.2;
-            font-size: 30px * root.scale;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+
         }
     }
 }

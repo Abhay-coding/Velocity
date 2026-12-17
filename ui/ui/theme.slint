@@ -10,33 +10,33 @@ export global Theme {
     in property <bool> windows-accent;
     in property <color> windows-accent-on-dark: #88bdf2;
     in property <color> windows-accent-on-light: #285b87;
-    out property <color> canvas: high-contrast ? system-canvas : dark ? #171321 : #f2eef8;
-    out property <color> surface: high-contrast ? system-canvas : dark ? #251f33 : #faf7ff;
-    out property <color> hover: high-contrast ? system-canvas : dark ? #392e4a : #ede5f8;
-    out property <color> line: high-contrast ? system-ink : dark ? #615471 : #c5b7d8;
-    out property <color> divider: high-contrast ? system-ink : dark ? #40364e : #ddd3e9;
-    out property <color> ink: high-contrast ? system-ink : dark ? #f8f2ff : #251d32;
-    out property <color> muted: high-contrast ? system-ink : dark ? #c5b8d3 : #5d506b;
-    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #ceff45 : #495e12;
-    out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #e0ff89 : #3b4d0e;
-    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #202708 : #ffffff;
-    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : dark ? #45365d : #e8ddfa;
+    out property <color> canvas: high-contrast ? system-canvas : dark ? #101319 : #f2f5f9;
+    out property <color> surface: high-contrast ? system-canvas : dark ? #191e26 : #ffffff;
+    out property <color> hover: high-contrast ? system-canvas : dark ? #242d39 : #e9eff7;
+    out property <color> line: high-contrast ? system-ink : dark ? #414c5c : #bac6d5;
+    out property <color> divider: high-contrast ? system-ink : dark ? #2c3541 : #dbe2eb;
+    out property <color> ink: high-contrast ? system-ink : dark ? #f0f4fa : #172334;
+    out property <color> muted: high-contrast ? system-ink : dark ? #a5b2c4 : #506176;
+    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #90c5ff : #185dac;
+    out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #b1d8ff : #104987;
+    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #09213b : #ffffff;
+    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : dark ? #223e5d : #dcecff;
     out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
-    out property <color> icon: high-contrast ? system-ink : dark ? #c9b9dd : #655473;
-    out property <color> chrome: high-contrast ? system-canvas : dark ? #30253f : #f6f0fc;
-    out property <color> glint: high-contrast ? system-canvas : dark ? #554166 : #ffffff;
-    out property <color> satin-edge: dark ? #35264b : #e7dcf6;
-    out property <color> satin-center: dark ? #171321 : #f5f0fb;
-    out property <color> pressed: high-contrast ? system-highlight : dark ? #4a3b61 : #e1d3f4;
-    out property <color> violet-light: dark ? #7958bd : #c49aee;
-    out property <color> lime-light: dark ? #829e32 : #c6de8a;
+    out property <color> icon: high-contrast ? system-ink : dark ? #b4c4d9 : #536984;
+    out property <color> chrome: high-contrast ? system-canvas : dark ? #171d26 : #f7f9fc;
+    out property <color> glint: high-contrast ? system-canvas : dark ? #303d50 : #ffffff;
+    out property <color> satin-edge: dark ? #182333 : #e6effa;
+    out property <color> satin-center: dark ? #101319 : #f7f9fc;
+    out property <color> pressed: high-contrast ? system-highlight : dark ? #304864 : #d0e3fa;
+    out property <color> sky-light: dark ? #406ba4 : #91bcee;
+    out property <color> teal-light: dark ? #316d75 : #9cdad7;
     out property <brush> backdrop: high-contrast ? system-canvas :
         @linear-gradient(145deg, satin-edge 0%, satin-center 47%, canvas 70%, chrome 100%);
     out property <brush> glass: high-contrast ? system-canvas :
-        @linear-gradient(160deg, glint.with-alpha(0.61) 0%, surface.with-alpha(0.82) 48%, canvas.with-alpha(0.92) 100%);
-    out property <color> folder: high-contrast ? system-ink : dark ? #d7b979 : #795825;
-    out property <color> picture: high-contrast ? system-ink : dark ? #a3b5d8 : #4d618a;
-    out property <color> media: high-contrast ? system-ink : dark ? #c5b0d4 : #705386;
+        @linear-gradient(160deg, surface 0%, surface 60%, chrome 100%);
+    out property <color> folder: high-contrast ? system-ink : dark ? #efc384 : #8c571a;
+    out property <color> picture: high-contrast ? system-ink : dark ? #80daca : #116e65;
+    out property <color> media: high-contrast ? system-ink : dark ? #c4afff : #6542a5;
     out property <color> danger: high-contrast ? system-ink : dark ? #ffb7b2 : #a02432;
 }
 
@@ -71,7 +71,7 @@ export component Button inherits Rectangle {
     min-height: max(compact ? 25px : 28px, caption.preferred-height + 6px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 5px;
+    border-radius: filter && !tab-style ? self.height / 2 : 7px;
     property <bool> highlighted: enabled && (touch.has-hover || touch.pressed);
     property <color> label-color: !enabled ? Theme.muted.with-alpha(Theme.high-contrast ? 1 : 0.60) : primary ? Theme.action-ink :
         Theme.high-contrast && (active || touch.pressed) ? Theme.selection-ink : active ? Theme.accent : Theme.ink;
@@ -79,14 +79,14 @@ export component Button inherits Rectangle {
     border-width: 1px;
     border-color: focus.has-focus ? (primary && !Theme.high-contrast ? Theme.ink : Theme.accent) :
         Theme.high-contrast ? Theme.line :
-        primary || (active && !tab-style) ? Theme.accent.with-alpha(0.7) :
+        primary ? Theme.accent : active && !tab-style ? Theme.accent.with-alpha(0.38) :
         highlighted ? Theme.line :
         quiet || filter || tab-style ? transparent : Theme.line;
     background: !enabled ? transparent : primary ?
         (touch.pressed ? Theme.accent : highlighted ? Theme.action-hover : Theme.accent) :
         touch.pressed ? Theme.pressed :
         active && !tab-style ? (highlighted ? Theme.pressed : Theme.selection) :
-        highlighted ? Theme.hover : transparent;
+        highlighted ? Theme.hover : quiet || filter || tab-style ? transparent : Theme.surface;
 
     animate background { duration: Theme.reduce-motion || Theme.high-contrast || touch.pressed ? 0ms : 115ms; }
     animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 95ms; }
@@ -171,13 +171,13 @@ export component VelocityMark inherits Rectangle {
     Path {
         width: parent.width; height: parent.height;
         viewbox-width: 256; viewbox-height: 256;
-        fill: Theme.high-contrast ? Theme.system-ink : Theme.dark ? #ceff45 : #425b00;
+        fill: Theme.high-contrast ? Theme.system-ink : Theme.accent;
         commands: "M22 82L78 26H168L120 74H78L122 118L82 158Z";
     }
     Path {
         width: parent.width; height: parent.height;
         viewbox-width: 256; viewbox-height: 256;
-        fill: Theme.high-contrast ? Theme.system-ink : Theme.dark ? #a58aff : #5a3e98;
+        fill: Theme.high-contrast ? Theme.system-ink : Theme.dark ? #62d6c1 : #11796e;
         commands: "M234 174L178 230H88L136 182H178L134 138L174 98Z";
     }
 }
@@ -199,13 +199,13 @@ export component SatinBackdrop inherits Rectangle {
     if !Theme.high-contrast: Rectangle {
         x: -parent.width * 0.32; y: -parent.height * 0.41;
         width: parent.width; height: parent.height;
-        background: @radial-gradient(circle, Theme.violet-light.with-alpha(0.42), transparent 74%);
+        background: @radial-gradient(circle, Theme.sky-light.with-alpha(0.21), transparent 74%);
         accessible-role: none;
     }
     if !Theme.high-contrast: Rectangle {
         x: parent.width * 0.41; y: parent.height * 0.42;
         width: parent.width; height: parent.height;
-        background: @radial-gradient(circle, Theme.lime-light.with-alpha(0.14), transparent 58%);
+        background: @radial-gradient(circle, Theme.teal-light.with-alpha(0.09), transparent 58%);
         accessible-role: none;
     }
 }
@@ -215,7 +215,7 @@ export component ShortcutKey inherits Rectangle {
     min-width: caption.preferred-width + 12px;
     min-height: max(19px, caption.preferred-height + 4px);
     horizontal-stretch: 0; vertical-stretch: 0;
-    border-color: Theme.line; border-width: 1px; border-radius: 4px; background: Theme.canvas;
+    border-color: Theme.line; border-width: 1px; border-radius: 4px; background: Theme.chrome;
     caption := Text {
         text: root.text; color: Theme.muted; font-size: 11px * Theme.text-scale;
         horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
