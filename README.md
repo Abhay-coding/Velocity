@@ -9,8 +9,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe"><img src="docs/download-windows.svg" width="332" alt="Download Velocity for Windows x64 (.exe)"></a><br>
+  <sub>Portable .exe · No installation required · <a href="https://github.com/Abhay-coding/Velocity/releases/latest">Release notes and SHA-256</a></sub>
+</p>
+
+<p align="center">
   <a href="#watch-velocity-in-action"><strong>Watch the demo</strong></a> ·
-  <a href="#get-started">Try Velocity</a> ·
+  <a href="#get-started">Get started</a> ·
   <a href="docs/usage.md">User guide</a> ·
   <a href="#performance">Benchmarks</a> ·
   <a href="https://github.com/Abhay-coding/Velocity/issues">Feedback</a>
@@ -38,7 +43,10 @@ Music excerpt from *Happy Beats / Business Moves Vol. 10* by [Sascha Ende](https
 
 ## Get started
 
-Public installer downloads and automatic updates are pending publisher signing. You can [build a portable ZIP or local installer](docs/download.md), or run from source.
+[Download Velocity for Windows x64](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe), save it in a writable folder, and double-click **Velocity-Windows-x64.exe**. Velocity saves settings beside the executable. This build is unsigned, so Windows may show a publisher warning.
+
+<details>
+<summary><strong>Build from source</strong></summary>
 
 On Windows x64 with Git, the Rust MSVC toolchain, and Visual Studio C++ Build Tools:
 
@@ -47,6 +55,10 @@ git clone https://github.com/Abhay-coding/Velocity.git
 cd Velocity
 cargo run --release --locked -p velocity-ui
 ```
+
+[Build a portable ZIP or local installer](docs/download.md)
+
+</details>
 
 1. Choose a folder you use often and let Velocity index it.
 2. Type part of a filename. Press <kbd>↓</kbd> to select a match, <kbd>Space</kbd> to preview it, or <kbd>Enter</kbd> to open it.
