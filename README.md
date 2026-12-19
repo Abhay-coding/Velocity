@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="#watch-velocity-in-action"><strong>Watch the demo</strong></a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="docs/usage.md">User guide</a> ·
   <a href="#performance">Benchmarks</a> ·
@@ -25,11 +26,29 @@ Press <kbd>Alt</kbd> + <kbd>Space</kbd> from any app to search the folders you c
 
 ## Watch Velocity in action
 
-https://github.com/user-attachments/assets/2654ef10-d7ea-4727-b3df-9b975c0ea16d
+**Find a brief you edited today.** In [v0.2.0](https://github.com/Abhay-coding/Velocity/releases/tag/v0.2.0), choose **Modified today** on Home, type `brief`, then press <kbd>Space</kbd> to preview a match. Use <kbd>↑</kbd> and <kbd>↓</kbd> to compare files without closing the preview.
 
-See **Alt+Space** launch search, find a phrase inside a file, and work across split panes. The demo ends with three steps for your first search.
+<p align="center">
+  <a href="https://github.com/Abhay-coding/Velocity/raw/refs/heads/main/docs/media/velocity-demo.mp4"><img src="docs/media/velocity-demo.gif" width="800" alt="Velocity v0.2.0 narrows 12 recent files to six briefs, previews two matches, then switches to a compact light layout."></a><br>
+  <a href="https://github.com/Abhay-coding/Velocity/raw/refs/heads/main/docs/media/velocity-demo.mp4"><strong>Download the captioned demo</strong></a> · MP4 · 27 seconds · No audio
+</p>
 
-Music excerpt from *Happy Beats / Business Moves Vol. 10* by [Sascha Ende](https://ende.app/en), under [CC BY 4.0](https://ende.app/en/standard-license).
+## Screenshots
+
+| Home · Quick access | Search · File details |
+| --- | --- |
+| [![Home with six folder shortcuts, Latest PDF in Downloads and Modified today](docs/screenshots/home.png)](docs/screenshots/home.png) | [![Six matching briefs with the selected file’s location and modification time](docs/screenshots/search-results.png)](docs/screenshots/search-results.png) |
+
+<details>
+<summary><strong>See the keyboard preview and compact light theme</strong></summary>
+
+| Preview · Browse with the arrow keys | Compact · Paths below filenames |
+| --- | --- |
+| [![Design brief open in the keyboard preview](docs/screenshots/preview.png)](docs/screenshots/preview.png) | [![Narrow light window with the launch brief selected](docs/screenshots/compact-layout.png)](docs/screenshots/compact-layout.png) |
+
+</details>
+
+The demo uses sample files. Windows had already assigned <kbd>Alt</kbd> + <kbd>Space</kbd>, so Velocity used <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd>. Check the shortcut shown on Home to see which one is active on your PC.
 
 ## What you can do
 
