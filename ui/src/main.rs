@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
@@ -393,7 +395,11 @@ fn main() -> VelocityResult<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "velocity=debug,info".into()),
+                .unwrap_or_else(|_| if cfg!(debug_assertions) {
+                    "velocity=debug,info".into()
+                } else {
+                    "warn".into()
+                }),
         )
         .init();
 
@@ -579,6 +585,20 @@ fn main() -> VelocityResult<()> {
         if let Some(ui) = archive_search.upgrade() {
             archives::show_projects(ui.get_dark());
         }
+    });
+    let home_browser = browser.clone();
+    let home_window = workspace_window.as_weak();
+    let home_search = ui.as_weak();
+    ui.on_open_home_folder(move |name| {
+        let (Some(window), Some(search)) = (home_window.upgrade(), home_search.upgrade()) else { return };
+        if let Some(path) = workspace::home_folder(name.as_str()) {
+            if home_browser.open_tab(&window, path, search.get_dark()) {
+                search.set_quick_message("".into());
+                let _ = search.hide();
+                return;
+            }
+        }
+        search.set_quick_message(format!("Could not open {name}. Check the folder location and permissions.").into());
     });
     let folder_browser = browser.clone();
     let folder_window = workspace_window.as_weak();
@@ -792,6 +812,7 @@ fn main() -> VelocityResult<()> {
     let typing_run = acceptance.clone();
     ui.on_search_requested(move |text, refresh| {
         let Some(ui) = weak.upgrade() else { return };
+        ui.set_latest_pdf(false);
         let launcher_text = launcher.as_ref().and_then(|_| text.trim_start().strip_prefix('>'));
         if !refresh { query_help::update(&ui, if launcher_text.is_some() { "" } else { text.as_str() }); }
         let edited = Instant::now();
@@ -832,7 +853,11 @@ fn main() -> VelocityResult<()> {
             launcher.search(&ui, query, generation);
             return;
         }
-        if ui.get_needs_folder() {
+        let latest_pdf = ui.get_native_backend() && project_scope.borrow().is_none()
+            && ui.get_visual_filters().is_empty() && ui.get_result_filter() != 2
+            && plain_search::latest_pdf_request(text.as_str());
+        ui.set_latest_pdf(latest_pdf);
+        if ui.get_needs_folder() && !latest_pdf {
             ui.set_searching(false);
             ui.set_refreshing(false);
             ui.set_status_text("".into());
@@ -864,6 +889,11 @@ fn main() -> VelocityResult<()> {
                 return;
             }
         }
+        let text = if ui.get_native_backend() && text.eq_ignore_ascii_case("PDFs in Downloads") {
+            "ext:pdf in:Downloads"
+        } else {
+            text
+        };
         let effective_query = query_help::combine(text, &ui.get_visual_filters());
         if effective_query.chars().count() < 2 && (scope.is_none() || !effective_query.is_empty()) {
             ui.set_status_text(
@@ -958,7 +988,13 @@ fn main() -> VelocityResult<()> {
                     }
                 });
             };
-            let outcome = if progressive && refresh_limit.is_none() {
+            let outcome = if latest_pdf {
+                tokio::task::spawn_blocking(plain_search::latest_downloaded_pdf)
+                    .await
+                    .map_err(|err| VelocityError::IndexProvider(err.to_string()))
+                    .and_then(|page| page)
+                    .map(SearchCompletion::Page)
+            } else if progressive && refresh_limit.is_none() {
                 let first = deliver_page.clone();
                 provider.search_progressive(query, Box::new(move |page| first(Ok(page), false))).await
             } else {

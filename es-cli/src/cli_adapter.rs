@@ -87,6 +87,8 @@ impl EverythingCliAdapter {
         args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     ) -> VelocityResult<Output> {
         let mut command = Command::new(&self.es_path);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         command
             .args(args)
             .stdout(Stdio::piped())

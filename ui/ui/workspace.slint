@@ -127,9 +127,9 @@ component PanePanel inherits Rectangle {
         }
     }
 
-    background: Theme.glass; border-radius: 13px; clip: true;
+    background: Theme.glass; border-radius: 16px; clip: true;
     border-width: 1px;
-    border-color: active && position-label != "" ? Theme.accent : Theme.divider;
+    border-color: active && position-label != "" ? Theme.accent : Theme.rim;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: Theme.high-contrast ? transparent : @linear-gradient(135deg,
@@ -823,8 +823,8 @@ export component WorkspaceWindow inherits VelocityWindow {
                     y: stacked ? content.height + 9px : 0px;
                     width: stacked ? parent.width - rail.width - 8px : min(280px, (parent.width - rail.width - 8px) * 0.30);
                     height: stacked ? min(180px, parent.height * 0.36) : parent.height;
-                    clip: true; border-radius: 7px; border-width: 1px; border-color: Theme.line;
-                    background: Theme.surface;
+                    clip: true; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
+                    background: Theme.glass;
                     VerticalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         padding: 5px;

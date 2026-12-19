@@ -32,6 +32,7 @@ mod dock;
 mod model;
 mod photos;
 mod places;
+pub(crate) use places::home_folder;
 mod sessions;
 mod thumbnails;
 mod transfers;

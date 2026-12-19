@@ -15,6 +15,56 @@ import { Button, ChromeSurface, EntryIcon, SatinBackdrop, ShortcutKey, Theme, Ve
 export { Theme } from "theme.slint";
 export { WorkspaceWindow, WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
+component HomeFolder inherits Button {
+    in property <color> tone;
+    in property <string> symbol;
+    fill-width: true;
+    horizontal-stretch: 1;
+    min-height: 0px;
+    property <bool> dense: self.height < 58px || self.width < 170px;
+    property <length> lift: self.hovered && !Theme.reduce-motion && !Theme.high-contrast ? 2px : 0px;
+    animate lift { duration: Theme.reduce-motion ? 0ms : 155ms; easing: ease-out; }
+    hide-caption: true;
+    border-radius: 13px;
+    if !Theme.high-contrast: Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        border-radius: 12px;
+        background: root.tone.with-alpha(root.hovered ? 0.22 : Theme.dark ? 0.11 : 0.075);
+        animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+        Rectangle {
+            x: 11px; y: 0px; height: 1px; width: parent.width - 22px;
+            background: @linear-gradient(90deg, transparent, white.with-alpha(0.24), transparent);
+        }
+    }
+    Path {
+        x: root.dense ? 8px : 16px; y: (parent.height - self.height) / 2 - root.lift;
+        width: 40px; height: 34px;
+        viewbox-width: 40; viewbox-height: 34;
+        commands: "M 0 6 Q 0 2 4 2 H 14 L 19 7 H 36 Q 40 7 40 11 V 28 Q 40 32 36 32 H 4 Q 0 32 0 28 Z";
+        fill: Theme.high-contrast ? Theme.ink : root.tone.darker(0.28);
+    }
+    Rectangle {
+        x: root.dense ? 8px : 16px; y: (parent.height - 34px) / 2 + 10px - root.lift;
+        width: 40px; height: 22px; border-radius: 4px;
+        border-width: 1px; border-color: Theme.high-contrast ? transparent : #ffffff55;
+        drop-shadow-blur: 9px; drop-shadow-offset-y: 3px;
+        drop-shadow-color: Theme.high-contrast ? transparent : root.tone.with-alpha(0.24);
+        background: Theme.high-contrast ? Theme.ink : @linear-gradient(170deg, root.tone.brighter(0.12), root.tone.darker(0.22));
+        Path {
+            x: 12px; y: 3px; width: 16px; height: 16px;
+            viewbox-width: 16; viewbox-height: 16;
+            commands: root.symbol; stroke: Theme.high-contrast ? Theme.canvas : white;
+            stroke-width: 1.5px; fill: transparent;
+        }
+    }
+    Text {
+        x: root.dense ? 54px : 70px; width: max(0px, parent.width - self.x - 6px); height: parent.height;
+        text: root.text; color: Theme.ink; font-size: (root.dense ? 12px : 14px) * Theme.text-scale;
+        font-weight: 600; vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+}
+
 component SearchInput inherits UiverseInputSurface {
     in-out property <string> text <=> field.text;
     out property <bool> input-focused: field.has-focus;
@@ -356,6 +406,8 @@ export component SearchBar inherits VelocityWindow {
     property <length> row-height: (wide ? 35px : 42px) * Theme.text-scale;
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
+    property <bool> home-rail: quick-view && wide && !show-saved-panel && show-shortcuts &&
+        !folders-open && !filters-open && !shortcut-open && Theme.text-scale <= 1.25;
     changed width => {
         wide = self.width >= 780px;
         saved-panel-limit = clamp(self.width - 430px, 264px, 520px);
@@ -419,6 +471,8 @@ export component SearchBar inherits VelocityWindow {
     callback search-archive-members();
     callback find-in-files();
     callback show-browsing-workspace();
+    callback open-home-folder(string);
+    in property <bool> latest-pdf;
     callback workspace-theme-changed(bool);
     callback open-when-ready(bool);
     callback next-page-requested();
@@ -668,7 +722,7 @@ export component SearchBar inherits VelocityWindow {
                             return accept;
                         }
                         if event.text == Key.Return {
-                            if needs-folder {
+                            if needs-folder && !latest-pdf {
                                 change-folder(-1);
                             } else if translated-query != "" {
                                 apply-translation();
@@ -732,7 +786,7 @@ export component SearchBar inherits VelocityWindow {
                 }
                 Button { text: "Archives"; accessible-name: "Search archive members"; quiet: true; compact: true; clicked => { search-archive-members(); } }
                 if wide: Button { text: "Find in files"; quiet: true; compact: true; clicked => { find-in-files(); } }
-                if native-backend && !needs-folder && !launcher-view: Button {
+                if native-backend && !needs-folder && !launcher-view && !home-rail: Button {
                     text: wide ? "Saved searches" : "Saved";
                     accessible-name: "Saved searches"; filter: true; compact: true; active: show-saved-panel;
                     clicked => {
@@ -748,7 +802,7 @@ export component SearchBar inherits VelocityWindow {
                         }
                     }
                 }
-                Button {
+                if !home-rail: Button {
                     text: "Workspace"; compact: true;
                     glyph: "M 1 3 H 15 V 13 H 1 Z M 5 3 V 13 M 5 6 H 15";
                     hide-caption: !wide;
@@ -907,6 +961,10 @@ export component SearchBar inherits VelocityWindow {
                 }
                 Button { text: "Clear scope"; quiet: true; clicked => { scope-requested(-1); } }
             }
+            if latest-pdf: Text {
+                text: "Downloads  /  Newest PDF by file creation time"; color: Theme.muted;
+                font-size: 12px * Theme.text-scale; overflow: elide;
+            }
             if quick-message != "" && (quick-view || has-selection): Text {
                 text: quick-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
@@ -956,6 +1014,33 @@ export component SearchBar inherits VelocityWindow {
                 spacing: 0px;
                 vertical-stretch: 1;
                 min-height: 0px;
+                if home-rail: VerticalLayout {
+                    width: 174px * Theme.text-scale; padding-right: 14px; padding-top: 10px; spacing: 6px;
+                    Text { text: "Browse"; color: Theme.muted; font-size: 12px * Theme.text-scale; font-weight: 600; height: 24px; }
+                    Button {
+                        text: "Home"; active: true; quiet: true; align-left: true; fill-width: true;
+                        glyph: "M 1 7 L 8 1 L 15 7 M 3 6 V 14 H 13 V 6 M 7 14 V 9 H 9 V 14";
+                        clicked => { input.focus-input(); }
+                    }
+                    Button {
+                        text: "Workspace"; quiet: true; align-left: true; fill-width: true;
+                        glyph: "M 1 2 H 15 V 14 H 1 Z M 6 2 V 14";
+                        clicked => { show-browsing-workspace(); }
+                    }
+                    Button {
+                        text: "Saved searches"; quiet: true; align-left: true; fill-width: true;
+                        glyph: "M 3 2 H 13 V 14 L 8 11 L 3 14 Z";
+                        clicked => { saved-open = true; }
+                    }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    Text { text: "File types"; color: Theme.muted; font-size: 12px * Theme.text-scale; font-weight: 600; height: 26px; }
+                    for item in [{label: "PDFs", query: "ext:pdf"}, {label: "Images", query: "ext:jpg;jpeg;png;webp;gif;bmp"}, {label: "Documents", query: "ext:doc;docx;odt;txt;md"}]: Button {
+                        text: item.label; quiet: true; align-left: true; fill-width: true;
+                        glyph: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 6 9 H 10 M 6 12 H 9";
+                        clicked => { restore-search(item.query, 0); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
                 table := Rectangle {
                     visible: wide || !show-saved-panel;
                     max-width: wide || !show-saved-panel ? 10000px : 0px;
@@ -967,9 +1052,11 @@ export component SearchBar inherits VelocityWindow {
                     property <length> header-height: search-results.length > 0 && !quick-view && !launcher-view ? 26px * Theme.text-scale : 0px;
                     background: Theme.glass;
                     horizontal-stretch: 1;
-                    border-radius: 13px; clip: true;
+                    border-radius: 17px; clip: true;
                     border-width: 1px;
-                    border-color: Theme.line;
+                    border-color: Theme.rim;
+                    drop-shadow-color: Theme.shadow;
+                    drop-shadow-blur: 16px; drop-shadow-offset-y: 5px;
                     if table.header-height > 0px: Rectangle {
                         x: 0px; y: 0px; width: parent.width; height: table.header-height;
                         background: Theme.chrome.with-alpha(Theme.high-contrast ? 1 : 0.80);
@@ -1078,38 +1165,69 @@ export component SearchBar inherits VelocityWindow {
                     VerticalLayout {
                         visible: quick-view && !(filters-open && filter-kind == "modified" && calendar-open);
                         width: parent.width; height: parent.height;
-                        padding: 16px; spacing: 10px;
-                        alignment: quick-items.length == 0 ? center : start;
+                        padding: table.available-width > 600px && table.available-height > 360px ? 22px : 10px;
+                        spacing: table.available-height > 360px ? 12px : 6px;
+                        alignment: start;
                         Text {
-                            text: quick-items.length == 0 ? "Find a file or folder" : "Quick access";
-                            color: Theme.ink;
-                            font-size: (quick-items.length == 0 ? 22px : 15px) * Theme.text-scale;
-                            font-weight: 650;
-                            horizontal-alignment: quick-items.length == 0 ? center : left;
-                            wrap: word-wrap;
+                            text: "Quick access"; color: Theme.ink;
+                            font-size: (table.available-height > 360px ? 21px : 16px) * Theme.text-scale; font-weight: 650;
                         }
-                        if quick-items.length == 0: Text {
-                            text: "Type a name or try “PDFs in Downloads”.";
-                            color: Theme.muted; font-size: 13px * Theme.text-scale;
-                            horizontal-alignment: center; wrap: word-wrap;
+                        folders := ScrollView {
+                            property <int> columns: table.available-width >= 555px * Theme.text-scale ? 3 :
+                                table.available-width >= 340px * Theme.text-scale ? 2 : 1;
+                            property <length> gap: table.available-height > 360px ? 12px : 7px;
+                            property <length> reserved: (table.available-height > 380px * Theme.text-scale ? 186px : 100px)
+                                * Theme.text-scale + (quick-items.length > 0 ? 74px * Theme.text-scale : 0px);
+                            property <length> room: max(50px, table.available-height - reserved);
+                            property <length> tile-height: clamp((room + gap) / (6 / columns) - gap,
+                                44px * Theme.text-scale, 88px * Theme.text-scale);
+                            property <length> tile-width: max(0px, (self.visible-width - (columns - 1) * gap) / columns);
+                            property <length> grid-height: (tile-height + gap) * (6 / columns) - gap;
+                            height: min(grid-height, room);
+                            content-height: grid-height;
+                            content-width: self.visible-width;
+                            for folder[index] in [
+                                { name: "Desktop", tone: #247ace, symbol: "M 1 2 H 15 V 11 H 1 Z M 8 11 V 14 M 4 14 H 12" },
+                                { name: "Downloads", tone: #079880, symbol: "M 8 1 V 11 M 3 6 L 8 11 L 13 6 M 2 14 H 14" },
+                                { name: "Documents", tone: #5976be, symbol: "M 3 1 H 13 V 15 H 3 Z M 5 5 H 11 M 5 8 H 11 M 5 11 H 9" },
+                                { name: "Pictures", tone: #1486b9, symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12" },
+                                { name: "Music", tone: #d15b49, symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10" },
+                                { name: "Videos", tone: #8658c9, symbol: "M 4 2 L 14 8 L 4 14 Z" }
+                            ]: HomeFolder {
+                                x: mod(index, folders.columns) * (folders.tile-width + folders.gap);
+                                y: floor(index / folders.columns) * (folders.tile-height + folders.gap);
+                                width: folders.tile-width; height: folders.tile-height;
+                                text: folder.name; tone: folder.tone; symbol: folder.symbol;
+                                clicked => { open-home-folder(folder.name); }
+                                changed keyboard-focus => {
+                                    if self.keyboard-focus {
+                                        if self.y + folders.content-y < 0px { folders.content-y = -self.y; }
+                                        if self.y + self.height + folders.content-y > folders.visible-height {
+                                            folders.content-y = folders.visible-height - self.y - self.height;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if quick-items.length == 0 && table.available-height > 225px * Theme.text-scale && table.available-width > 310px * Theme.text-scale: HorizontalLayout {
-                            alignment: center; spacing: 8px;
+                        if table.available-height > 380px * Theme.text-scale && table.available-width > 235px * Theme.text-scale: HorizontalLayout {
+                            spacing: 8px; alignment: start;
                             Button {
-                                text: "PDFs"; glyph: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 6 9 H 10 M 6 12 H 9";
-                                clicked => { restore-search("ext:pdf", 0); }
+                                text: "Latest PDF in Downloads"; quiet: true;
+                                glyph: "M 8 1 A 7 7 0 1 1 7.99 1 M 8 4 V 8 L 11 10";
+                                clicked => { restore-search("latest PDF in Downloads", 0); }
                             }
-                            Button {
-                                text: "Images"; glyph: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12";
-                                clicked => { restore-search("ext:jpg;jpeg;png;webp;gif;bmp", 0); }
+                            if table.available-width > 465px * Theme.text-scale: Button {
+                                text: "Modified today"; quiet: true;
+                                glyph: "M 2 3 H 14 V 14 H 2 Z M 2 7 H 14 M 5 1 V 5 M 11 1 V 5";
+                                clicked => { submit-filter("modified", "today"); }
                             }
-                            Button {
-                                text: "Documents"; glyph: "M 3 1 H 13 V 15 H 3 Z M 5 5 H 11 M 5 8 H 11 M 5 11 H 9";
-                                clicked => { restore-search("ext:doc;docx;odt;txt;md", 0); }
-                            }
+                        }
+                        if table.available-height > 360px * Theme.text-scale: Rectangle { height: 1px; background: Theme.rim; }
+                        if quick-items.length > 0 && table.available-height > 410px * Theme.text-scale: Text {
+                            text: "Pinned and recent"; color: Theme.ink; font-size: 15px * Theme.text-scale; font-weight: 600;
                         }
                         HorizontalLayout {
-                            alignment: quick-items.length == 0 ? center : start;
+                            alignment: start;
                             spacing: 6px;
                             Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: true; enabled: history-writable; clicked => { recent-action(true); } }
                             Button {
@@ -1123,7 +1241,7 @@ export component SearchBar inherits VelocityWindow {
                             if recent-enabled && wide: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
                         }
                         if recent-enabled && !wide: HorizontalLayout {
-                            alignment: quick-items.length == 0 ? center : start;
+                            alignment: start;
                             Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
                         }
                         quick-list := ListView {
@@ -1202,11 +1320,11 @@ export component SearchBar inherits VelocityWindow {
                             }
                         }
                         if translated-query == "": Text {
-                            text: needs-folder ? "Where should Velocity search?" : searching ? "" : failed ?
+                            text: latest-pdf ? (searching ? "Checking Downloads…" : failed ? status-text : "No PDF files found in Downloads.") : needs-folder ? "Where should Velocity search?" : searching ? "" : failed ?
                                 (syntax-hint != "" || translation-note != "" ? "Check the filter above." : status-text) :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 event-coverage != "" ? "No matching events in the observed time range." :
-                                index-scanning ? "No matches in the folders ready so far." :
+                                index-scanning ? "Still indexing. Results will update as folders become ready." :
                                 empty-retry-root >= 0 ? "No matches in the available folders." :
                                 empty-skipped-root ? "No matches. Some configured folders were skipped." :
                                 "No matching files or folders.";
@@ -1215,12 +1333,12 @@ export component SearchBar inherits VelocityWindow {
                             font-weight: needs-folder ? 650 : 400;
                             font-size: (needs-folder ? 19px : 13px) * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap;
                         }
-                        if needs-folder && table.available-height > 275px * Theme.text-scale: Text {
+                        if needs-folder && !latest-pdf && table.available-height > 275px * Theme.text-scale: Text {
                             text: "Start with one folder. You can add more later.";
                             horizontal-alignment: center; wrap: word-wrap;
                             color: Theme.muted; font-size: 13px * Theme.text-scale;
                         }
-                        if needs-folder: HorizontalLayout {
+                        if needs-folder && !latest-pdf: HorizontalLayout {
                             alignment: center;
                             Button {
                                 text: "Choose folder";
@@ -1235,7 +1353,7 @@ export component SearchBar inherits VelocityWindow {
                             text: result-filter == 1 ? "Type filter · Files" : result-filter == 2 ? "Type filter · Folders" : "Type filter · All";
                             color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center;
                         }
-                        if empty-query && empty-scope != "": ScrollView {
+                        if empty-query && !latest-pdf && empty-scope != "": ScrollView {
                             height: min(86px, max(28px, table.height - 130px));
                             Text { text: empty-scope; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: char-wrap; }
                         }

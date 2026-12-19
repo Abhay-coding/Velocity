@@ -7,11 +7,11 @@ export component UiverseInputSurface inherits Rectangle {
 
     border-radius: 13px;
     border-width: 1px;
-    border-color: focused ? Theme.accent : Theme.line;
-    background: Theme.surface;
+    border-color: focused && !Theme.high-contrast ? Theme.accent.with-alpha(0.72) : focused ? Theme.accent : Theme.rim;
+    background: Theme.surface.with-alpha(Theme.high-contrast ? 1 : 0.74);
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 10px;
-    drop-shadow-color: Theme.high-contrast ? transparent : focused ? Theme.accent.with-alpha(0.13) : #0000000d;
+    drop-shadow-color: Theme.high-contrast ? transparent : focused ? Theme.accent.with-alpha(0.12) : Theme.shadow;
     animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 120ms; }
     clip: true;
 

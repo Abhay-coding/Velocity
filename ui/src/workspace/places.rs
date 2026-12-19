@@ -101,6 +101,21 @@ fn addresses_preserve_literal_paths_and_never_run_commands() {
     assert_eq!(address_path(r"%VELOCITY_MISSING_TEST_VAR%\x"), None);
 }
 
+pub(crate) fn home_folder(name: &str) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+    };
+    known_path(&match name {
+        "Desktop" => FOLDERID_Desktop,
+        "Downloads" => FOLDERID_Downloads,
+        "Documents" => FOLDERID_Documents,
+        "Pictures" => FOLDERID_Pictures,
+        "Music" => FOLDERID_Music,
+        "Videos" => FOLDERID_Videos,
+        _ => return None,
+    })
+}
+
 pub(super) fn downloads_address() -> Option<PathBuf> {
     known_path(&FOLDERID_Downloads)
 }
