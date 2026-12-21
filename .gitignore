@@ -45,6 +45,10 @@ Thumbs.db
 /query.max_results
 
 # Local research and implementation plan
-/docs/standalone-search-plan.md
-/docs/search-improvement-roadmap.md
-
+*roadmap*.md
+/docs/*-plan.md
+/docs/roadmaps/
+/roadmaps/
+/.codex/
+/desktop-captures/
+*.profilertrace

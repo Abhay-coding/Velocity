@@ -51,7 +51,7 @@ component PanePanel inherits Rectangle {
     in property <WorkspacePane> pane;
     in property <bool> active;
     in property <string> position-label;
-    property <length> row-height: (pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 35px : 29px)) * Theme.text-scale;
+    property <length> row-height: (pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 39px : 34px)) * Theme.text-scale;
     property <length> tile-height: 120px * Theme.text-scale;
     property <int> tile-columns: max(1, floor((root.width - 12px) / (128px * Theme.text-scale)));
     property <int> tile-rows: ceil(pane.rows.length / max(1, tile-columns));
@@ -127,7 +127,7 @@ component PanePanel inherits Rectangle {
         }
     }
 
-    background: Theme.glass; border-radius: 16px; clip: true;
+    background: Theme.canvas; border-radius: 10px; clip: true;
     border-width: 1px;
     border-color: active && position-label != "" ? Theme.accent : Theme.rim;
     Rectangle {
@@ -282,8 +282,9 @@ component PanePanel inherits Rectangle {
                         horizontal-stretch: 1; alignment: center;
                         Text {
                             text: item.name;
+                            font-weight: index == pane.selected ? 600 : 400;
                             color: index == pane.selected ? Theme.selection-ink : Theme.ink;
-                            font-size: 13px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                            font-size: 14px * Theme.text-scale; overflow: elide; vertical-alignment: center;
                         }
                         if pane.view.mode != 2 && (item.parent != "" || item.group != ""): Text {
                             text: item.group != "" ? item.group + (item.parent == "" ? "" : " · " + item.parent) : item.parent;
