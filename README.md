@@ -22,7 +22,7 @@
   <a href="docs/usage.md">User guide</a>
 </p>
 
-**New on `main`** · Home, search results, and folder tabs now share one window. The screenshots and demo show this [source build](#build-from-source). The [v0.2.0 download](https://github.com/Abhay-coding/Velocity/releases/tag/v0.2.0) still opens Workspace separately.
+**New in [v0.3.0](https://github.com/Abhay-coding/Velocity/releases/tag/v0.3.0)** · Home, search results, and folder tabs share one window. Switch to **Compact** for a quick lookup, then open a folder to restore the full layout.
 
 [![Velocity browsing a Studio folder with favorites and tabs on the left, a file list in the middle, and Cover.png open in the preview pane](docs/screenshots/preview.png)](docs/screenshots/preview.png)
 
@@ -34,9 +34,11 @@
 
 Use <kbd>Alt</kbd> + <kbd>Space</kbd> to bring up search from another app. If that shortcut is taken, check the active shortcut on Home or choose your own with the keyboard button.
 
+**Upgrading from v0.2.0?** Quit Velocity from the system tray, then replace the EXE in the same folder to keep your settings.
+
 ### Build from source
 
-For the single-window UI shown here, use Git, the Rust MSVC toolchain, and Visual Studio C++ Build Tools on Windows x64.
+To run the latest code from `main`, use Git, the Rust MSVC toolchain, and Visual Studio C++ Build Tools on Windows x64.
 
 ```powershell
 git clone https://github.com/Abhay-coding/Velocity.git
@@ -44,7 +46,7 @@ cd Velocity
 cargo run --release --locked -p velocity-ui
 ```
 
-[Packaging guide](docs/download.md) · [Stable v0.2.0 walkthrough](https://github.com/Abhay-coding/Velocity/raw/082a9046494973b2df0304529e7275465eead8b0/docs/media/velocity-demo.mp4)
+[Packaging guide](docs/download.md) · [All releases](https://github.com/Abhay-coding/Velocity/releases)
 
 ## Watch Velocity in action
 
