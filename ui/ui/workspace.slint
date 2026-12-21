@@ -951,14 +951,18 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 }
                 dock := Rectangle {
+                    property <bool> enlarged;
+                    property <bool> document: preview-ready && preview-data.kind == PreviewKind.Document;
+                    changed visible => { if !self.visible { enlarged = false; } }
                     property <bool> show-info: preview-ready && selected-row >= 0 && selected-row < current.rows.length
                         && self.height >= 495px * Theme.text-scale && self.width >= 205px * Theme.text-scale
                         && (preview-data.kind == PreviewKind.Picture || preview-data.kind == PreviewKind.Frame);
                     visible: preview-shown;
                     x: stacked ? content.x : content.x + content.width + 9px;
                     y: stacked ? content.height + 9px : 0px;
-                    width: stacked ? parent.width : min(280px, parent.width * 0.30);
-                    height: stacked ? min(180px, parent.height * 0.36) : parent.height;
+                    width: stacked ? parent.width : self.document && !split ?
+                        (enlarged ? parent.width * 0.62 : min(410px, parent.width * 0.42)) : min(280px, parent.width * 0.30);
+                    height: stacked ? (self.document && enlarged ? parent.height * 0.65 : min(180px, parent.height * 0.36)) : parent.height;
                     clip: true; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
                     background: Theme.glass;
                     VerticalLayout {
@@ -967,6 +971,10 @@ export component WorkspaceShell inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 7px; spacing: 5px; vertical-stretch: 0;
                             Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 630; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            if dock.document && !split: Button {
+                                text: dock.enlarged ? "Shrink" : "Expand"; compact: true; quiet: true;
+                                clicked => { dock.enlarged = !dock.enlarged; }
+                            }
                             Button { text: "Close"; accessible-name: "Close preview"; quiet: true; clicked => { toggle-preview(); } }
                         }
                         if preview-name == "": Text { text: "Select a file to preview"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
@@ -1104,6 +1112,7 @@ export component WorkspaceShell inherits Rectangle {
             HorizontalLayout {
                 spacing: 4px;
                 Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
+                if transfer-busy && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
                     transfer-panel = !transfer-panel; confirm-recycle = false; edit-filename = false;
                     edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();

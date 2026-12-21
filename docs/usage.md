@@ -84,6 +84,26 @@ Choose **Archives → Add project folder** to opt a folder into ZIP member searc
 
 [Archive format capabilities and limits](archive-capabilities.md)
 
+### Convert and compress
+
+In a folder, right-click a file or press **Shift+F10**, then choose **Convert & compress**. Velocity creates a separate file in the source folder. Existing names get a numbered suffix. The status bar reports the result and elapsed time. Use **Cancel** on the status bar or in File operations to stop a job before publication.
+
+| Selection | Available copies |
+| --- | --- |
+| One or more regular files | Verified ZIP in the first selected file’s folder, up to 250 files and 128 MiB total |
+| JPEG, PNG, BMP or WebP | JPEG, PNG, lossless WebP or a single-image PDF. The menu omits the current format. |
+| Photo | **Smaller JPEG** uses quality 76 and saves only if the result is smaller. JPEG and PDF flatten transparency onto white. |
+| Local PDF | First page as PNG |
+| UTF-8 TXT, Markdown, CSV or log | Editable Word DOCX with plain text paragraphs. Markdown syntax and CSV delimiters stay as text. |
+
+Conversions run locally, one job at a time. Images are limited to 40 megapixels and 128 MiB of input. Image exports are static. A JPEG embedded directly in a PDF retains its metadata, including any GPS tags. Other image exports may omit metadata. Text inputs are limited to 2 MiB. Keep originals for animation, formatting and metadata.
+
+### Document previews
+
+Select a PDF, PPTX or PPT file in a folder or wide search results to see its preview. **Alt+P** in a folder toggles the pane manually. In search, **Space** opens a larger preview. The configured preview size limit and local file restrictions still apply.
+
+Choose **Expand** above a document image to enlarge it in a single pane. PDFs show the first page. PPTX files show their saved cover, which may be lower resolution than the original slide. Without a cover, Velocity reads a text outline from up to 12 slide parts. Older PPT files need a Windows thumbnail provider. Password-protected files, cloud placeholders and unsupported documents may show details instead.
+
 ### Folder actions
 
 Right-click a file or folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Copy, Rename, Details and Recycle. Recycle still asks for confirmation. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.

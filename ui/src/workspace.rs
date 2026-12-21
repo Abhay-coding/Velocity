@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod context_menu;
+mod convert;
 mod dock;
 mod model;
 mod photos;
@@ -633,6 +634,7 @@ impl Browser {
         });
         handle!(on_toggle_preview, |this, ui| {
             if ui.get_preview_enabled() {
+                this.dock.manual_toggle();
                 ui.set_preview_shown(!ui.get_preview_shown());
                 let state = this.state.lock().unwrap();
                 this.dock.update(&ui, &state, &this.services.runtime);

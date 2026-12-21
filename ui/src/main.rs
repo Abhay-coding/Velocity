@@ -534,6 +534,7 @@ fn main() -> VelocityResult<()> {
     let command_hotkey = commands.clone();
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     browser.record_archive_extractions();
     let indexed_workspace = browser.clone();

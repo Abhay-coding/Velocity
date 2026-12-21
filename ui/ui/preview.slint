@@ -1,7 +1,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
-export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing }
+export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing, Document }
 export struct PreviewLine { text: string, kind: int }
 
 export struct PreviewView {
@@ -48,7 +48,7 @@ export component PreviewContent inherits Rectangle {
                 }
             }
         }
-        if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame): Image {
+        if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame || view.kind == PreviewKind.Document): Image {
             vertical-stretch: 1; min-height: 0px;
             source: view.picture; image-fit: contain;
             accessible-role: image;

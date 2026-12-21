@@ -446,7 +446,7 @@ impl Browser {
         })
     }
 
-    fn single_job(
+    pub(super) fn single_job(
         &self,
         ui: &WorkspaceWindow,
         message: &str,

@@ -17,6 +17,7 @@ use super::model::Workspace;
 #[derive(Clone)]
 pub(super) struct Dock {
     max_bytes: u64,
+    manual: Arc<AtomicBool>,
     slots: Arc<Semaphore>,
     active: Arc<Mutex<Option<(PathBuf, Arc<AtomicBool>)>>>,
 }
@@ -24,6 +25,7 @@ pub(super) struct Dock {
 impl Dock {
     pub fn new(max_mb: u64) -> Self {
         Self {
+            manual: Arc::default(),
             max_bytes: max_mb * 1024 * 1024,
             slots: Arc::new(Semaphore::new(2)),
             active: Arc::default(),
@@ -36,14 +38,21 @@ impl Dock {
         }
     }
 
+    pub fn manual_toggle(&self) {
+        self.manual.store(true, Ordering::Release);
+    }
+
     pub fn update(&self, ui: &WorkspaceWindow, state: &Workspace, runtime: &Handle) {
         let target = state.active().and_then(|tab| {
-            if !ui.get_preview_shown() || !ui.get_preview_enabled() {
+            if !ui.get_preview_enabled() {
                 return None;
             }
             let pane = tab.active();
             let entry = pane.entries.get(pane.selected()?)?;
-            Some((entry.path.clone(), entry.row.name.clone()))
+            if !self.manual.load(Ordering::Acquire) {
+                ui.set_preview_shown(!entry.row.folder && crate::preview::auto_document(&entry.path));
+            }
+            ui.get_preview_shown().then(|| (entry.path.clone(), entry.row.name.clone()))
         });
         let mut active = self.active.lock().unwrap();
         if active.as_ref().map(|(path, _)| path) == target.as_ref().map(|(path, _)| path) {

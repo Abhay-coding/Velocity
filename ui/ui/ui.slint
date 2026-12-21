@@ -590,7 +590,13 @@ export component SearchBar inherits VelocityWindow {
     out property <SearchResultItem> detail: has-selection ? search-results[selected] : {id: -1, name: "", suggested: false, match_note: "", path: "", location: "", size: "", modified: "", is_directory: false};
     in property <PreviewView> preview-view;
     in property <string> preview-response-path;
+    callback auto-document(string) -> bool;
+    property <bool> manual-preview;
     property <bool> preview-docked;
+    property <string> document-path: !browsing && wide && has-selection && root.preview-enabled ? detail.path : "";
+    changed document-path => {
+        if !manual-preview { preview-docked = document-path != "" && auto-document(document-path); }
+    }
     out property <bool> preview-open;
     out property <bool> result-focused: result-keys.has-focus;
     out property <string> preview-path: root.preview-enabled && has-selection &&
@@ -666,7 +672,7 @@ export component SearchBar inherits VelocityWindow {
         focus-search();
     }
     public function dismiss-previews() { preview-open = false; preview-docked = false; }
-    public function toggle-docked-preview() { if root.preview-enabled && wide && has-selection { preview-docked = !preview-docked; } }
+    public function toggle-docked-preview() { if root.preview-enabled && wide && has-selection { manual-preview = true; preview-docked = !preview-docked; } }
     public function toggle-command-preview() {
         if preview-open { close-preview(); } else { open-preview(); }
     }

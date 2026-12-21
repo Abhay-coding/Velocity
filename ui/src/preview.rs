@@ -62,6 +62,7 @@ enum Content {
         clipped: bool,
     },
     Picture(RgbaImage),
+    Document(RgbaImage, &'static str),
     Frame(RgbaImage),
     Listing {
         entries: String,
@@ -134,6 +135,13 @@ impl Loaded {
                 view.kind = PreviewKind::Listing;
                 view.text = entries.into();
                 view.status = format!("ZIP archive · Showing {shown} of {total} entries").into();
+            }
+            Content::Document(ref image, label) => {
+                view.kind = PreviewKind::Document;
+                view.status = label.into();
+                view.picture = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+                    image.as_raw(), image.width(), image.height(),
+                ));
             }
             Content::Picture(ref image) | Content::Frame(ref image) => {
                 view.kind = if matches!(self.content, Content::Frame(_)) {
@@ -315,6 +323,20 @@ pub(crate) fn connect(
     timing
 }
 
+pub(crate) fn pdf_cover(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<u8>> {
+    let Some(page) = document::worker_bytes(path, cancel)? else {
+        anyhow::bail!("Cannot render PDF cover or conversion cancelled");
+    };
+    anyhow::ensure!(image::guess_format(&page)? == ImageFormat::Png, "Expected a PNG page");
+    Ok(page)
+}
+
+pub(crate) fn auto_document(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+        ["pdf", "ppt", "pptx"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
 pub(crate) fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
     if cancelled.load(Ordering::Acquire) {
         return None;
@@ -411,10 +433,15 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     };
     let is_avi = extension == "avi";
     let is_zip = extension == "zip";
-    if matches!(extension.as_str(), "pdf" | "docx" | "pptx" | "xlsx") {
+    if matches!(extension.as_str(), "pdf" | "docx" | "ppt" | "pptx" | "xlsx") {
         return Ok(match document::render(path, &extension, cancelled) {
+            Ok(Some(Content::Picture(image))) => {
+                let label = if extension == "pdf" { "PDF  ·  First page" } else { "PowerPoint  ·  Cover" };
+                Loaded::new(Content::Document(image, label), Some(&metadata))
+            }
             Ok(Some(content)) => Loaded::new(content, Some(&metadata)),
-            _ => Loaded::details("The document preview is unavailable or timed out.", Some(&metadata)),
+            _ if extension == "ppt" => Loaded::details("No Windows slide thumbnail. Save as PPTX with a preview image.", Some(&metadata)),
+            _ => Loaded::details("Cannot preview this document. It may be protected, damaged, or slow to open.", Some(&metadata)),
         });
     }
     let media = format.is_some() || is_avi || is_zip;

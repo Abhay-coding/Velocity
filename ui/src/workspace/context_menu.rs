@@ -1,10 +1,12 @@
-use super::{paint_pane, Action, Browser, Target, WorkspaceWindow};
+use super::{convert, paint_pane, Action, Browser, Target, WorkspaceWindow};
 use crate::ExplorerCommand;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy)]
 enum Choice {
+    Options,
+    Convert(convert::Format),
     Copy,
     Rename,
     Properties,
@@ -22,7 +24,7 @@ impl Browser {
             request.borrow_mut().take();
             let Some(ui) = weak.upgrade() else { return };
             ui.set_explorer_commands(ModelRc::default());
-            let (path, shell) = {
+            let (path, shell, folder) = {
                 let mut state = browser.state.lock().unwrap();
                 let Some(tab) = state.active_mut() else {
                     return;
@@ -32,7 +34,14 @@ impl Browser {
                 }
                 let pane = tab.active();
                 let item = &pane.entries[index as usize];
-                let target = (item.path.clone(), item.shell);
+                let target = (
+                    item.path.clone(),
+                    item.shell,
+                    item.row.folder
+                        || pane.entries.iter().any(|entry| {
+                            entry.row.folder && pane.view().marks.contains(&entry.path)
+                        }),
+                );
                 paint_pane(&ui, pane, tab.active, true);
                 browser.dock.update(&ui, &state, &browser.services.runtime);
                 target
@@ -42,7 +51,7 @@ impl Browser {
             let local = !shell && !files.is_empty();
             let one = local && files.len() == 1;
             let editable = local && !ui.get_transfer_busy();
-            let rows = [
+            let mut rows = vec![
                 (Choice::Copy, "Copy", local),
                 (Choice::Rename, "Rename", editable && one),
                 (Choice::Properties, "Details", editable && one),
@@ -65,13 +74,22 @@ impl Browser {
                 (Choice::Command(Action::AddToShelf), "Add to Shelf", local),
                 (Choice::Command(Action::CopyPath), "Copy path", local),
                 (Choice::Command(Action::CopyName), "Copy filename", local),
+                (Choice::Options, "Convert & compress", editable && !folder),
             ];
+            if editable && !folder {
+                rows.extend(
+                    convert::Format::options(&files)
+                        .into_iter()
+                        .map(|(format, label)| (Choice::Convert(format), label, true)),
+                );
+            }
             let items = rows
                 .iter()
                 .map(|&(choice, label, enabled)| ExplorerCommand {
                     label: label.into(),
                     shortcut: match choice {
                         Choice::Open => "Enter".into(),
+                        Choice::Options => "›".into(),
                         Choice::Command(action) => browser.commands.shortcut_label(action),
                         _ => Default::default(),
                     },
@@ -111,6 +129,13 @@ impl Browser {
                 return;
             }
             match choice {
+                Choice::Convert(format) if !ui.get_transfer_busy() => {
+                    let panel = ui.get_transfer_panel();
+                    browser.single_job(&ui, "Creating a copy…", move |cancel| {
+                        Ok((convert::run(&files, format, cancel)?, None))
+                    });
+                    ui.set_transfer_panel(panel);
+                }
                 Choice::Open => ui.invoke_open_row(ui.get_selected_row()),
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::Copy => ui.invoke_copy_files(),

@@ -29,6 +29,24 @@ pub(super) fn render(
     extension: &str,
     cancel: &AtomicBool,
 ) -> io::Result<Option<Content>> {
+    let Some(bytes) = worker_bytes(path, cancel)? else {
+        return Ok(None);
+    };
+    if extension == "pdf"
+        || matches!(extension, "ppt" | "pptx") && image::guess_format(&bytes).is_ok()
+    {
+        let Some(format) = image::guess_format(&bytes).ok() else {
+            return Ok(None);
+        };
+        return Ok(preview_image(&bytes, format, cancel).map(Content::Picture));
+    }
+    Ok(String::from_utf8(bytes).ok().map(|excerpt| Content::Text {
+        excerpt,
+        clipped: true,
+    }))
+}
+
+pub(super) fn worker_bytes(path: &Path, cancel: &AtomicBool) -> io::Result<Option<Vec<u8>>> {
     let stage = tempfile::tempdir()?;
     let output = stage.path().join("preview");
     let mut worker = Command::new(std::env::current_exe()?)
@@ -61,16 +79,7 @@ pub(super) fn render(
     if bytes.len() as u64 > RESPONSE_LIMIT {
         return Ok(None);
     }
-    if extension == "pdf" {
-        let Some(format) = image::guess_format(&bytes).ok() else {
-            return Ok(None);
-        };
-        return Ok(preview_image(&bytes, format, cancel).map(Content::Picture));
-    }
-    Ok(String::from_utf8(bytes).ok().map(|excerpt| Content::Text {
-        excerpt,
-        clipped: true,
-    }))
+    Ok(Some(bytes))
 }
 
 pub(crate) fn worker(path: &Path, output: &Path) -> Result<()> {
@@ -85,7 +94,9 @@ pub(crate) fn worker(path: &Path, output: &Path) -> Result<()> {
     let body = match extension.as_str() {
         "pdf" => pdf(path)?,
         "docx" => office(_source, "word/document.xml", b"t")?.into_bytes(),
-        "pptx" => office(_source, "ppt/slides/slide1.xml", b"t")?.into_bytes(),
+        "pptx" => presentation(_source)?,
+        "ppt" => windows_thumbnail(path)?,
+
         "xlsx" => spreadsheet(_source)?.into_bytes(),
         _ => anyhow::bail!("Format unavailable for this worker"),
     };
@@ -102,15 +113,74 @@ pub(crate) fn worker(path: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn pdf(path: &Path) -> Result<Vec<u8>> {
+fn presentation(file: File) -> Result<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(file)?;
+    // Prefer the cover saved by PowerPoint. Never launch Office or follow external links.
+    for part in [
+        "docProps/thumbnail.jpeg",
+        "docProps/thumbnail.png",
+        "docProps/thumbnail.jpg",
+    ] {
+        if let Ok(data) = xml_part(&mut zip, part) {
+            if image::guess_format(&data).is_ok() {
+                return Ok(data);
+            }
+        }
+    }
+    let mut numbers: Vec<u32> = zip
+        .file_names()
+        .filter_map(|name| {
+            name.ok()?
+                .strip_prefix("ppt/slides/slide")?
+                .strip_suffix(".xml")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    numbers.sort_unstable();
+    let mut outline = String::new();
+    for n in numbers.into_iter().take(12) {
+        let xml = xml_part(&mut zip, &format!("ppt/slides/slide{n}.xml"))?;
+        let text = values(&xml, b"t")?.join("\n");
+        outline.push_str(&format!("Slide {n}\n{text}\n\n"));
+    }
+    ensure!(!outline.is_empty(), "No slides");
+    Ok(outline.into_bytes())
+}
+
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn windows_thumbnail(path: &Path) -> Result<Vec<u8>> {
+    use windows::Storage::FileProperties::{ThumbnailMode, ThumbnailType};
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED)?;
     }
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { RoUninitialize() };
-        }
+    let _apartment = Apartment;
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
+    let thumb = file
+        .GetThumbnailAsyncOverloadDefaultOptions(ThumbnailMode::SingleItem, 1024)?
+        .get()?;
+    ensure!(thumb.Type()? == ThumbnailType::Image, "No slide thumbnail");
+    let size = thumb.Size()?;
+    ensure!(size > 0 && size <= RESPONSE_LIMIT, "Invalid slide size");
+    let reader = DataReader::CreateDataReader(&thumb.GetInputStreamAt(0)?)?;
+    ensure!(
+        reader.LoadAsync(size as u32)?.get()? == size as u32,
+        "Incomplete slide"
+    );
+    let mut data = vec![0; size as usize];
+    reader.ReadBytes(&mut data)?;
+    Ok(data)
+}
+
+fn pdf(path: &Path) -> Result<Vec<u8>> {
+    unsafe {
+        RoInitialize(RO_INIT_MULTITHREADED)?;
     }
     let _apartment = Apartment;
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
@@ -121,7 +191,7 @@ fn pdf(path: &Path) -> Result<Vec<u8>> {
         size.Width.is_finite() && size.Height.is_finite() && size.Width > 0. && size.Height > 0.,
         "Invalid page size"
     );
-    let scale = (900. / size.Width.max(size.Height)).min(1.);
+    let scale = 1400. / size.Width.max(size.Height);
     let stream = InMemoryRandomAccessStream::new()?;
     let options = PdfPageRenderOptions::new()?;
     options.SetDestinationWidth((size.Width * scale).round().max(1.) as u32)?;
