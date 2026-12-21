@@ -28,6 +28,7 @@ use crate::{
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
+mod context_menu;
 mod dock;
 mod model;
 mod photos;
@@ -130,6 +131,7 @@ impl Browser {
             commands,
         };
         browser.wire(ui);
+        browser.wire_context_menu(ui);
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);

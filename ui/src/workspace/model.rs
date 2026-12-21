@@ -83,7 +83,7 @@ impl Default for ViewSettings {
             grouped: false,
             date: true,
             size: true,
-            kind: false,
+            kind: true,
         }
     }
 }
@@ -266,6 +266,19 @@ impl Pane {
     pub fn select(&mut self, index: usize) {
         self.history[self.current].selected =
             self.entries.get(index).map(|entry| entry.path.clone());
+    }
+
+    // Right-click keeps the marked group only when the target belongs to it.
+    pub fn select_for_menu(&mut self, index: usize) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        let visit = &mut self.history[self.current];
+        if !visit.marks.contains(&entry.path) {
+            visit.marks = Marks::default();
+        }
+        visit.selected = Some(entry.path.clone());
+        true
     }
 
     pub fn toggle_mark(&mut self, index: usize) {
@@ -570,6 +583,27 @@ mod tests {
             let id = tab.id;
             tab.active_mut().read(id)
         }
+    }
+
+    #[test]
+    fn file_menu_preserves_only_the_targeted_group() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\Studio"))));
+        let pane = workspace.active_mut().unwrap().active_mut();
+        pane.entries = ["a", "b", "c"]
+            .map(|name| entry(PathBuf::from(name), name.into(), false, None, None, false))
+            .into_iter()
+            .collect();
+        pane.toggle_mark(0);
+        pane.toggle_mark(1);
+        assert!(pane.select_for_menu(1));
+        assert_eq!(pane.selected(), Some(1));
+        assert_eq!(pane.view().marks.paths(|_| true, None).len(), 2);
+        assert!(!pane.select_for_menu(99));
+        assert_eq!(pane.selected(), Some(1));
+        assert!(pane.select_for_menu(2));
+        assert_eq!(pane.selected(), Some(2));
+        assert!(pane.view().marks.paths(|_| true, None).is_empty());
     }
 
     #[test]

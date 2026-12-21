@@ -177,6 +177,10 @@ impl Commands {
         Self(Rc::new(RefCell::new(settings)))
     }
 
+    pub(crate) fn shortcut_label(&self, action: Action) -> SharedString {
+        self.0.borrow().binding(action).into()
+    }
+
     pub(crate) fn global_shortcut(&self, key: &str) {
         self.0.borrow_mut().global = key.to_owned();
     }

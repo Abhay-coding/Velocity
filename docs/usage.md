@@ -84,6 +84,14 @@ Choose **Archives → Add project folder** to opt a folder into ZIP member searc
 
 [Archive format capabilities and limits](archive-capabilities.md)
 
+### Folder actions
+
+Right-click a file or folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Copy, Rename, Details and Recycle. Recycle still asks for confirmation. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.
+
+Ctrl+click to mark several items. Right-clicking a marked item keeps the group. Right-clicking another item targets only that item. Commands that need a single file are dimmed for a group.
+
+In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
+
 Use **File operations** in Workspace to transfer files, review a batch rename, create archives, or inspect disk usage. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
 
 [Phase 8 file tools and validation](phase-8-file-tools.md)

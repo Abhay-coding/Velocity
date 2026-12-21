@@ -1,3 +1,5 @@
+import { FileMenu, ExplorerCommand } from "file-menu.slint";
+export { ExplorerCommand } from "file-menu.slint";
 export { ArchiveWindow, ArchiveRow } from "archives.slint";
 export { ShelfWindow, ShelfRow } from "shelf.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
@@ -295,7 +297,20 @@ export component SearchBar inherits VelocityWindow {
 
     // Rust controllers share this window. Keep the folder view alive across searches.
     in-out property <bool> dark: true;
-    shell := WorkspaceShell { x: 0px; y: 0px; width: root.width; height: root.height; }
+    in property <[ExplorerCommand]> explorer-commands;
+    callback prepare-context(int);
+    callback run-context(int);
+    property <bool> file-menu-open;
+    property <length> menu-x;
+    property <length> menu-y;
+    shell := WorkspaceShell {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        context-requested(index, mx, my) => {
+            prepare-context(index);
+            menu-x = mx; menu-y = my;
+            file-menu-open = explorer-commands.length > 0;
+        }
+    }
     in-out property <bool> browsing <=> shell.browsing;
     in property <bool> detached <=> shell.detached;
     in-out property <bool> compact-mode <=> shell.compact-mode;
@@ -548,6 +563,7 @@ export component SearchBar inherits VelocityWindow {
     property <bool> show-shortcuts: true;
     callback toggle-compact();
     changed browsing => {
+        file-menu-open = false;
         if browsing {
             if compact-mode { toggle-compact(); }
             dismiss-previews();
@@ -1991,6 +2007,12 @@ export component SearchBar inherits VelocityWindow {
                 }
             }
         }
+    }
+    if file-menu-open && browsing: FileMenu {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        items: explorer-commands; anchor-x: menu-x; anchor-y: menu-y;
+        dismiss => { file-menu-open = false; root.focus-list(); }
+        chosen(i) => { file-menu-open = false; root.focus-list(); run-context(i); }
     }
     CommandPalette { width: root.width; height: root.height; }
 }
