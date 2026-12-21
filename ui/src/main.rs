@@ -51,6 +51,7 @@ mod workspace;
 mod desktop_acceptance;
 
 slint::include_modules!();
+type WorkspaceWindow = SearchBar;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(30);
 
@@ -75,6 +76,10 @@ fn file_icon_category(path: &Path) -> &'static str {
         .as_deref()
     {
         Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "tif" | "tiff" | "avif") => "image",
+        Some("pdf") => "pdf",
+        Some("doc" | "docx" | "odt") => "document",
+        Some("xlsx" | "xls" | "csv") => "sheet",
+        Some("zip" | "rar" | "7z" | "gz" | "tar") => "archive",
         Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "webm" | "avi") => "media",
         _ => "",
     }
@@ -497,7 +502,6 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
-    let workspace_window = WorkspaceWindow::new()?;
     let archive_settings = (!temporary)
         .then(|| folder_setup::settings_path("archive-projects.toml"))
         .transpose()?;
@@ -525,23 +529,14 @@ fn main() -> VelocityResult<()> {
             discovery::open(ui.get_dark());
         }
     });
-    #[cfg(feature = "desktop-acceptance")]
-    if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some()
-        && std::env::var_os("VELOCITY_INTEGRATIONS_ACCEPTANCE").is_none()
-    {
-        workspace_window.window().set_rendering_notifier(|state, _| {
-            if matches!(state, slint::RenderingState::AfterRendering) { desktop_acceptance::record_workspace_frame(); }
-        }).map_err(|err| VelocityError::Config(format!("Workspace acceptance requires paint notifications: {err:?}")))?;
-    }
     let command_settings = (!temporary).then(|| folder_setup::settings_path("command-shortcuts.toml")).transpose()?;
     let commands = commands::Commands::new(command_settings);
     let command_hotkey = commands.clone();
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
-    let browser = workspace::Browser::new(&workspace_window, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
+    let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     browser.record_archive_extractions();
     let indexed_workspace = browser.clone();
-    let workspace_appearance = workspace_window.as_weak();
     let weak = ui.as_weak();
     let follow_windows = config.ui.theme == "system";
     ui.set_dark(config.ui.theme != "light");
@@ -549,17 +544,13 @@ fn main() -> VelocityResult<()> {
     let _appearance = desktop_appearance::watch(move |appearance| {
         if follow_windows && previous_dark.replace(Some(appearance.dark)) != Some(appearance.dark) {
             if let Some(ui) = weak.upgrade() { ui.set_dark(appearance.dark); }
-            if let Some(ui) = workspace_appearance.upgrade() { ui.set_dark(appearance.dark); }
             workspace::for_each_detached(|ui| ui.set_dark(appearance.dark));
         }
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
-        if let Some(ui) = workspace_appearance.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
         archives::apply_appearance(appearance);
     });
-    let workspace_appearance = workspace_window.as_weak();
     ui.on_workspace_theme_changed(move |dark| {
-        if let Some(window) = workspace_appearance.upgrade() { window.set_dark(dark); }
         workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
@@ -586,44 +577,62 @@ fn main() -> VelocityResult<()> {
             archives::show_projects(ui.get_dark());
         }
     });
+    // Home, the index and folder tabs use one native window and one command palette.
+    let home = ui.as_weak();
+    ui.on_home_requested(move || {
+        if let Some(ui) = home.upgrade() {
+            ui.invoke_show_home();
+        }
+    });
     let home_browser = browser.clone();
-    let home_window = workspace_window.as_weak();
-    let home_search = ui.as_weak();
+    let weak = ui.as_weak();
     ui.on_open_home_folder(move |name| {
-        let (Some(window), Some(search)) = (home_window.upgrade(), home_search.upgrade()) else { return };
+        let Some(ui) = weak.upgrade() else { return };
         if let Some(path) = workspace::home_folder(name.as_str()) {
-            if home_browser.open_tab(&window, path, search.get_dark()) {
-                search.set_quick_message("".into());
-                let _ = search.hide();
-                return;
-            }
-        }
-        search.set_quick_message(format!("Could not open {name}. Check the folder location and permissions.").into());
-    });
-    let folder_browser = browser.clone();
-    let folder_window = workspace_window.as_weak();
-    commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), move |search, path| {
-        if let Some(window) = folder_window.upgrade() {
-            if folder_browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
+            ui.set_quick_message("".into());
+            home_browser.open_tab(&ui, path, ui.get_dark());
+        } else {
+            ui.set_quick_message(format!("Could not open {name}. Check the folder location and permissions.").into());
         }
     });
+    commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), browser.clone());
     let session_browser = browser.clone();
-    let session_window = workspace_window.as_weak();
-    let session_search = ui.as_weak();
+    let weak = ui.as_weak();
     ui.on_show_browsing_workspace(move || {
-        if let (Some(window), Some(search)) = (session_window.upgrade(), session_search.upgrade()) {
-            if session_browser.show_sessions(&window, search.get_dark(), search.get_query_text().as_str()) {
-                let _ = search.hide();
+        if let Some(ui) = weak.upgrade() {
+            session_browser.show_sessions(&ui, ui.get_dark(), ui.get_query_text().as_str());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_return_to_search(move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.window().is_visible() {
+                ui.invoke_focus_search();
+            } else {
+                show_window(ui);
             }
         }
     });
-    let compact = ui.as_weak();
-    workspace_window.on_return_to_search(move || {
-        if let Some(compact) = compact.upgrade() { show_window(compact); }
+    let weak = ui.as_weak();
+    let full_size = std::cell::Cell::new(None);
+    ui.on_toggle_compact(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let window = ui.window();
+        if let Some((size, maximized)) = full_size.take() {
+            ui.set_compact_mode(false);
+            window.set_size(size);
+            window.set_maximized(maximized);
+        } else {
+            full_size.set(Some((window.size(), window.is_maximized())));
+            window.set_maximized(false);
+            ui.set_compact_mode(true);
+            ui.invoke_focus_search();
+            window.set_size(slint::LogicalSize::new(640., 420.));
+        }
     });
     let browser_state = state.clone();
-    let browser_window = workspace_window.as_weak();
-    let browser_search = ui.as_weak();
+    let weak = ui.as_weak();
+    let result_browser = browser.clone();
     ui.on_browse_result(move |id| {
         let path = {
             let state = browser_state.lock().unwrap();
@@ -631,8 +640,8 @@ fn main() -> VelocityResult<()> {
             state.page.get(index).filter(|row| row.is_directory)
                 .and_then(|_| state.paths.get(index)).cloned()
         };
-        if let (Some(path), Some(window), Some(search)) = (path, browser_window.upgrade(), browser_search.upgrade()) {
-            if browser.open_tab(&window, path, search.get_dark()) { let _ = search.hide(); }
+        if let (Some(path), Some(ui)) = (path, weak.upgrade()) {
+            result_browser.open_tab(&ui, path, ui.get_dark());
         }
     });
     ui.set_preview_enabled(config.ui.preview_enabled);
@@ -791,6 +800,7 @@ fn main() -> VelocityResult<()> {
                 if let Some(timing) = &preview_timing { timing.after_rendering(&ui); }
                 #[cfg(feature = "desktop-acceptance")]
                 {
+                    if ui.get_browsing() { desktop_acceptance::record_workspace_frame(); }
                     if let Some(observer) = &paint_observer { observer.after_rendering(&ui); }
                     if ui.get_preview_open() { desktop_acceptance::record_preview_frame(&ui); }
                 }
@@ -1079,7 +1089,7 @@ fn main() -> VelocityResult<()> {
     let _coverage_timer = native.as_ref().map(|native| {
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
-        let workspace = workspace_window.as_weak();
+        let workspace = ui.as_weak();
         let native = native.clone();
         let displayed_state = state.clone();
         let revision = std::cell::Cell::new(0);
@@ -1280,6 +1290,7 @@ fn main() -> VelocityResult<()> {
         }
     });
     for parent in [false, true] {
+        let folder_browser = browser.clone();
         let weak = ui.as_weak();
         let state = state.clone();
         let quick = quick.clone();
@@ -1294,6 +1305,10 @@ fn main() -> VelocityResult<()> {
                     .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
                 {
                     ui.invoke_clear_selection();
+                    return;
+                }
+                if directory && !parent {
+                    folder_browser.open_tab(&ui, path, ui.get_dark());
                     return;
                 }
                 if !parent && !directory && archives::supports(&path) {
@@ -1465,7 +1480,7 @@ fn main() -> VelocityResult<()> {
         Some(job) => Some(job),
         None => desktop_acceptance::start_controls(
             &ui,
-            &workspace_window,
+            &ui,
             &runtime,
             native.as_ref(),
             &menu,
@@ -1583,7 +1598,7 @@ fn register_shortcut(ui: &SearchBar, key: &str, placement: SearchPlacement) -> s
         let foreground = window_placement::foreground_window();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let own_window = window_placement::window_handle(ui.window()).is_some_and(|window| window as usize == foreground);
-            if ui.window().is_visible() && (placement == SearchPlacement::LastPosition || own_window) {
+            if ui.window().is_visible() && !ui.get_browsing() && (placement == SearchPlacement::LastPosition || own_window) {
                 ui.invoke_escape_pressed();
             } else {
                 show_window_at(ui, foreground, placement);

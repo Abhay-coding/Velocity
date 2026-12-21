@@ -713,7 +713,7 @@ pub(crate) fn wire_search(
     commands: Commands,
     state: std::sync::Arc<std::sync::Mutex<crate::SearchState>>,
     runtime: tokio::runtime::Handle,
-    browse: impl Fn(&crate::SearchBar, PathBuf) + 'static,
+    browser: crate::workspace::Browser,
 ) {
     let (weak, selected) = (ui.as_weak(), state.clone());
     ui.on_mark_result(move |id| {
@@ -725,10 +725,14 @@ pub(crate) fn wire_search(
         }
     });
     let selected = state.clone();
+    let workspace = browser.clone();
     wire(
         ui,
         commands,
         move |ui| {
+            if ui.get_browsing() {
+                return workspace.command_context(ui);
+            }
             let state = selected.lock().unwrap();
             let cursor = ui.get_detail().id >= 0;
             Context {
@@ -738,6 +742,9 @@ pub(crate) fn wire_search(
             }
         },
         move |ui, target| {
+            if ui.get_browsing() {
+                return browser.run_command(ui, target);
+            }
             let action = match target {
                 Target::Action(Action::OpenWorkspace) => {
                     ui.invoke_show_browsing_workspace();
@@ -764,7 +771,7 @@ pub(crate) fn wire_search(
                     return;
                 }
                 Target::Folder(path) => {
-                    browse(ui, path);
+                    browser.open_tab(ui, path, ui.get_dark());
                     return;
                 }
                 Target::Action(action) if action.file() => action,

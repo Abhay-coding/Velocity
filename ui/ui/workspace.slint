@@ -105,7 +105,12 @@ component PanePanel inherits Rectangle {
     out property <bool> filter-focused: filter.has-focus;
 
     public function focus-list() { keys.focus(); }
-    public function focus-filter() { filter.focus(); filter.select-all(); }
+    property <bool> filter-expanded;
+    public function focus-filter() { filter-expanded = true; filter.focus(); filter.select-all(); }
+    public function toggle-filter() {
+        if filter-expanded { filter-expanded = false; keys.focus(); }
+        else { focus-filter(); }
+    }
     public function list-scroll() -> float {
         return (pending-scroll >= 0px ? pending-scroll : pane.view.mode == 1 ? -tiles.content-y : -entries.content-y) / 1px;
     }
@@ -175,6 +180,8 @@ component PanePanel inherits Rectangle {
             }
         }
         HorizontalLayout {
+            visible: filter-expanded || pane.indexed || pane.query != "" || pane.recursive;
+            height: self.visible ? max(38px, 35px * Theme.text-scale) : 0px;
             padding-left: 9px; padding-right: 9px; padding-top: 5px; padding-bottom: 5px;
             spacing: 5px; vertical-stretch: 0;
             UiverseInputSurface {
@@ -203,7 +210,7 @@ component PanePanel inherits Rectangle {
                     accepted => { activate(); submit(self.text, pane.recursive); keys.focus(); }
                     key-pressed(event) => {
                         if event.text == Key.Escape {
-                            activate(); self.text = ""; clear(); keys.focus(); return accept;
+                            activate(); self.text = ""; filter-expanded = false; clear(); keys.focus(); return accept;
                         }
                         return reject;
                     }
@@ -395,16 +402,19 @@ component PanePanel inherits Rectangle {
     }
 }
 
-export component WorkspaceWindow inherits VelocityWindow {
-    title: "Velocity Workspace";
-    preferred-width: 1080px; preferred-height: 690px;
-    min-width: 520px; min-height: 430px;
-    default-font-family: "Segoe UI";
-
-    in property <bool> dark: true;
-    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
-    init => { apply-theme(); }
-    changed dark => { apply-theme(); }
+export component WorkspaceShell inherits Rectangle {
+    in-out property <bool> browsing;
+    in property <bool> detached;
+    in-out property <bool> compact-mode;
+    in property <bool> preview-enabled: true;
+    out property <length> header-height: detached ? 0px : max(56px, 50px * Theme.text-scale);
+    out property <length> sidebar-space: compact-mode || (!browsing && window-width < 900px) ? 0px : rail.width + 10px;
+    public function begin-browsing() {
+        browsing = true;
+        close-menus();
+        focus-list();
+    }
+    callback home-requested();
 
     in property <[WorkspaceTab]> tabs;
     in property <int> active-tab: -1;
@@ -425,7 +435,6 @@ export component WorkspaceWindow inherits VelocityWindow {
     in property <bool> can-reopen;
     in property <[string]> saved;
     in property <string> session-message;
-    in property <bool> preview-enabled: true;
     in property <bool> preview-shown;
     in property <bool> preview-ready;
     in property <PreviewView> preview-data;
@@ -458,11 +467,11 @@ export component WorkspaceWindow inherits VelocityWindow {
     property <int> favorite-start: places.length > 0 && places[0].glyph == "home" ? 1 : 0;
     property <bool> full-grid: tile-favorites && places.length >= favorite-start + 6 && places[favorite-start + 5].glyph == "video";
     property <length> vertical-tab-height: max(34px, 29px * Theme.text-scale);
-    property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, max(1, tabs.length) * vertical-tab-height) : 0px;
+    property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, tabs.length * vertical-tab-height) : 0px;
     changed vertical-room => { reveal-tab(tab-to-reveal); }
     property <length> tab-height: max(31px, 26px * Theme.text-scale);
     property <length> tab-gap: 3px;
-    property <length> tab-room: max(0px, window-width - 40px - new-tab-button.min-width - tabs-button.min-width -
+    property <length> tab-room: max(0px, window-width - sidebar-space - (preview-enabled ? (stacked ? 73px : 136px) : 40px) - new-tab-button.min-width - tabs-button.min-width -
         search-button.min-width - actions-button.min-width - workspaces-button.min-width);
     property <int> tabs-to-fit: clamp(tabs.length, 1, 3);
     property <length> tab-width: min(154px, 116px * Theme.text-scale + 26px,
@@ -478,7 +487,7 @@ export component WorkspaceWindow inherits VelocityWindow {
     property <bool> commands-open: CommandState.open;
     property <int> command-origin;
     changed commands-open => {
-        if !commands-open {
+        if browsing && !commands-open {
             if command-origin == 1 && editing-address { address.focus(); }
             else if command-origin == 2 { if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
             else { focus-list(); }
@@ -590,8 +599,98 @@ export component WorkspaceWindow inherits VelocityWindow {
         tab-scroll.content-x = -clamp(desired, 0px, max(0px, tab-content-width - available));
     }
 
+    SatinBackdrop { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    rail := Rectangle {
+        visible: sidebar-space > 0px; x: 8px; y: 8px; width: places-wide ? min(places-width, parent.width * (stacked ? 0.38 : 0.31)) : 40px; height: parent.height - 16px;
+        background: Theme.glass; border-radius: 10px; clip: true;
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: 3px; spacing: 3px;
+            if !detached: PlaceButton {
+                text: "Home"; kind: "home"; active: !browsing;
+                hide-caption: !places-wide;
+                clicked => { home-requested(); }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            Button {
+                text: full-grid ? "Favorites" : "Places";
+                accessible-name: places-wide ? "Collapse places" : "Expand places";
+                glyph: "M 2 3 H 14 V 13 H 2 Z M 6 3 V 13";
+                hide-caption: !places-wide; align-left: true; compact: true;
+                fill-width: true; quiet: true; horizontal-stretch: 1;
+                clicked => { toggle-places(); }
+            }
+            if full-grid: Rectangle {
+                height: 110px;
+                for i in 6: PlaceButton {
+                    x: mod(i, 3) * self.width; y: floor(i / 3) * 55px;
+                    width: parent.width / 3; height: 54px;
+                    tile: true; hide-caption: true;
+                    kind: places[favorite-start + i].glyph;
+                    text: places[favorite-start + i].name;
+                    active: browsing && places[favorite-start + i].address == location;
+                    clicked => { open-place(favorite-start + i); }
+                }
+            }
+            ListView {
+                vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
+                accessible-label: "Places";
+                for place[index] in places: Rectangle {
+                    property <bool> hidden-place: place.glyph == "settings" || (full-grid && index >= favorite-start && index < favorite-start + 6);
+                    height: hidden-place ? 0px : max(31px, 25px * Theme.text-scale);
+                    if place.glyph == "computer": Rectangle {
+                        x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
+                    }
+                    if !hidden-place: PlaceButton {
+                        width: parent.width; height: parent.height;
+                        kind: place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
+                        active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "computer" && current.computer));
+                        clicked => { open-place(index); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            if vertical-tabs && tabs.length > 0: HorizontalLayout {
+                height: tab-height;
+                Text { text: "  Tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: "+"; accessible-name: "Open new tab"; quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
+            }
+            side-tabs := Flickable {
+                height: vertical-room; visible: vertical-tabs;
+                content-height: tabs.length * vertical-tab-height; content-width: self.width;
+                accessible-role: tab-list; accessible-label: "Open tabs";
+                for tab[i] in tabs: Rectangle {
+                    x: 0px; y: i * vertical-tab-height; width: side-tabs.width; height: vertical-tab-height - 2px;
+                    background: browsing && tab.id == active-tab ? Theme.selection : transparent;
+                    border-radius: 7px;
+                    HorizontalLayout {
+                        Button {
+                            text: tab.name; accessible-name: tab.address;
+                            accessible-role: AccessibleRole.tab; accessible-item-selected: browsing && tab.id == active-tab;
+                            glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; glyph-color: Theme.folder;
+                            tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
+                            horizontal-stretch: 1; active: browsing && tab.id == active-tab;
+                            clicked => { close-menus(); activate-tab(tab.id); }
+                        }
+                        Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
+                            clicked => { close-menus(); close-tab(tab.id); } }
+                    }
+                }
+            }
+            if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
+                kind: "settings"; text: places[places.length - 1].name; hide-caption: !places-wide;
+                clicked => { open-place(places.length - 1); }
+            }
+        }
+    }
+    TouchArea {
+        visible: sidebar-space > 0px; x: rail.x + rail.width; y: 8px; width: 8px; height: rail.height;
+        enabled: places-wide; mouse-cursor: col-resize;
+        moved => { if self.pressed { resize-places((rail.width + self.mouse-x) / 1px); } }
+    }
     keyboard := FocusScope {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        visible: browsing;
+        x: sidebar-space; y: header-height; width: parent.width - self.x; height: parent.height - self.y;
         key-pressed(event) => {
             if event.text == Key.Escape && menu-open {
                 if tab-menu { tabs-button.focus-button(); }
@@ -618,10 +717,11 @@ export component WorkspaceWindow inherits VelocityWindow {
             if event.modifiers.alt && event.text == Key.RightArrow { go-forward(); return accept; }
             if event.modifiers.alt && event.text == Key.UpArrow { go-up(); return accept; }
             if event.text == Key.F5 { refresh(); return accept; }
+            if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
             if event.text == Key.F9 { toggle-places(); return accept; }
             return reject;
         }
-        SatinBackdrop { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+
         ChromeSurface {
             x: 0px; y: 0px; width: parent.width;
             height: max(76px, 65px * Theme.text-scale);
@@ -670,27 +770,35 @@ export component WorkspaceWindow inherits VelocityWindow {
                         }
                     }
                 }
-                if vertical-tabs: HorizontalLayout {
-                    spacing: 8px; padding-left: 8px; padding-right: 10px;
-                    Image { width: 19px; source: @image-url("../assets/velocity.svg"); image-fit: contain; }
-                    Text { text: "Workspace"; color: Theme.ink; font-weight: 600; font-size: 14px * Theme.text-scale; vertical-alignment: center; }
-                }
                 new-tab-button := Button {
                     visible: !vertical-tabs;
+                    width: vertical-tabs ? 0px : 28px;
                     text: "+"; accessible-name: "New tab"; quiet: true; compact: true;
                     glyph: "M 8 3 V 13 M 3 8 H 13"; hide-caption: true;
                     clicked => { close-menus(); new-tab(); }
                 }
                 tabs-button := Button {
-                    text: "Tabs"; filter: true; active: tab-menu; compact: true;
+                    text: "Tabs"; glyph: "M 1 3 H 15 V 13 H 1 Z M 6 3 V 13 M 1 8 H 6"; hide-caption: stacked; filter: true; active: tab-menu; compact: true;
                     clicked => { let show = !tab-menu; close-menus(); tab-menu = show; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 search-button := Button {
-                    text: "Search"; accessible-name: "Return to Velocity Search"; quiet: true; compact: true;
-                    glyph: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
+                    text: detached ? "Search" : "Filter"; quiet: true; compact: true;
+                    accessible-name: detached ? "Return to Velocity Search" : "Filter this folder, Control F";
+                    glyph: "M 1 2 H 15 L 10 8 V 13 L 6 15 V 8 Z";
                     hide-caption: stacked;
-                    clicked => { close-menus(); return-to-search(); }
+                    clicked => {
+                        close-menus();
+                        if detached { return-to-search(); }
+                        else if active-pane == 1 { right.toggle-filter(); }
+                        else { left.toggle-filter(); }
+                    }
+                }
+                if preview-enabled: Button {
+                    text: "Preview"; accessible-name: "Preview, Alt P";
+                    quiet: true; compact: true; active: preview-shown; hide-caption: stacked;
+                    glyph: "M 1 2 H 15 V 14 H 1 Z M 10 2 V 14 M 12 5 H 13 M 12 8 H 13";
+                    clicked => { close-menus(); toggle-preview(); }
                 }
                 actions-button := Button { text: "Actions"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
                 workspaces-button := Button {
@@ -773,90 +881,8 @@ export component WorkspaceWindow inherits VelocityWindow {
             }
             main-area := Rectangle {
                 min-height: 0px; vertical-stretch: 1; clip: true;
-                rail := Rectangle {
-                    x: 0px; y: 0px; width: places-wide ? min(places-width, parent.width * (stacked ? 0.38 : 0.31)) : 36px; height: parent.height;
-                    background: Theme.glass; border-radius: 10px; clip: true;
-                    VerticalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        padding: 3px; spacing: 3px;
-                        Button {
-                            text: full-grid ? "Favorites" : "Places";
-                            accessible-name: places-wide ? "Collapse places" : "Expand places";
-                            glyph: "M 2 3 H 14 V 13 H 2 Z M 6 3 V 13";
-                            hide-caption: !places-wide; align-left: true; compact: true;
-                            fill-width: true; quiet: true; horizontal-stretch: 1;
-                            clicked => { toggle-places(); }
-                        }
-                        if full-grid: Rectangle {
-                            height: 110px;
-                            for i in 6: PlaceButton {
-                                x: mod(i, 3) * self.width; y: floor(i / 3) * 55px;
-                                width: parent.width / 3; height: 54px;
-                                tile: true; hide-caption: true;
-                                kind: places[favorite-start + i].glyph;
-                                text: places[favorite-start + i].name;
-                                active: places[favorite-start + i].address == location;
-                                clicked => { open-place(favorite-start + i); }
-                            }
-                        }
-                        ListView {
-                            vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
-                            accessible-label: "Places";
-                            for place[index] in places: Rectangle {
-                                property <bool> hidden-place: place.glyph == "settings" || (full-grid && index >= favorite-start && index < favorite-start + 6);
-                                height: hidden-place ? 0px : max(31px, 25px * Theme.text-scale);
-                                if place.glyph == "computer": Rectangle {
-                                    x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
-                                }
-                                if !hidden-place: PlaceButton {
-                                    width: parent.width; height: parent.height;
-                                    kind: place.glyph; text: place.name; hide-caption: !places-wide;
-                                    active: (place.address != "" && place.address == location) || (place.glyph == "computer" && current.computer);
-                                    clicked => { open-place(index); }
-                                }
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.divider; }
-                        if vertical-tabs: HorizontalLayout {
-                            height: tab-height;
-                            Text { text: "  Tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                            Button { text: "+"; accessible-name: "Open new tab"; quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
-                        }
-                        side-tabs := Flickable {
-                            height: vertical-room; visible: vertical-tabs;
-                            content-height: tabs.length * vertical-tab-height; content-width: self.width;
-                            accessible-role: tab-list; accessible-label: "Open tabs";
-                            for tab[i] in tabs: Rectangle {
-                                x: 0px; y: i * vertical-tab-height; width: side-tabs.width; height: vertical-tab-height - 2px;
-                                background: tab.id == active-tab ? Theme.selection : transparent;
-                                border-radius: 7px;
-                                HorizontalLayout {
-                                    Button {
-                                        text: tab.name; accessible-name: tab.address;
-                                        accessible-role: AccessibleRole.tab; accessible-item-selected: tab.id == active-tab;
-                                        glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; glyph-color: Theme.folder;
-                                        tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
-                                        horizontal-stretch: 1; active: tab.id == active-tab;
-                                        clicked => { close-menus(); activate-tab(tab.id); }
-                                    }
-                                    Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
-                                        clicked => { close-menus(); close-tab(tab.id); } }
-                                }
-                            }
-                        }
-                        if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
-                            kind: "settings"; text: places[places.length - 1].name; hide-caption: !places-wide;
-                            clicked => { open-place(places.length - 1); }
-                        }
-                    }
-                }
-                TouchArea {
-                    x: rail.width; y: 0px; width: 8px; height: parent.height;
-                    enabled: places-wide; mouse-cursor: col-resize;
-                    moved => { if self.pressed { resize-places((self.x + self.mouse-x) / 1px); } }
-                }
                 content := Rectangle {
-                    x: rail.width + 8px; y: 0px;
+                    x: 0px; y: 0px;
                     width: parent.width - self.x - (preview-shown && !stacked ? dock.width + 9px : 0px);
                     height: preview-shown && stacked ? parent.height - dock.height - 9px : parent.height;
                     clip: true;
@@ -898,7 +924,7 @@ export component WorkspaceWindow inherits VelocityWindow {
                     visible: preview-shown;
                     x: stacked ? content.x : content.x + content.width + 9px;
                     y: stacked ? content.height + 9px : 0px;
-                    width: stacked ? parent.width - rail.width - 8px : min(280px, (parent.width - rail.width - 8px) * 0.30);
+                    width: stacked ? parent.width : min(280px, parent.width * 0.30);
                     height: stacked ? min(180px, parent.height * 0.36) : parent.height;
                     clip: true; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
                     background: Theme.glass;
@@ -1027,12 +1053,12 @@ export component WorkspaceWindow inherits VelocityWindow {
             }
         }
         if menu-open: TouchArea {
-            y: main-area.absolute-position.y; width: parent.width; height: max(0px, parent.height - self.y);
+            y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);
             clicked => { close-menus(); focus-list(); }
         }
         if tab-menu: WorkspaceMenu {
-            x: min(tabs-button.absolute-position.x, root.width - self.width - 8px);
-            y: tabs-button.absolute-position.y + tabs-button.height + 4px;
+            x: min(tabs-button.absolute-position.x - sidebar-space, keyboard.width - self.width - 8px);
+            y: tabs-button.absolute-position.y - header-height + tabs-button.height + 4px;
             width: max(192px, 168px * Theme.text-scale);
             height: 6 * max(28px, 24px * Theme.text-scale) + 12px;
             VerticalLayout {
@@ -1050,10 +1076,10 @@ export component WorkspaceWindow inherits VelocityWindow {
             }
         }
         if workspace-menu: WorkspaceMenu {
-            x: root.width - self.width - 8px;
-            y: workspaces-button.absolute-position.y + workspaces-button.height + 4px;
-            width: min(root.width - 16px, max(290px, 246px * Theme.text-scale));
-            height: min(root.height - self.y - 8px,
+            x: keyboard.width - self.width - 8px;
+            y: workspaces-button.absolute-position.y - header-height + workspaces-button.height + 4px;
+            width: min(keyboard.width - 16px, max(290px, 246px * Theme.text-scale));
+            height: min(keyboard.height - self.y - 8px,
                 47px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
             VerticalLayout {
                 padding: 7px; spacing: 5px;
@@ -1098,10 +1124,10 @@ export component WorkspaceWindow inherits VelocityWindow {
             }
         }
         if view-menu: WorkspaceMenu {
-            x: min(root.width - self.width - 8px, view-button.absolute-position.x + view-button.width - self.width);
-            y: view-button.absolute-position.y + view-button.height + 4px;
-            width: min(root.width - 16px, max(319px, 266px * Theme.text-scale));
-            height: min(root.height - self.y - 8px, max(258px, 240px * Theme.text-scale));
+            x: min(keyboard.width - self.width - 8px, view-button.absolute-position.x - sidebar-space + view-button.width - self.width);
+            y: view-button.absolute-position.y - header-height + view-button.height + 4px;
+            width: min(keyboard.width - 16px, max(319px, 266px * Theme.text-scale));
+            height: min(keyboard.height - self.y - 8px, max(258px, 240px * Theme.text-scale));
             VerticalLayout {
                 padding: 8px; spacing: 3px;
                 HorizontalLayout {
@@ -1138,5 +1164,5 @@ export component WorkspaceWindow inherits VelocityWindow {
             }
         }
     }
-    CommandPalette { width: root.width; height: root.height; }
+
 }

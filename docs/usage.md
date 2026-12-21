@@ -98,15 +98,19 @@ Use **Duplicates → Verify duplicates** for a read-only check of matching copie
 
 ## Browse folders in the workspace
 
-Select a folder result and choose **Open in tab**, or move keyboard focus to the result and press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. Velocity switches from compact search to the workspace and returns to search when you close it. Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
+Search and folder tabs share one window. Select a folder result and press <kbd>Enter</kbd> or choose **Open in tab**. Select **Search all indexed files** or press <kbd>Esc</kbd> from the file list to return to your query. Select a tab or **Resume tab** to continue browsing. Closing the final tab returns you to search.
+
+Choose **Compact** for a smaller search window. **Expand** restores the previous size. Opening a folder also restores the full window. This mode is separate from the optional app launcher that uses queries starting with `>`.
+
+Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
 
 Use the breadcrumbs or Back, Forward, and Up to navigate. <kbd>Ctrl</kbd> + <kbd>L</kbd> edits the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> opens the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches tabs, and <kbd>Ctrl</kbd> + <kbd>W</kbd> closes the current tab. <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> reopens a closed tab. From **Tabs**, you can reorder, duplicate, detach, or open an indexed search tab.
 
-Enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 100,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
+Choose **Filter** or press <kbd>Ctrl</kbd> + <kbd>F</kbd> to enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 100,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
 
 Choose **Split** for two independent locations and <kbd>F6</kbd> to switch between them. **Show in other pane** selects the current result in its containing folder while keeping the search or folder view you started from.
 
-Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. Open **Workspace** from compact search after restarting Velocity and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
+Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. After restarting Velocity, choose **Browse**, open **Workspaces** and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
 
 ### Commands and file selection
 

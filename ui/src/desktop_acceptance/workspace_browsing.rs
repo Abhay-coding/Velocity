@@ -54,9 +54,9 @@ pub(super) async fn verify(
     let inside = inside.to_string_lossy().into_owned();
     let outside = outside.to_string_lossy().into_owned();
     check_folder(workspace, &inside, 66).await?;
-    if on_ui(search_window, |ui| ui.window().is_visible()).await? {
+    if on_ui(search_window, |ui| !ui.window().is_visible() || !ui.get_browsing()).await? {
         return Err(failure(
-            "Compact search stayed visible after switching to the workspace",
+            "Folder browsing did not take over the visible search window",
         ));
     }
     let inside_id = on_ui(workspace, |ui| {
@@ -217,8 +217,8 @@ pub(super) async fn verify(
         shortcut(&ui, "w");
     })
     .await?;
-    if on_ui(workspace, |ui| ui.window().is_visible()).await? {
-        return Err(failure("Closing the final tab did not hide the workspace"));
+    if on_ui(workspace, |ui| !ui.window().is_visible() || ui.get_browsing()).await? {
+        return Err(failure("Closing the final tab did not restore search in the same window"));
     }
     search(search_window, "report-needle.txt").await?;
     ui_wait(
@@ -316,7 +316,6 @@ async fn advanced_tabs(
     if !detached_kept_tab {
         return Err(failure("Returning to Search discarded the detached workspace"));
     }
-    on_ui(search, |ui| { let _ = ui.hide(); }).await?;
     on_ui(ui, |ui| {
         crate::workspace::for_each_detached(|window| {
             window.invoke_close_tab(window.get_active_tab())

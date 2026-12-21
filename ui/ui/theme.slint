@@ -234,12 +234,15 @@ export component EntryIcon inherits Path {
     in property <string> category;
     in property <bool> selected;
     in property <color> tint: Theme.high-contrast && selected ? Theme.selection-ink :
-        folder ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
+        Theme.high-contrast ? Theme.icon :
+        category == "pdf" ? Theme.danger : category == "sheet" ? Theme.picture :
+        category == "document" ? (Theme.dark ? #91b8ff : #2854a2) :
+        folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
     width: 18px;
     height: 18px;
     stroke: tint; stroke-width: 1.5px;
     viewbox-width: 20; viewbox-height: 20;
-    fill: Theme.high-contrast || !folder ? transparent : tint.with-alpha(0.14);
+    fill: Theme.high-contrast || !folder ? transparent : tint.with-alpha(0.82);
     accessible-role: none;
     commands: folder
         ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"

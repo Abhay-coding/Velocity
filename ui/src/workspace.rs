@@ -130,8 +130,14 @@ impl Browser {
             commands,
         };
         browser.wire(ui);
-        browser.wire_commands(ui);
+        ui.set_detached(detached.is_some());
+        browser.refresh_places(ui);
         browser.wire_transfers(ui);
+        // The primary window routes commands and close requests for both views in main.
+        if detached.is_none() {
+            return browser;
+        }
+        browser.wire_commands(ui);
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
@@ -144,14 +150,6 @@ impl Browser {
             state.close_all();
             this.dock.cancel();
             this.release_window();
-            if this.detached.is_none() {
-                let weak = weak.clone();
-                slint::Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.invoke_return_to_search();
-                    }
-                });
-            }
             slint::CloseRequestResponse::HideWindow
         });
         browser
@@ -195,6 +193,11 @@ impl Browser {
     }
 
     fn show_window(&self, ui: &WorkspaceWindow) -> bool {
+        ui.invoke_begin_browsing();
+        if self.detached.is_none() {
+            self.refresh_places(ui);
+            return true;
+        }
         let foreground = crate::window_placement::foreground_window();
         if let Err(error) = ui.show() {
             tracing::error!(%error, "Could not show the browsing workspace");
@@ -243,6 +246,7 @@ impl Browser {
     }
 
     fn add_tab(&self, ui: &WorkspaceWindow, tab: TabSnapshot) {
+        ui.invoke_begin_browsing();
         self.edit(ui, |state| state.new_tab(tab));
         self.present(ui, None);
         ui.invoke_focus_list();
@@ -261,12 +265,15 @@ impl Browser {
             let mut state = self.state.lock().unwrap();
             let index = state.active;
             let Some(tab) = state.active_mut() else {
-                let was_visible = ui.window().is_visible();
-                let _ = ui.hide();
+                ui.set_tabs(ModelRc::default());
+                ui.set_active_tab(-1);
+                if self.detached.is_some() {
+                    let _ = ui.hide();
+                }
                 ui.set_preview_shown(false);
                 self.dock.cancel();
                 self.release_window();
-                if was_visible && self.detached.is_none() {
+                if self.detached.is_none() && ui.get_browsing() {
                     ui.invoke_return_to_search();
                 }
                 return;
@@ -412,6 +419,7 @@ impl Browser {
             this.detach(&ui);
         });
         handle!(on_activate_tab, |this, ui, id| {
+            ui.invoke_begin_browsing();
             this.edit(&ui, |state| state.activate(id));
             this.present(&ui, None);
             ui.invoke_focus_list();
@@ -699,6 +707,15 @@ impl Browser {
     fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
         let place = self.places.lock().unwrap().get(index).cloned();
         let Some(place) = place else { return };
+        if !ui.get_browsing() {
+            let location = match place.destination {
+                places::Destination::Folder(path) => Location::folder(path),
+                places::Destination::Computer => Location::Computer,
+                places::Destination::Shell(target) => return self.open_shell_item(ui, PathBuf::from(target)),
+            };
+            self.add_tab(ui, TabSnapshot::at(location));
+            return;
+        }
         match place.destination {
             places::Destination::Folder(path) => {
                 self.navigate(ui, |pane| {
@@ -776,107 +793,113 @@ impl Browser {
     }
 
     fn wire_commands(&self, ui: &WorkspaceWindow) {
-        let state = self.state.clone();
-        let this = self.clone();
+        let context = self.clone();
+        let browser = self.clone();
         commands::wire(
             ui,
             self.commands.clone(),
-            move |ui| {
-                let state = state.lock().unwrap();
-                let tab = state.active();
-                Context {
-                    workspace: true,
-                    local_folder: tab.is_some_and(|tab| tab.active().view().location.path().is_some()),
-                    editable_file: tab.is_some_and(|tab| {
-                        let pane = tab.active();
-                        pane.selected().is_some_and(|i| !pane.entries[i].shell && !pane.entries[i].row.folder)
-                    }),
-                    split: tab.is_some_and(|tab| tab.split),
-                    files: tab.is_some_and(|tab| {
-                        let pane = tab.active();
-                        pane.selected()
-                            .is_some_and(|index| !pane.entries[index].shell)
-                            || pane
-                                .entries
-                                .iter()
-                                .any(|entry| pane.view().marks.contains(&entry.path))
-                    }),
-                    preview: ui.get_preview_enabled(),
-                    folder: tab.is_some_and(|tab| {
-                        let pane = tab.active();
-                        pane.selected().is_some_and(|index| {
-                            pane.entries[index].row.folder && !pane.entries[index].shell
-                        })
-                    }),
-                    tabs: state
-                        .tabs
+            move |ui| context.command_context(ui),
+            move |ui, target| browser.run_command(ui, target),
+        );
+    }
+
+    pub(crate) fn command_context(&self, ui: &WorkspaceWindow) -> Context {
+        let state = self.state.lock().unwrap();
+        let tab = state.active();
+        Context {
+            workspace: true,
+            local_folder: tab.is_some_and(|tab| tab.active().view().location.path().is_some()),
+            editable_file: tab.is_some_and(|tab| {
+                let pane = tab.active();
+                pane.selected().is_some_and(|i| !pane.entries[i].shell && !pane.entries[i].row.folder)
+            }),
+            split: tab.is_some_and(|tab| tab.split),
+            files: tab.is_some_and(|tab| {
+                let pane = tab.active();
+                pane.selected()
+                    .is_some_and(|index| !pane.entries[index].shell)
+                    || pane
+                        .entries
                         .iter()
-                        .map(|tab| {
-                            let label = tab_label(tab);
-                            (label.id, label.name.to_string(), label.address.to_string())
-                        })
-                        .collect(),
-                }
-            },
-            move |ui, target| match target {
-                Target::Tab(id) => ui.invoke_activate_tab(id),
-                Target::Folder(path) => {
-                    this.navigate(ui, |pane| {
-                        pane.visit(path);
-                        true
-                    });
-                }
-                Target::Action(action) => match action {
-                    Action::Terminal | Action::PowerShell | Action::Notepad => {
-                        let target = {
-                            let state = this.state.lock().unwrap();
-                            let Some(tab) = state.active() else { return };
-                            let pane = tab.active();
-                            if action == Action::Notepad {
-                                pane.selected().map(|i| &pane.entries[i])
-                                    .filter(|entry| !entry.shell && !entry.row.folder)
-                                    .map(|entry| entry.path.clone())
-                            } else {
-                                pane.view().location.path().map(Path::to_owned)
-                            }
-                        };
-                        if let Some(path) = target {
-                            if let Err(error) = places::launch(action, &path) {
-                                this.problem(ui, format!("Could not start the Windows app. {error}"));
-                            }
+                        .any(|entry| pane.view().marks.contains(&entry.path))
+            }),
+            preview: ui.get_preview_enabled(),
+            folder: tab.is_some_and(|tab| {
+                let pane = tab.active();
+                pane.selected().is_some_and(|index| {
+                    pane.entries[index].row.folder && !pane.entries[index].shell
+                })
+            }),
+            tabs: state
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let label = tab_label(tab);
+                    (label.id, label.name.to_string(), label.address.to_string())
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn run_command(&self, ui: &WorkspaceWindow, target: Target) {
+        match target {
+            Target::Tab(id) => ui.invoke_activate_tab(id),
+            Target::Folder(path) => {
+                self.navigate(ui, |pane| {
+                    pane.visit(path);
+                    true
+                });
+            }
+            Target::Action(action) => match action {
+                Action::Terminal | Action::PowerShell | Action::Notepad => {
+                    let target = {
+                        let state = self.state.lock().unwrap();
+                        let Some(tab) = state.active() else { return };
+                        let pane = tab.active();
+                        if action == Action::Notepad {
+                            pane.selected().map(|i| &pane.entries[i])
+                                .filter(|entry| !entry.shell && !entry.row.folder)
+                                .map(|entry| entry.path.clone())
+                        } else {
+                            pane.view().location.path().map(Path::to_owned)
+                        }
+                    };
+                    if let Some(path) = target {
+                        if let Err(error) = places::launch(action, &path) {
+                            self.problem(ui, format!("Could not start the Windows app. {error}"));
                         }
                     }
-                    Action::SwitchPane => {
-                        ui.invoke_activate_pane(1 - ui.get_active_pane());
-                        ui.invoke_focus_list();
-                    }
-                    Action::Preview => ui.invoke_toggle_preview(),
-                    Action::Mark => ui.invoke_mark_row(ui.get_selected_row()),
-                    Action::Split => ui.invoke_toggle_split(),
-                    Action::NewTab => ui.invoke_new_tab(),
-                    Action::CloseTab => ui.invoke_close_tab(ui.get_active_tab()),
-                    Action::SearchTab => ui.invoke_new_search(),
-                    Action::ReopenTab => ui.invoke_reopen_tab(),
-                    Action::DuplicateTab => ui.invoke_duplicate_tab(),
-                    Action::DetachTab => ui.invoke_detach_tab(),
-                    Action::MoveTabLeft => ui.invoke_move_tab(true),
-                    Action::MoveTabRight => ui.invoke_move_tab(false),
-                    Action::Reveal => ui.invoke_show_other(),
-                    Action::FolderSize => this.measure_folder(ui),
-                    Action::AddToShelf => {
-                        crate::shelf::add(this.selected_files(), None);
-                        crate::shelf::show(ui.get_dark());
-                    }
-                    Action::Shelf => crate::shelf::show(ui.get_dark()),
-                    Action::Downloads => crate::downloads::show(ui.get_dark()),
-                    Action::Discovery => crate::discovery::open(ui.get_dark()),
-                    Action::CopyPath | Action::CopyName | Action::OpenContaining => {
-                        this.file_command(ui, action)
-                    }
-                    _ => {}
-                },
+                }
+                Action::SwitchPane => {
+                    ui.invoke_activate_pane(1 - ui.get_active_pane());
+                    ui.invoke_focus_list();
+                }
+                Action::Preview => ui.invoke_toggle_preview(),
+                Action::Mark => ui.invoke_mark_row(ui.get_selected_row()),
+                Action::Split => ui.invoke_toggle_split(),
+                Action::NewTab => ui.invoke_new_tab(),
+                Action::CloseTab => ui.invoke_close_tab(ui.get_active_tab()),
+                Action::SearchTab => ui.invoke_new_search(),
+                Action::ReopenTab => ui.invoke_reopen_tab(),
+                Action::DuplicateTab => ui.invoke_duplicate_tab(),
+                Action::DetachTab => ui.invoke_detach_tab(),
+                Action::MoveTabLeft => ui.invoke_move_tab(true),
+                Action::MoveTabRight => ui.invoke_move_tab(false),
+                Action::Reveal => ui.invoke_show_other(),
+                Action::FolderSize => self.measure_folder(ui),
+                Action::AddToShelf => {
+                    crate::shelf::add(self.selected_files(), None);
+                    crate::shelf::show(ui.get_dark());
+                }
+                Action::Shelf => crate::shelf::show(ui.get_dark()),
+                Action::Downloads => crate::downloads::show(ui.get_dark()),
+                Action::Discovery => crate::discovery::open(ui.get_dark()),
+                Action::CopyPath | Action::CopyName | Action::OpenContaining => {
+                    self.file_command(ui, action)
+                }
+                _ => {}
             },
-        );
+        }
     }
 
     fn file_command(&self, ui: &WorkspaceWindow, action: Action) {
