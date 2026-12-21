@@ -66,6 +66,8 @@ export component Button inherits Rectangle {
     in property <bool> align-left;
     in property <bool> align-right;
     in property <string> glyph;
+    in property <length> glyph-offset;
+    in property <color> glyph-color: Theme.icon;
     in property <bool> hide-caption;
     in property <bool> compact;
     callback clicked();
@@ -104,9 +106,9 @@ export component Button inherits Rectangle {
     }
     if glyph != "": Glyph {
         x: root.hide-caption ? (parent.width - self.width) / 2 : 8px;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + root.glyph-offset;
         commands: root.glyph;
-        tint: root.active || root.primary || root.highlighted ? root.label-color : Theme.icon;
+        tint: root.active || root.primary || root.highlighted ? root.label-color : root.glyph-color;
     }
 
     accessible-role: button;

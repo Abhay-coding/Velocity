@@ -128,13 +128,17 @@ pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
     {
         push(&mut places, "Home", "home", Destination::Folder(home));
     }
-    if let Some(path) = downloads_address() {
-        push(
-            &mut places,
-            "Downloads",
-            "download",
-            Destination::Folder(path),
-        );
+    for (name, glyph) in [
+        ("Desktop", "desktop"),
+        ("Downloads", "download"),
+        ("Documents", "document"),
+        ("Pictures", "picture"),
+        ("Music", "music"),
+        ("Videos", "video"),
+    ] {
+        if let Some(path) = home_folder(name) {
+            push(&mut places, name, glyph, Destination::Folder(path));
+        }
     }
     if let Some(history) = history {
         for path in crate::quick_access::pinned_folders(history) {

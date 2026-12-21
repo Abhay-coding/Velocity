@@ -20,10 +20,29 @@ export struct WorkspacePane {
 }
 
 component PlaceButton inherits Button {
+    in property <bool> tile;
+    glyph-offset: tile ? -9px : 0px;
+    glyph-color: Theme.high-contrast ? Theme.icon :
+        kind == "desktop" ? Theme.accent : kind == "download" ? Theme.picture :
+        kind == "document" ? (Theme.dark ? #92baff : #315aa2) :
+        kind == "picture" ? (Theme.dark ? #e4a5dc : #8c3677) :
+        kind == "music" ? Theme.media : kind == "video" ? Theme.danger :
+        kind == "pin" || kind == "home" ? Theme.folder : Theme.icon;
+    if tile: Text {
+        x: 1px; width: parent.width - 2px; y: parent.height - 20px; height: 17px;
+        text: root.text; color: root.active ? Theme.selection-ink : Theme.ink;
+        horizontal-alignment: center; font-size: 11px * Theme.text-scale; overflow: elide;
+    }
+
     in property <string> kind;
     quiet: true; compact: true; fill-width: true; align-left: true;
     horizontal-stretch: 1;
-    glyph: kind == "home" ? "M 1 7 L 8 1 L 15 7 M 3 6 V 14 H 13 V 6 M 6 14 V 10 H 10 V 14" :
+    glyph: kind == "desktop" ? "M 1 2 H 15 V 11 H 1 Z M 8 11 V 14 M 4 14 H 12" :
+        kind == "document" ? "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 8 H 11 M 5 11 H 10" :
+        kind == "picture" ? "M 1 2 H 15 V 14 H 1 Z M 1 12 L 5 8 L 8 11 L 11 6 L 15 11 M 5 5 H 6" :
+        kind == "music" ? "M 6 12 V 4 L 14 2 V 10 M 6 12 A 2 2 0 1 1 2 12 A 2 2 0 1 1 6 12 M 14 10 A 2 2 0 1 1 10 10 A 2 2 0 1 1 14 10" :
+        kind == "video" ? "M 1 3 H 15 V 13 H 1 Z M 6 5 L 11 8 L 6 11 Z" :
+        kind == "home" ? "M 1 7 L 8 1 L 15 7 M 3 6 V 14 H 13 V 6 M 6 14 V 10 H 10 V 14" :
         kind == "download" ? "M 8 1 V 10 M 4 6 L 8 10 L 12 6 M 2 13 V 15 H 14 V 13" :
         kind == "pin" ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" :
         kind == "cloud" ? "M 4 13 C 0 13 1 7 4 7 C 4 2 11 2 12 7 C 16 7 16 13 12 13 Z" :
@@ -433,7 +452,14 @@ export component WorkspaceWindow inherits VelocityWindow {
     in property <[WorkspacePlace]> places;
     property <bool> places-expanded: true;
     property <bool> expand-places-when-narrow;
-    property <length> places-width: 151px;
+    property <length> places-width: 222px;
+    property <bool> vertical-tabs: places-wide && window-width >= 900px && self.height >= 530px;
+    property <bool> tile-favorites: vertical-tabs && rail.width >= 212px * Theme.text-scale;
+    property <int> favorite-start: places.length > 0 && places[0].glyph == "home" ? 1 : 0;
+    property <bool> full-grid: tile-favorites && places.length >= favorite-start + 6 && places[favorite-start + 5].glyph == "video";
+    property <length> vertical-tab-height: max(34px, 29px * Theme.text-scale);
+    property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, max(1, tabs.length) * vertical-tab-height) : 0px;
+    changed vertical-room => { reveal-tab(tab-to-reveal); }
     property <length> tab-height: max(31px, 26px * Theme.text-scale);
     property <length> tab-gap: 3px;
     property <length> tab-room: max(0px, window-width - 40px - new-tab-button.min-width - tabs-button.min-width -
@@ -442,7 +468,7 @@ export component WorkspaceWindow inherits VelocityWindow {
     property <length> tab-width: min(154px, 116px * Theme.text-scale + 26px,
         max(102px, (tab-room - (tabs-to-fit - 1) * tab-gap) / tabs-to-fit));
     property <length> tab-content-width: max(0px, tabs.length * (tab-width + tab-gap) - tab-gap);
-    property <length> tab-strip-width: min(tab-room, tab-content-width);
+    property <length> tab-strip-width: vertical-tabs ? 0px : min(tab-room, tab-content-width);
     property <int> tab-to-reveal: 0;
     changed tab-width => { reveal-tab(tab-to-reveal); }
     changed tab-strip-width => { reveal-tab(tab-to-reveal); }
@@ -553,6 +579,10 @@ export component WorkspaceWindow inherits VelocityWindow {
     function show-commands(mode: int) { close-menus(); remember-command-focus(); CommandState.show(mode); }
     public function reveal-tab(index: int) {
         tab-to-reveal = clamp(index, 0, max(0, tabs.length - 1));
+        let top = tab-to-reveal * vertical-tab-height;
+        let scroll = max(0px, -side-tabs.content-y);
+        side-tabs.content-y = -clamp(top < scroll ? top : max(scroll, top + vertical-tab-height - vertical-room),
+            0px, max(0px, tabs.length * vertical-tab-height - vertical-room));
         let start = tab-to-reveal * (tab-width + tab-gap);
         let offset = max(0px, -tab-scroll.content-x);
         let available = tab-scroll.width;
@@ -603,7 +633,7 @@ export component WorkspaceWindow inherits VelocityWindow {
                 spacing: 4px; vertical-stretch: 0;
                 height: tab-height;
                 tab-clip := Rectangle {
-                    width: tab-strip-width;
+                    width: tab-strip-width; visible: !vertical-tabs;
                     clip: true;
                     tab-scroll := Flickable {
                         x: 0px; y: 0px; width: parent.width; height: tab-height;
@@ -640,7 +670,13 @@ export component WorkspaceWindow inherits VelocityWindow {
                         }
                     }
                 }
+                if vertical-tabs: HorizontalLayout {
+                    spacing: 8px; padding-left: 8px; padding-right: 10px;
+                    Image { width: 19px; source: @image-url("../assets/velocity.svg"); image-fit: contain; }
+                    Text { text: "Workspace"; color: Theme.ink; font-weight: 600; font-size: 14px * Theme.text-scale; vertical-alignment: center; }
+                }
                 new-tab-button := Button {
+                    visible: !vertical-tabs;
                     text: "+"; accessible-name: "New tab"; quiet: true; compact: true;
                     glyph: "M 8 3 V 13 M 3 8 H 13"; hide-caption: true;
                     clicked => { close-menus(); new-tab(); }
@@ -739,27 +775,40 @@ export component WorkspaceWindow inherits VelocityWindow {
                 min-height: 0px; vertical-stretch: 1; clip: true;
                 rail := Rectangle {
                     x: 0px; y: 0px; width: places-wide ? min(places-width, parent.width * (stacked ? 0.38 : 0.31)) : 36px; height: parent.height;
-                    background: Theme.canvas; border-radius: 4px; clip: true;
+                    background: Theme.glass; border-radius: 10px; clip: true;
                     VerticalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         padding: 3px; spacing: 3px;
                         Button {
-                            text: "Places";
+                            text: full-grid ? "Favorites" : "Places";
                             accessible-name: places-wide ? "Collapse places" : "Expand places";
                             glyph: "M 2 3 H 14 V 13 H 2 Z M 6 3 V 13";
                             hide-caption: !places-wide; align-left: true; compact: true;
                             fill-width: true; quiet: true; horizontal-stretch: 1;
                             clicked => { toggle-places(); }
                         }
+                        if full-grid: Rectangle {
+                            height: 110px;
+                            for i in 6: PlaceButton {
+                                x: mod(i, 3) * self.width; y: floor(i / 3) * 55px;
+                                width: parent.width / 3; height: 54px;
+                                tile: true; hide-caption: true;
+                                kind: places[favorite-start + i].glyph;
+                                text: places[favorite-start + i].name;
+                                active: places[favorite-start + i].address == location;
+                                clicked => { open-place(favorite-start + i); }
+                            }
+                        }
                         ListView {
                             vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
                             accessible-label: "Places";
                             for place[index] in places: Rectangle {
-                                height: place.glyph == "settings" ? 0px : max(28px, 23px * Theme.text-scale);
+                                property <bool> hidden-place: place.glyph == "settings" || (full-grid && index >= favorite-start && index < favorite-start + 6);
+                                height: hidden-place ? 0px : max(31px, 25px * Theme.text-scale);
                                 if place.glyph == "computer": Rectangle {
                                     x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                                 }
-                                if place.glyph != "settings": PlaceButton {
+                                if !hidden-place: PlaceButton {
                                     width: parent.width; height: parent.height;
                                     kind: place.glyph; text: place.name; hide-caption: !places-wide;
                                     active: (place.address != "" && place.address == location) || (place.glyph == "computer" && current.computer);
@@ -768,6 +817,33 @@ export component WorkspaceWindow inherits VelocityWindow {
                             }
                         }
                         Rectangle { height: 1px; background: Theme.divider; }
+                        if vertical-tabs: HorizontalLayout {
+                            height: tab-height;
+                            Text { text: "  Tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button { text: "+"; accessible-name: "Open new tab"; quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
+                        }
+                        side-tabs := Flickable {
+                            height: vertical-room; visible: vertical-tabs;
+                            content-height: tabs.length * vertical-tab-height; content-width: self.width;
+                            accessible-role: tab-list; accessible-label: "Open tabs";
+                            for tab[i] in tabs: Rectangle {
+                                x: 0px; y: i * vertical-tab-height; width: side-tabs.width; height: vertical-tab-height - 2px;
+                                background: tab.id == active-tab ? Theme.selection : transparent;
+                                border-radius: 7px;
+                                HorizontalLayout {
+                                    Button {
+                                        text: tab.name; accessible-name: tab.address;
+                                        accessible-role: AccessibleRole.tab; accessible-item-selected: tab.id == active-tab;
+                                        glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; glyph-color: Theme.folder;
+                                        tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
+                                        horizontal-stretch: 1; active: tab.id == active-tab;
+                                        clicked => { close-menus(); activate-tab(tab.id); }
+                                    }
+                                    Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
+                                        clicked => { close-menus(); close-tab(tab.id); } }
+                                }
+                            }
+                        }
                         if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
                             kind: "settings"; text: places[places.length - 1].name; hide-caption: !places-wide;
                             clicked => { open-place(places.length - 1); }
