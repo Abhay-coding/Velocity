@@ -111,7 +111,7 @@ $env:RUST_LOG = 'velocity_native=debug,warn'
 ```powershell
 cargo test --locked --workspace --all-features
 cargo build --locked --release -p velocity-native --example search_bench
-$corpus = Join-Path $PWD 'target/roadmap-typing-million'
+$corpus = Join-Path $PWD 'target/benchmark-typing-million'
 # Prepare the corpus once if it does not already exist.
 & target/release/examples/search_bench.exe $corpus 1000000 --prepare
 & target/release/examples/search_bench.exe $corpus 1000000 --phase5

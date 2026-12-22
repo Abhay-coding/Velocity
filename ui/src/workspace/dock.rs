@@ -49,8 +49,8 @@ impl Dock {
             }
             let pane = tab.active();
             let entry = pane.entries.get(pane.selected()?)?;
-            if !self.manual.load(Ordering::Acquire) {
-                ui.set_preview_shown(!entry.row.folder && crate::preview::auto_document(&entry.path));
+            if !self.manual.load(Ordering::Acquire) && !entry.row.folder && crate::preview::auto_document(&entry.path) {
+                ui.set_preview_shown(true);
             }
             ui.get_preview_shown().then(|| (entry.path.clone(), entry.row.name.clone()))
         });

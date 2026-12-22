@@ -131,6 +131,7 @@ impl Browser {
             positioned: Arc::default(),
             commands,
         };
+        crate::preview::host::connect(ui);
         browser.wire(ui);
         browser.wire_context_menu(ui);
         ui.set_detached(detached.is_some());
@@ -711,29 +712,24 @@ impl Browser {
     fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
         let place = self.places.lock().unwrap().get(index).cloned();
         let Some(place) = place else { return };
-        if !ui.get_browsing() {
-            let location = match place.destination {
-                places::Destination::Folder(path) => Location::folder(path),
-                places::Destination::Computer => Location::Computer,
-                places::Destination::Shell(target) => return self.open_shell_item(ui, PathBuf::from(target)),
-            };
+        let location = match place.destination {
+            places::Destination::Folder(path) => Location::folder(path),
+            places::Destination::Computer => Location::Computer,
+            places::Destination::Shell(target) if place.glyph == "settings" => {
+                return self.open_shell_item(ui, PathBuf::from(target));
+            }
+            places::Destination::Shell(target) => Location::Namespace {
+                name: place.name,
+                address: target.to_string_lossy().into_owned(),
+            },
+        };
+        if ui.get_browsing() {
+            self.navigate(ui, |pane| {
+                pane.visit_location(location);
+                true
+            });
+        } else {
             self.add_tab(ui, TabSnapshot::at(location));
-            return;
-        }
-        match place.destination {
-            places::Destination::Folder(path) => {
-                self.navigate(ui, |pane| {
-                    pane.visit(path);
-                    true
-                });
-            }
-            places::Destination::Computer => {
-                self.navigate(ui, |pane| {
-                    pane.visit_location(Location::Computer);
-                    true
-                });
-            }
-            places::Destination::Shell(target) => self.open_shell_item(ui, PathBuf::from(target)),
         }
     }
 
@@ -1075,7 +1071,15 @@ impl Browser {
             return;
         };
         if shell {
-            self.open_shell_item(ui, path);
+            if folder {
+                self.navigate(ui, |pane| {
+                    let name = pane.entries[index].row.name.to_string();
+                    pane.visit_location(Location::Namespace { name, address: display(&path) });
+                    true
+                });
+            } else {
+                ui.set_action_notice("This Windows item is read-only.".into());
+            }
             return;
         }
         if folder {
@@ -1195,17 +1199,18 @@ fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
 
 fn tab_label(tab: &model::Tab) -> WorkspaceTab {
     let visit = tab.active().view();
-    let (name, address) = match visit.location.path() {
-        Some(path) => (
+    let (name, address) = match &visit.location {
+        Location::Folder { path } => (
             path.file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
             display(path),
         ),
-        None if visit.location == Location::Computer => ("This PC".into(), "This PC".into()),
-        None if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
-        None => (
+        Location::Namespace { name, address } => (name.clone(), address.clone()),
+        Location::Computer => ("This PC".into(), "This PC".into()),
+        Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
+        Location::Indexed => (
             visit.query.clone(),
             format!("Indexed search · {}", visit.query),
         ),
@@ -1259,7 +1264,11 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
             })
             .collect::<Vec<_>>(),
     )));
-    ui.invoke_show_address(path.map(display).unwrap_or_default().into());
+    let address = match &pane.view().location {
+        Location::Namespace { name, .. } => name.clone(),
+        _ => path.map(display).unwrap_or_default(),
+    };
+    ui.invoke_show_address(address.into());
 }
 
 fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
@@ -1272,6 +1281,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let scope = match &visit.location {
         Location::Indexed => "Indexed search",
         Location::Computer => "Drives and devices",
+        Location::Namespace { .. } => "Windows collection",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -1319,18 +1329,16 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         ModelRc::new(VecModel::from(vec![Image::default(); pane.entries.len()]))
     };
     let model = WorkspacePane {
-        location: visit
-            .location
-            .path()
-            .map(display)
-            .unwrap_or_default()
-            .into(),
+        location: match &visit.location {
+            Location::Namespace { name, .. } => name.as_str().into(),
+            _ => visit.location.path().map(display).unwrap_or_default().into(),
+        },
         scope: scope.into(),
         query: visit.query.as_str().into(),
         status: status.into(),
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
-        computer: visit.location == Location::Computer,
+        computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
         recursive: visit.recursive,
         loading: pane.loading(),
         descending: pane.descending,

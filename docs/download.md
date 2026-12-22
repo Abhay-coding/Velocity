@@ -7,7 +7,7 @@ Velocity searches files and folders you choose. Press **Alt+Space** to show sear
 | Build | Availability |
 | --- | --- |
 | [Portable Windows x64 executable](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe) | Save to a writable folder and double-click to run. This build is unsigned. |
-| Windows x64 installer | Local pilot. Public downloads are pending publisher signing and release verification. |
+| Windows x64 installer | Local pilot only. The installer is unsigned. |
 | Portable ZIP | Build it from source and extract it to a writable folder. |
 | Automatic updates | Disabled. |
 
@@ -40,6 +40,5 @@ To repeat the local upgrade pilot, build a second version into another directory
 
 Public installer releases and automatic updates require trusted signing. The release verifier checks the timestamped publisher signature on the setup executable and on the application inside both the update package and the portable ZIP. It also compares the two application payloads.
 
-SignPath Foundation is under evaluation. Its program requires an OSI-approved project license and an existing release in the format to be signed. Velocity's third-party notices cover bundled materials. The project still needs an owner-selected license. The portable executable is available on GitHub Releases. Confirm eligibility for installer signing separately. The Foundation also requires verifiable builds, manual signing approval, and a published signing and privacy policy. [SignPath Foundation terms](https://signpath.org/terms)
 
 [Build from source](../README.md#get-started) · [Release notes](https://github.com/Abhay-coding/Velocity/releases) · [Phase 5 verification](benchmarks/2026-12-06-phase-5-search.md)

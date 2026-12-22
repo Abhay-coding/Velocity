@@ -102,7 +102,9 @@ Conversions run locally, one job at a time. Images are limited to 40 megapixels 
 
 Select a PDF, PPTX or PPT file in a folder or wide search results to see its preview. **Alt+P** in a folder toggles the pane manually. In search, **Space** opens a larger preview. The configured preview size limit and local file restrictions still apply.
 
-Choose **Expand** above a document image to enlarge it in a single pane. PDFs show the first page. PPTX files show their saved cover, which may be lower resolution than the original slide. Without a cover, Velocity reads a text outline from up to 12 slide parts. Older PPT files need a Windows thumbnail provider. Password-protected files, cloud placeholders and unsupported documents may show details instead.
+Velocity embeds the Microsoft PDF and PowerPoint preview handlers when installed. Scroll in the pane to read the document or move between slides. The PDF toolbar can also jump to a page. Choose **Expand** in a single pane for a larger view. The pane stays open as you change selections. Unsupported file types show **No preview available**.
+
+If a handler cannot start, Velocity can display the first PDF page, a saved presentation cover, or text from up to 12 PPTX slide parts. Legacy PPT thumbnails depend on Windows. Protected documents and cloud placeholders may show details instead.
 
 ### Folder actions
 
@@ -150,7 +152,7 @@ Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use C
 
 Use **View** to switch between Details, Grid, Compact, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. Grid loads supported local image thumbnails as they come into view and keeps an icon for offline files. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
 
-The **Places** sidebar brings together Home, Downloads, your pinned folders, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery where available, and Recycle Bin open their Windows views. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
+The **Places** sidebar brings together Home, Downloads, your pinned folders, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Recycle Bin entries are read-only. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
 
 [Windows workspace validation and benchmark results](benchmarks/2026-12-07-phase-7-workspace.md)
 

@@ -30,6 +30,7 @@ pub(super) enum Location {
     Folder { path: PathBuf },
     Indexed,
     Computer,
+    Namespace { name: String, address: String },
 }
 
 impl Location {
@@ -39,7 +40,7 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer => None,
+            Self::Indexed | Self::Computer | Self::Namespace { .. } => None,
         }
     }
 }
@@ -586,6 +587,24 @@ mod tests {
     }
 
     #[test]
+    fn windows_collections_keep_native_history_without_filesystem_paths() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::Computer));
+        let pane = workspace.active_mut().unwrap().active_mut();
+        let libraries = Location::Namespace {
+            name: "Libraries".into(),
+            address: "shell:Libraries".into(),
+        };
+        pane.visit_location(libraries.clone());
+        assert!(pane.view().location.path().is_none());
+        assert!(pane.can_back());
+        assert!(pane.back());
+        assert_eq!(pane.view().location, Location::Computer);
+        assert!(pane.forward());
+        assert_eq!(pane.view().location, libraries);
+    }
+
+    #[test]
     fn file_menu_preserves_only_the_targeted_group() {
         let mut workspace = Workspace::default();
         workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\Studio"))));
@@ -636,6 +655,9 @@ mod tests {
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    if let Location::Namespace { address, .. } = &request.view.location {
+        return super::places::namespace(request, address);
+    }
     if request.view.location == Location::Computer {
         return super::places::computer(request);
     }

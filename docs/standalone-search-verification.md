@@ -10,7 +10,7 @@ The baseline UI asks for at least two characters and debounces edits by 150 ms. 
 
 ## Milestone evidence
 
-| Milestone | Evidence and remaining acceptance |
+| Milestone | Recorded evidence |
 | --- | --- |
 | M1 · Reference results | The self-test printed the exact intentionally missing and duplicate paths. The installed Everything CLI returned `IPC unavailable`, so there is no legacy comparison for this host. |
 | M2 · Folder search | The Windows manifest matched the complete native result set and all six queries, including the long path, both hard links, and excluded and junction subtrees. A desktop test selected the second of two identical Unicode filenames by keyboard. Its distinctive Beta contents appeared in Notepad. |
@@ -64,7 +64,7 @@ The revision-named M12 ZIP passed its recorded SHA-256 check inside a fresh, off
 
 The initial fixture was under `AppData`, which is excluded by default. Moving it to the standard account’s home directory allowed the folder test to run with the shipped exclusions enabled.
 
-### Roadmap starting release · 2 December 2026
+### Starting release · 2 December 2026
 
 The revision-named M12 ZIP (`f5f1cb31d61e`) matched the SHA-256 above and contained `velocity-ui.exe` and `config.example.toml`. The Windows 26H2 Home Single Language development host (build `26300.10075`) was used for this package inspection. The earlier unelevated host smoke test passed. The clean guest results above complete the M12 release gate.
 
@@ -82,13 +82,13 @@ The [3 December portable baseline](benchmarks/2026-12-03-portable-baseline.md) r
 
 The [Phase 1 and 2 checkpoint](benchmarks/2026-12-03-phases-1-and-2.md) carries those results forward and records the same-name discovery checks and the latest million-entry typing measurements.
 
-### Roadmap benchmark fixtures
+### Benchmark fixtures
 
 Use the existing M11 generator for reproducible 100,000- and 1,000,000-file timing corpora. On a development host without elevation, use the folder backend and record that backend in the run report. The [M11 benchmark](benchmarks/2026-11-26-release-search.md) has the NTFS procedure and historical results.
 
 ```powershell
 pwsh -NoProfile -File tools/release-search-benchmark.ps1 -FolderOnly
-pwsh -NoProfile -File tools/new-release-baseline-fixture.ps1 -Directory target/roadmap-release-baseline
+pwsh -NoProfile -File tools/new-release-baseline-fixture.ps1 -Directory target/benchmark-release-baseline
 ```
 
 The second command creates a small corpus, `manifest.json`, and a sample `config.toml` in a new directory. The manifest records the intended paths, ZIP members, preview and content answers, and the 106 ordered `dispatch` matches. At a 100-row limit, the sole matching folder is row 106. The content phrase and archive member are fixtures for future feature trials.

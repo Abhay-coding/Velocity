@@ -27,6 +27,7 @@ use crate::{format_bytes, format_timestamp, PreviewKind, PreviewLine, PreviewVie
 
 mod media;
 mod document;
+pub(crate) mod host;
 mod styled;
 pub(crate) use document::worker as run_document_worker;
 
@@ -47,6 +48,7 @@ struct Request {
 }
 
 pub(crate) struct Loaded {
+    native_path: String,
     content: Content,
     metadata: String,
 }
@@ -99,12 +101,13 @@ impl Loaded {
                 None => kind,
             }
         });
-        Self { content, metadata }
+        Self { content, metadata, native_path: String::new() }
     }
 
     pub(crate) fn view(self) -> PreviewView {
         let mut view = PreviewView {
             metadata: self.metadata.into(),
+            native_path: self.native_path.into(),
             ..PreviewView::default()
         };
         match self.content {
@@ -434,7 +437,7 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     let is_avi = extension == "avi";
     let is_zip = extension == "zip";
     if matches!(extension.as_str(), "pdf" | "docx" | "ppt" | "pptx" | "xlsx") {
-        return Ok(match document::render(path, &extension, cancelled) {
+        let mut loaded = match document::render(path, &extension, cancelled) {
             Ok(Some(Content::Picture(image))) => {
                 let label = if extension == "pdf" { "PDF  ·  First page" } else { "PowerPoint  ·  Cover" };
                 Loaded::new(Content::Document(image, label), Some(&metadata))
@@ -442,7 +445,11 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
             Ok(Some(content)) => Loaded::new(content, Some(&metadata)),
             _ if extension == "ppt" => Loaded::details("No Windows slide thumbnail. Save as PPTX with a preview image.", Some(&metadata)),
             _ => Loaded::details("Cannot preview this document. It may be protected, damaged, or slow to open.", Some(&metadata)),
-        });
+        };
+        if auto_document(path) {
+            loaded.native_path = path.to_str().unwrap_or_default().to_owned();
+        }
+        return Ok(loaded);
     }
     let media = format.is_some() || is_avi || is_zip;
     let text = matches!(
@@ -475,6 +482,7 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
             | "cs"
             | "sql"
     );
+    if !text && !media { return detail("No preview available."); }
     let limit = if is_zip {
         ARCHIVE_BYTES.min(max_bytes)
     } else if media {
@@ -524,23 +532,10 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     } else if is_zip {
         media::archive_listing(&bytes)
             .unwrap_or(Content::Details("This ZIP listing could not be read."))
-    } else if text {
-        preview_text(&bytes).map_or_else(|| hex_preview(&bytes), |content| styled::format(content, &extension))
     } else {
-        hex_preview(&bytes)
+        preview_text(&bytes).map_or(Content::Details("No preview available."), |content| styled::format(content, &extension))
     };
     Ok(Loaded::new(content, Some(&actual)))
-}
-
-fn hex_preview(bytes: &[u8]) -> Content {
-    use std::fmt::Write;
-    let mut excerpt = String::from("Offset   Hex bytes\n");
-    for (offset, row) in bytes.iter().take(512).copied().collect::<Vec<_>>().chunks(16).enumerate() {
-        let _ = write!(excerpt, "{:06x}   ", offset * 16);
-        for byte in row { let _ = write!(excerpt, "{byte:02x} "); }
-        excerpt.push('\n');
-    }
-    Content::Text { excerpt, clipped: bytes.len() > 512 }
 }
 
 fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
@@ -574,7 +569,7 @@ pub(crate) fn archive_member(name: &str, bytes: &[u8], cancelled: &AtomicBool) -
     } else {
         preview_text(bytes)
     }.unwrap_or(Content::Details("No supported preview for this member."));
-    Loaded { content, metadata: format_bytes(bytes.len() as u64) }
+    Loaded { content, native_path: String::new(), metadata: format_bytes(bytes.len() as u64) }
 }
 
 fn preview_text(bytes: &[u8]) -> Option<Content> {
@@ -644,6 +639,16 @@ fn preview_image(bytes: &[u8], format: ImageFormat, cancelled: &AtomicBool) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_file_has_no_binary_dump_or_native_handler() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.exe");
+        fs::write(&path, b"MZ\0\0").unwrap();
+        let result = read_preview(&path, 1024, &AtomicBool::new(false)).unwrap();
+        assert!(matches!(result.content, Content::Details("No preview available.")));
+        assert!(result.native_path.is_empty());
+    }
 
     #[test]
     fn text_is_bounded_and_binary_is_rejected() {

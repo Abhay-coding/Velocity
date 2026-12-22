@@ -293,7 +293,41 @@ fn devices(request: &ReadRequest) -> windows::core::Result<Vec<Entry>> {
     let _apartment = Apartment::enter()?;
     let computer: IShellItem =
         unsafe { SHGetKnownFolderItem(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) }?;
-    let cursor: IEnumShellItems = unsafe { computer.BindToHandler(None, &BHID_EnumItems) }?;
+    enumerate(request, &computer, true, false)
+}
+
+pub(super) fn namespace(request: &ReadRequest, address: &str) -> io::Result<Listing> {
+    let _apartment = Apartment::enter().map_err(io::Error::other)?;
+    let target = address.strip_prefix("shell:").unwrap_or(address);
+    let parsing = match target {
+        "NetworkPlacesFolder" => "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
+        "Libraries" => "::{031E4825-7B94-4DC3-B131-E946B44C8DD5}",
+        "RecycleBinFolder" => "::{645FF040-5081-101B-9F08-00AA002F954E}",
+        other => other,
+    };
+    let wide: Vec<_> = parsing.encode_utf16().chain(Some(0)).collect();
+    let root: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }
+        .map_err(io::Error::other)?;
+    let mut entries =
+        enumerate(request, &root, false, target == "RecycleBinFolder").map_err(io::Error::other)?;
+    let query = request.view.query.to_lowercase();
+    entries.retain(|item| item.row.name.to_lowercase().contains(&query));
+    sort(&mut entries, request.descending, &request.layout);
+    Ok(Listing {
+        entries,
+        partial: false,
+        siblings: vec![],
+    })
+}
+
+fn enumerate(
+    request: &ReadRequest,
+    root: &IShellItem,
+    drives: bool,
+    recycle: bool,
+) -> windows::core::Result<Vec<Entry>> {
+    use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+    let cursor: IEnumShellItems = unsafe { root.BindToHandler(None, &BHID_EnumItems) }?;
     let mut entries = Vec::new();
     while !request.cancelled.load(Ordering::Acquire) {
         let mut item = [None];
@@ -307,20 +341,47 @@ fn devices(request: &ReadRequest) -> windows::core::Result<Vec<Entry>> {
             .and_then(owned);
         let Some(label) = label else { continue };
         let label = label.to_string_lossy().into_owned();
-        if let Some(path) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+        let folder = unsafe { item.GetAttributes(SFGAO_FOLDER) }
+            .is_ok_and(|flags| flags.0 & SFGAO_FOLDER.0 != 0);
+        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
             .ok()
             .and_then(owned)
             .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            entries.push(volume(path, label, false));
+            .filter(|p| p.is_absolute());
+        let library = path.as_ref().is_some_and(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("library-ms"))
+        });
+        if let Some(path) = path.filter(|_| !recycle && !library) {
+            entries.push(if drives {
+                volume(path, label, false)
+            } else {
+                entry(path, label, folder, None, None, false)
+            });
         } else if let Some(target) = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
             .ok()
             .and_then(owned)
         {
             let mut address = OsString::from("shell:");
             address.push(target);
-            entries.push(volume(PathBuf::from(address), label, true));
+            let mut row = entry(
+                PathBuf::from(address),
+                label,
+                !recycle && (folder || library),
+                None,
+                None,
+                false,
+            );
+            row.shell = true;
+            row.row.kind = if recycle {
+                "Deleted"
+            } else if library {
+                "Library"
+            } else {
+                "Windows item"
+            }
+            .into();
+            entries.push(row);
         }
     }
     Ok(entries)

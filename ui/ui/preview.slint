@@ -4,7 +4,12 @@ import { Theme } from "theme.slint";
 export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing, Document }
 export struct PreviewLine { text: string, kind: int }
 
+export global PreviewHost {
+    callback release();
+    callback place(string, float, float, float, float);
+}
 export struct PreviewView {
+    native-path: string,
     kind: PreviewKind,
     picture: image,
     text: string,
@@ -17,6 +22,15 @@ export component PreviewContent inherits Rectangle {
     in property <PreviewView> view;
     in property <bool> ready;
     in property <string> item-name;
+    in property <bool> live;
+    Timer {
+        interval: 80ms;
+        running: root.live && root.ready && root.view.native-path != "";
+        triggered => {
+            PreviewHost.place(root.view.native-path, root.absolute-position.x / 1px,
+                root.absolute-position.y / 1px, root.width / 1px, root.height / 1px);
+        }
+    }
     min-height: 0px;
     clip: true;
     background: Theme.canvas;
@@ -24,6 +38,9 @@ export component PreviewContent inherits Rectangle {
         padding: 10px; spacing: 7px;
         if !ready || view.status != "": Text {
             text: ready ? view.status : "Loading preview…";
+            horizontal-alignment: view.kind == PreviewKind.Metadata ? center : left;
+            vertical-alignment: center;
+            vertical-stretch: view.kind == PreviewKind.Metadata ? 1 : 0;
             color: Theme.muted;
             font-size: 12px * Theme.text-scale;
             wrap: word-wrap;

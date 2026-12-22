@@ -1,6 +1,6 @@
 # Portable Windows baseline · 3 December 2026
 
-The M12 clean-VM sign-off applies to the `f5f1cb31d61e` ZIP. This follow-up compared that ZIP with the `230716209803` ZIP built from the source through roadmap step 2.3. Both builds used the native folder index on the development laptop with an unelevated Windows token, Windows build 26300, an Intel Core i7-13650HX, 16 GiB of RAM, and the `winit-femtovg` renderer.
+The M12 clean-VM sign-off applies to the `f5f1cb31d61e` ZIP. This follow-up compared that ZIP with the `230716209803` ZIP built from the measured source revision. Both builds used the native folder index on the development laptop with an unelevated Windows token, Windows build 26300, an Intel Core i7-13650HX, 16 GiB of RAM, and the `winit-femtovg` renderer.
 
 | ZIP revision | SHA-256 |
 | --- | --- |

@@ -18,16 +18,16 @@ The Windows development host ran the current Slint build with `winit-femtovg` an
 
 All 180 trials displayed the expected file with metadata deferred. For each delay, pressing Enter before results arrived opened only the new query’s file. Editing again before completion canceled the queued open.
 
-After setting 30 ms as the default, the existing desktop harness confirmed 79.06 / 92.71 ms p50 / p95 at idle and 79.04 / 88.74 ms during repeated file creation and deletion. Each condition ran ten trials with zero stale frames. The live log is `target/roadmap-typing-live.log`.
+After setting 30 ms as the default, the existing desktop harness confirmed 79.06 / 92.71 ms p50 / p95 at idle and 79.04 / 88.74 ms during repeated file creation and deletion. Each condition ran ten trials with zero stale frames.
 
 Run from the repository root with a prepared M11 corpus. The first command uses the existing generator’s release example executable and a fresh directory. The second command builds and runs the desktop comparison.
 
 ```powershell
-New-Item -ItemType Directory target/roadmap-typing-million
-target/release/examples/search_bench.exe target/roadmap-typing-million 1000000 --prepare
-./tools/typing-during-rebuild.ps1 -CompareDebounce -Entries 1000000 -Trials 20 -ExistingRoot (Resolve-Path target/roadmap-typing-million)
+New-Item -ItemType Directory target/benchmark-typing-million
+target/release/examples/search_bench.exe target/benchmark-typing-million 1000000 --prepare
+./tools/typing-during-rebuild.ps1 -CompareDebounce -Entries 1000000 -Trials 20 -ExistingRoot (Resolve-Path target/benchmark-typing-million)
 ```
 
-Raw samples are in `target/roadmap-typing-million.log`. Measured executable SHA-256 `06F7526F7BEC1BD8D04A26E709043432E2BDDA5B734C18FE74D5C9EAA51AA255` from the working tree based on `82387e7aaa926a9aabc7304983ae7464c21f27c1`.
+Measured executable SHA-256 `06F7526F7BEC1BD8D04A26E709043432E2BDDA5B734C18FE74D5C9EAA51AA255` from the working tree based on `82387e7aaa926a9aabc7304983ae7464c21f27c1`.
 
 The [side-by-side recording](typing-before-after.gif) uses Slint snapshots from a separate run. At 125 ms in the recording, the 30 ms view already shows the correct row and the control is still searching. Set `VELOCITY_TYPING_RECORD_DIR` to a directory before running the comparison command to capture timestamped RGBA frames instead of timing samples.

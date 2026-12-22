@@ -501,7 +501,7 @@ export component WorkspaceShell inherits Rectangle {
     property <int> tab-to-reveal: 0;
     changed tab-width => { reveal-tab(tab-to-reveal); }
     changed tab-strip-width => { reveal-tab(tab-to-reveal); }
-    property <bool> menu-open: tab-menu || workspace-menu || view-menu;
+    out property <bool> menu-open: tab-menu || workspace-menu || view-menu;
     out property <bool> places-wide: places-expanded && (!stacked || expand-places-when-narrow);
     property <bool> view-menu;
     property <bool> commands-open: CommandState.open;
@@ -665,7 +665,7 @@ export component WorkspaceShell inherits Rectangle {
                     if !hidden-place: PlaceButton {
                         width: parent.width; height: parent.height;
                         kind: place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
-                        active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "computer" && current.computer));
+                        active: browsing && ((place.address != "" && place.address == location) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
                         clicked => { open-place(index); }
                     }
                 }
@@ -868,7 +868,7 @@ export component WorkspaceShell inherits Rectangle {
                                 clicked => { enter-crumb(crumbs.length - 2); }
                             }
                             Text {
-                                text: crumbs.length == 0 ? current.computer ? "This PC" : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                text: crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
                                 color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
@@ -952,7 +952,7 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 dock := Rectangle {
                     property <bool> enlarged;
-                    property <bool> document: preview-ready && preview-data.kind == PreviewKind.Document;
+                    property <bool> document: preview-ready && preview-data.native-path != "";
                     changed visible => { if !self.visible { enlarged = false; } }
                     property <bool> show-info: preview-ready && selected-row >= 0 && selected-row < current.rows.length
                         && self.height >= 495px * Theme.text-scale && self.width >= 205px * Theme.text-scale
@@ -979,6 +979,7 @@ export component WorkspaceShell inherits Rectangle {
                         }
                         if preview-name == "": Text { text: "Select a file to preview"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                         if preview-name != "" && !dock.show-info: PreviewContent {
+                            live: root.browsing && root.preview-shown;
                             view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1;
                         }
                         if dock.show-info: VerticalLayout {

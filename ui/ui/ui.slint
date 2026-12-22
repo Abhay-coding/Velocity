@@ -5,8 +5,8 @@ export { ShelfWindow, ShelfRow } from "shelf.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
 export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
-import { PreviewKind, PreviewView, PreviewContent } from "preview.slint";
-export { PreviewKind, PreviewView, PreviewLine } from "preview.slint";
+import { PreviewHost, PreviewKind, PreviewView, PreviewContent } from "preview.slint";
+export { PreviewHost, PreviewKind, PreviewView, PreviewLine } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
@@ -301,6 +301,11 @@ export component SearchBar inherits VelocityWindow {
     callback prepare-context(int);
     callback run-context(int);
     property <bool> file-menu-open;
+    out property <bool> preview-blocked: file-menu-open || search-commands-open || (browsing && shell.menu-open);
+    property <string> native-target: preview-blocked ? "" : browsing ?
+        (preview-shown && preview-ready ? preview-data.native-path : "") :
+        (search-preview-ready && (preview-open || (preview-docked && wide && !show-saved-panel)) ? preview-view.native-path : "");
+    changed native-target => { PreviewHost.release(); }
     property <length> menu-x;
     property <length> menu-y;
     shell := WorkspaceShell {
@@ -595,7 +600,7 @@ export component SearchBar inherits VelocityWindow {
     property <bool> preview-docked;
     property <string> document-path: !browsing && wide && has-selection && root.preview-enabled ? detail.path : "";
     changed document-path => {
-        if !manual-preview { preview-docked = document-path != "" && auto-document(document-path); }
+        if !manual-preview && document-path != "" && auto-document(document-path) { preview-docked = true; }
     }
     out property <bool> preview-open;
     out property <bool> result-focused: result-keys.has-focus;
@@ -1729,6 +1734,7 @@ export component SearchBar inherits VelocityWindow {
                             clicked => { toggle-docked-preview(); }
                         }
                         if preview-docked && root.preview-enabled: PreviewContent {
+                            live: !root.browsing && !root.preview-open && root.wide && !root.show-saved-panel;
                             view: preview-view; ready: search-preview-ready; item-name: detail.name;
                             vertical-stretch: 1;
                         }
@@ -1995,6 +2001,7 @@ export component SearchBar inherits VelocityWindow {
                         accessible-label: detail.path;
                     }
                     PreviewContent {
+                        live: root.preview-open && !root.browsing;
                         view: preview-view; ready: search-preview-ready; item-name: detail.name;
                         vertical-stretch: 1;
                     }

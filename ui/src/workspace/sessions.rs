@@ -104,7 +104,7 @@ fn valid(snapshot: &Snapshot) -> bool {
                             visit.location.path().is_none_or(Path::is_absolute)
                                 && visit.selected.as_deref().is_none_or(|path| {
                                     path.is_absolute()
-                                        || (visit.location == super::model::Location::Computer
+                                        || (matches!(visit.location, super::model::Location::Computer | super::model::Location::Namespace { .. })
                                             && path
                                                 .to_str()
                                                 .is_some_and(|name| name.starts_with("shell:")))
