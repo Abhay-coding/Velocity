@@ -4,8 +4,8 @@
 </h1>
 
 <p align="center">
-  <strong>Keyboard-first file search for Windows</strong><br>
-  Find a folder by name, browse its files, and preview a match without losing your search.
+  <strong>Keyboard-first file search and browsing for Windows</strong><br>
+  Search local files, read PDFs and PowerPoint slides, and convert files offline in one window.
 </p>
 
 <p align="center">
@@ -22,9 +22,9 @@
   <a href="docs/usage.md">User guide</a>
 </p>
 
-**New in [v0.3.0](https://github.com/Abhay-coding/Velocity/releases/tag/v0.3.0)** · Home, search results, and folder tabs share one window. Switch to **Compact** for a quick lookup, then open a folder to restore the full layout.
+**New in [v0.4.0](https://github.com/Abhay-coding/Velocity/releases/tag/v0.4.0)** · Scroll through a PDF or slide deck beside your files. Right-click a selection to compress it or save a copy in another format.
 
-[![Velocity browsing a Studio folder with favorites and tabs on the left, a file list in the middle, and Cover.png open in the preview pane](docs/screenshots/preview.png)](docs/screenshots/preview.png)
+[![Velocity showing page 2 of a three-page PDF alongside the Studio folder, with page controls and a scrollbar](docs/screenshots/preview.png)](docs/screenshots/preview.png)
 
 ## Get started
 
@@ -34,7 +34,7 @@
 
 Use <kbd>Alt</kbd> + <kbd>Space</kbd> to bring up search from another app. If that shortcut is taken, check the active shortcut on Home or choose your own with the keyboard button.
 
-**Upgrading from v0.2.0?** Quit Velocity from the system tray, then replace the EXE in the same folder to keep your settings.
+**Upgrading?** Quit Velocity from the system tray, then replace the EXE in the same folder to keep your settings.
 
 ### Build from source
 
@@ -58,6 +58,31 @@ Type `studio`, open the folder with <kbd>Enter</kbd>, and select **Preview** to 
 </p>
 
 ## Screenshots
+
+| Read a presentation | Convert a photo |
+| --- | --- |
+| [![Slide 2 of a PowerPoint deck inside Velocity](docs/screenshots/powerpoint.png)](docs/screenshots/powerpoint.png) | [![Convert and compress menu for a JPEG photo](docs/screenshots/convert.png)](docs/screenshots/convert.png) |
+
+### Work from the file list
+
+- **Read documents.** Select a local PDF, PPT or PPTX. Scroll inside the pane, use the PDF page controls, or choose **Expand** for a larger view. Full navigation uses the installed Microsoft preview handlers. Without them, Velocity can show a first page, cover or text outline. [Preview details](docs/usage.md#document-previews)
+- **Browse Windows locations.** Open This PC, Network, Libraries, Gallery where available, and the read-only Recycle Bin in the current tab. Sort by name, modification date, type or size.
+- **Act on a selection.** Right-click or press <kbd>Shift</kbd> + <kbd>F10</kbd> to copy a path, rename an item or add files to the Shelf. Ctrl+click to mark multiple files.
+
+### Convert and compress offline
+
+Choose **Convert & compress** from the file menu. Velocity shows the formats available for your selection and saves a separate copy beside the original.
+
+| Start with | Create |
+| --- | --- |
+| One or more files | A verified ZIP archive |
+| JPEG, PNG, BMP or WebP | JPEG, PNG, lossless WebP or a single-image PDF. Choose **Smaller JPEG** to compress a photo. |
+| PDF | A PNG of the first page |
+| UTF-8 text, Markdown, CSV or log file | An editable Word document with plain text paragraphs |
+
+[Supported formats and limits](docs/usage.md#convert-and-compress) · [See the file menu](docs/screenshots/file-actions.png)
+
+### Search and launch
 
 | Home · Search by file type | Results · Inspect a match |
 | --- | --- |
@@ -98,6 +123,7 @@ For a date filter, try `PDFs in Downloads modified last week`. Review the dates 
 | Search commands | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
 | Filter the current folder | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
 | Edit the folder address | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
+| Open file actions | <kbd>Shift</kbd> + <kbd>F10</kbd> |
 | Toggle the preview pane | <kbd>Alt</kbd> + <kbd>P</kbd> |
 | Open, switch, or close a tab | <kbd>Ctrl</kbd> + <kbd>T</kbd> / <kbd>Tab</kbd> / <kbd>W</kbd> |
 | Switch between split panes | <kbd>F6</kbd> |
