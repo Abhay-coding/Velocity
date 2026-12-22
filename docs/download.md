@@ -41,4 +41,4 @@ To repeat the local upgrade pilot, build a second version into another directory
 Public installer releases and automatic updates require trusted signing. The release verifier checks the timestamped publisher signature on the setup executable and on the application inside both the update package and the portable ZIP. It also compares the two application payloads.
 
 
-[Build from source](../README.md#get-started) · [Release notes](https://github.com/Abhay-coding/Velocity/releases) · [Phase 5 verification](benchmarks/2026-12-06-phase-5-search.md)
+[Build from source](../README.md#build-from-source) · [Release notes](https://github.com/Abhay-coding/Velocity/releases) · [Phase 5 verification](benchmarks/2026-12-06-phase-5-search.md)

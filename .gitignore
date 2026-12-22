@@ -6,6 +6,9 @@
 /AGENTS.md
 /CLAUDE.md
 /.openqodex/
+/.claude/
+/.claude-flow/
+/.swarm/
 *.exe
 *.dll
 *.lib
@@ -52,3 +55,9 @@ Thumbs.db
 /.codex/
 /desktop-captures/
 *.profilertrace
+
+# Personal study notes
+/.rederive/
+
+# Launch video working files (the finished video is in docs/media)
+/brag-output*/
