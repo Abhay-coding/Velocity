@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/velocity-demo.mp4"><img src="docs/media/velocity-demo.webp" width="100%" alt="Velocity launch film. File names rush past and fold into the Velocity mark. Typing aurora narrows the results, the cover image opens in the preview pane, two folders sit side by side, and the window switches from dark to light."></a>
+  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="Velocity launch film. File names rush past and fold into the Velocity mark. Typing aurora narrows the results, the cover image opens in the preview pane, two folders sit side by side, and the window switches from dark to light."></a>
 </p>
 
 <p align="center">
