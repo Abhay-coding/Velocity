@@ -59,7 +59,7 @@ export component PreviewContent inherits Rectangle {
                     x: 5px; width: parent.width - 10px; height: parent.height;
                     text: line.text; overflow: elide; vertical-alignment: center;
                     color: line.kind == 4 ? Theme.muted : line.kind == 1 || line.kind == 2 ? Theme.accent : Theme.ink;
-                    font-weight: line.kind == 2 || line.kind == 3 ? 670 : 500;
+                    font-weight: line.kind == 2 || line.kind == 3 ? 600 : 500;
                     font-family: line.kind == 2 || line.kind == 6 ? "Segoe UI" : "Consolas";
                     font-size: (line.kind == 2 ? 17px : 13px) * Theme.text-scale;
                 }

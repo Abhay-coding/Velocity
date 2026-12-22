@@ -80,7 +80,7 @@ export component ArchiveWindow inherits VelocityWindow {
         padding: 16px; spacing: 9px;
         HorizontalLayout {
             spacing: 7px;
-            Text { text: browsing ? "Archive browser" : "Archive search"; color: Theme.ink; font-weight: 700; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: browsing ? "Archive browser" : "Archive search"; color: Theme.ink; font-weight: 600; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
             if browsing || location != "": Button { text: "Projects"; quiet: true; enabled: !busy; clicked => { show-projects(); } }
             if location != "": Button { text: "Refresh"; quiet: true; enabled: !busy; clicked => { refresh(); } }
             if !browsing && location != "": Button { text: "Remove project"; quiet: true; enabled: !busy; clicked => { remove-project(); } }
@@ -116,7 +116,7 @@ export component ArchiveWindow inherits VelocityWindow {
         HorizontalLayout {
             spacing: 10px; vertical-stretch: 1;
             Rectangle {
-                border-radius: 10px; border-width: 1px; border-color: Theme.line; background: Theme.glass; clip: true;
+                border-radius: 12px; border-width: 1px; border-color: Theme.rim; background: Theme.surface; clip: true;
                 horizontal-stretch: 1; min-width: 0px;
                 if !browsing && location == "": ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
@@ -161,7 +161,7 @@ export component ArchiveWindow inherits VelocityWindow {
             }
             if show-preview: Rectangle {
                 horizontal-stretch: 0; width: 220px;
-                border-color: Theme.line; border-width: 1px; border-radius: 10px; background: Theme.glass; clip: true;
+                border-color: Theme.rim; border-width: 1px; border-radius: 12px; background: Theme.surface; clip: true;
                 VerticalLayout {
                     padding: 10px; spacing: 8px;
                     HorizontalLayout {

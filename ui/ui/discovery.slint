@@ -81,7 +81,7 @@ export component DiscoveryWindow inherits VelocityWindow {
         HorizontalLayout {
             spacing: 6px;
             Rectangle {
-                min-height: 37px; horizontal-stretch: 1; border-width: 1px; border-radius: 5px;
+                min-height: 37px; horizontal-stretch: 1; border-width: 1px; border-radius: 8px;
                 border-color: field.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
                 Text {
                     x: 8px; width: parent.width - 16px; height: parent.height;
@@ -100,7 +100,7 @@ export component DiscoveryWindow inherits VelocityWindow {
                 }
             }
             Rectangle {
-                visible: mode == 1; width: mode == 1 ? 94px : 0px; min-height: 33px; border-width: 1px; border-radius: 5px;
+                visible: mode == 1; width: mode == 1 ? 94px : 0px; min-height: 33px; border-width: 1px; border-radius: 8px;
                 border-color: language.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
                 Text { x: 6px; width: parent.width - 12px; height: parent.height; text: "Language"; visible: language.text == "" && !language.has-focus; color: Theme.muted; vertical-alignment: center; overflow: elide; }
                 language := TextInput {
@@ -128,7 +128,7 @@ export component DiscoveryWindow inherits VelocityWindow {
         HorizontalLayout {
             spacing: 9px; vertical-stretch: 1;
             Rectangle {
-                background: Theme.glass; border-radius: 10px; border-color: Theme.line; border-width: 1px; clip: true; horizontal-stretch: 1;
+                background: Theme.surface; border-radius: 12px; border-color: Theme.rim; border-width: 1px; clip: true; horizontal-stretch: 1;
                 list := ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     accessible-label: "Find in files results";
@@ -139,7 +139,7 @@ export component DiscoveryWindow inherits VelocityWindow {
                         accessible-action-default => { selected = index; if row.openable { open-result(index); } }
                         VerticalLayout {
                             padding: 6px; padding-left: 10px; spacing: 2px;
-                            Text { text: row.title; color: Theme.ink; font-weight: 650; overflow: elide; }
+                            Text { text: row.title; color: Theme.ink; font-weight: 600; overflow: elide; }
                             Text { text: row.detail; color: Theme.accent; overflow: elide; }
                             Text { text: row.snippet == "" ? row.path : row.snippet; color: Theme.muted; overflow: elide; }
                         }
@@ -156,7 +156,7 @@ export component DiscoveryWindow inherits VelocityWindow {
                 }
             }
             if mode == 1 && selected >= 0 && selected < rows.length: Rectangle {
-                width: 236px; border-radius: 10px; background: Theme.glass; clip: true;
+                width: 236px; border-radius: 10px; background: Theme.surface; clip: true;
                 PreviewContent { x: 0; y: 0; width: parent.width; height: parent.height; view: preview; ready: preview-ready; item-name: rows[selected].title; }
             }
         }

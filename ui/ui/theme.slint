@@ -10,37 +10,34 @@ export global Theme {
     in property <bool> windows-accent;
     in property <color> windows-accent-on-dark: #88bdf2;
     in property <color> windows-accent-on-light: #285b87;
-    out property <color> canvas: high-contrast ? system-canvas : dark ? #181a1e : #f0f4f5;
-    out property <color> surface: high-contrast ? system-canvas : dark ? #23252a : #ffffff;
-    out property <color> hover: high-contrast ? system-canvas : dark ? #313439 : #e7efee;
-    out property <color> line: high-contrast ? system-ink : dark ? #50545a : #bac6d5;
-    out property <color> divider: high-contrast ? system-ink : dark ? #34373d : #dbe2eb;
-    out property <color> ink: high-contrast ? system-ink : dark ? #f2f4f7 : #172334;
-    out property <color> muted: high-contrast ? system-ink : dark ? #b4bbc6 : #506176;
-    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #64decc : #006b62;
-    out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #92eddf : #00554c;
-    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #092523 : #ffffff;
-    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : dark ? #24423f : #d2efe9;
+    // The two brand folds: lime marks focus and primary actions, violet marks selection.
+    // Light mode uses violet for both because lime is unreadable on white.
+    out property <color> canvas: high-contrast ? system-canvas : dark ? #0b0c10 : #f4f4f8;
+    out property <color> surface: high-contrast ? system-canvas : dark ? #13141a : #ffffff;
+    out property <color> chrome: high-contrast ? system-canvas : dark ? #191b22 : #fafafd;
+    out property <color> control: high-contrast ? system-canvas : dark ? #191b22 : #ffffff;
+    out property <color> hover: high-contrast ? system-canvas : dark ? #20222b : #ececf3;
+    out property <color> pressed: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.28) : dark ? #383058 : #dcd3fb;
+    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : dark ? #28233f : #ebe6fd;
     out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
-    out property <color> icon: high-contrast ? system-ink : dark ? #bcc3cd : #536984;
-    out property <color> chrome: high-contrast ? system-canvas : dark ? #202125 : #f7f9fc;
-    out property <color> glint: high-contrast ? system-canvas : dark ? #43464d : #ffffff;
-    out property <color> satin-edge: dark ? #292a30 : #dfecea;
-    out property <color> satin-center: dark ? #181a1e : #f7f9fc;
-    out property <color> pressed: high-contrast ? system-highlight : dark ? #37534e : #c5e1db;
-    out property <color> sky-light: dark ? #716277 : #a6c6cb;
-    out property <color> teal-light: dark ? #267771 : #9cdad7;
-    out property <brush> backdrop: high-contrast ? system-canvas :
-        @linear-gradient(180deg, satin-edge, canvas);
-    out property <color> glass: high-contrast ? system-canvas :
-        dark ? #1b1d21bd : #ffffff91;
-    out property <color> rim: high-contrast ? system-ink : dark ? #e5eaff24 : #ffffffea;
-    out property <color> control: high-contrast ? system-canvas : dark ? #ffffff0a : #ffffff94;
-    out property <color> shadow: high-contrast ? transparent : dark ? #02081945 : #244c8b18;
-    out property <color> folder: high-contrast ? system-ink : dark ? #efc384 : #8c571a;
-    out property <color> picture: high-contrast ? system-ink : dark ? #80daca : #116e65;
-    out property <color> media: high-contrast ? system-ink : dark ? #c4afff : #6542a5;
-    out property <color> danger: high-contrast ? system-ink : dark ? #ffb7b2 : #a02432;
+    out property <color> line: high-contrast ? system-ink : dark ? #3a3d49 : #c8c8d6;
+    out property <color> rim: high-contrast ? system-ink : dark ? #262933 : #dedee8;
+    out property <color> divider: high-contrast ? system-ink : dark ? #22242d : #e6e6ee;
+    out property <color> ink: high-contrast ? system-ink : dark ? #f4f5f7 : #14141c;
+    out property <color> muted: high-contrast ? system-ink : dark ? #a4a8b5 : #565868;
+    out property <color> icon: high-contrast ? system-ink : dark ? #b4b8c4 : #545666;
+    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #ceff45 : #5a3fd0;
+    out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #deff80 : #4a31b4;
+    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #141a02 : #ffffff;
+    out property <color> scrim: dark ? #050607c4 : #17191d80;
+    out property <color> shadow: high-contrast ? transparent : dark ? #00000059 : #17191d1f;
+    out property <color> mark-start: high-contrast ? system-ink : dark ? #ceff45 : #14141c;
+    out property <color> mark-end: high-contrast ? system-ink : dark ? #a58aff : #5a3fd0;
+    out property <color> folder: high-contrast ? system-ink : dark ? #ffc857 : #a8690a;
+    out property <color> document: high-contrast ? system-ink : dark ? #6db3ff : #1a579c;
+    out property <color> picture: high-contrast ? system-ink : dark ? #4fe0a8 : #0f5c42;
+    out property <color> media: high-contrast ? system-ink : dark ? #b39cff : #5f3cb8;
+    out property <color> danger: high-contrast ? system-ink : dark ? #ff8f8a : #a01e33;
 }
 
 export component Glyph inherits Path {
@@ -51,7 +48,7 @@ export component Glyph inherits Path {
     accessible-role: none;
 }
 
-// Hover opacity and layered gradient rim adapted from Adam Giebl's Uiverse button.
+// Hover opacity adapted from Adam Giebl's Uiverse button.
 // https://uiverse.io/adamgiebl/purple-wasp-14 (MIT, see THIRD-PARTY-NOTICES.md).
 export component Button inherits Rectangle {
     in property <string> text;
@@ -70,13 +67,14 @@ export component Button inherits Rectangle {
     in property <color> glyph-color: Theme.icon;
     in property <bool> hide-caption;
     in property <bool> compact;
+    in property <length> inset: 8px;
     callback clicked();
 
-    min-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 16px : 37px);
-    min-height: max(compact ? 25px : 28px, caption.preferred-height + 6px);
+    min-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
+    min-height: max(compact ? 28px : 30px, caption.preferred-height + 6px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: filter && !tab-style ? self.height / 2 : 9px;
+    border-radius: 7px;
     out property <bool> hovered: touch.has-hover && enabled;
     out property <bool> keyboard-focus: focus.has-focus;
     property <bool> highlighted: enabled && (touch.has-hover || touch.pressed);
@@ -86,9 +84,8 @@ export component Button inherits Rectangle {
     border-width: 1px;
     border-color: focus.has-focus ? (primary && !Theme.high-contrast ? Theme.ink : Theme.accent) :
         Theme.high-contrast ? Theme.line :
-        primary ? Theme.accent : active && !tab-style ? Theme.accent.with-alpha(0.38) :
-        highlighted ? Theme.accent.with-alpha(0.50) :
-        quiet || filter || tab-style ? transparent : Theme.rim;
+        primary && enabled ? Theme.accent :
+        quiet || filter || tab-style ? transparent : highlighted ? Theme.line : Theme.rim;
     background: !enabled ? transparent : primary ?
         (touch.pressed ? Theme.accent : highlighted ? Theme.action-hover : Theme.accent) :
         touch.pressed ? Theme.pressed :
@@ -98,12 +95,6 @@ export component Button inherits Rectangle {
     animate background { duration: Theme.reduce-motion || Theme.high-contrast || touch.pressed ? 0ms : 115ms; }
     animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 95ms; }
 
-    if !Theme.high-contrast: Rectangle {
-        x: 5px; y: 1px; width: max(0px, parent.width - 10px); height: 1px;
-        background: @linear-gradient(90deg, transparent, Theme.ink.with-alpha(0.16), transparent);
-        opacity: root.highlighted && !touch.pressed ? 1 : 0;
-        animate opacity { duration: Theme.reduce-motion ? 0ms : 115ms; }
-    }
     if glyph != "": Glyph {
         x: root.hide-caption ? (parent.width - self.width) / 2 : 8px;
         y: (parent.height - self.height) / 2 + root.glyph-offset;
@@ -119,13 +110,13 @@ export component Button inherits Rectangle {
     accessible-action-default => { if enabled { clicked(); } }
 
     caption := Text {
-        x: root.glyph == "" ? 8px : 29px;
-        width: max(0px, parent.width - self.x - 8px);
+        x: root.glyph == "" ? root.inset : 29px;
+        width: max(0px, parent.width - self.x - root.inset);
         visible: !root.hide-caption;
         text: root.text;
         color: root.label-color;
         font-size: (root.compact ? 12px : 13px) * Theme.text-scale;
-        font-weight: root.primary || root.active ? 650 : 500;
+        font-weight: root.primary || root.active ? 600 : 500;
         horizontal-alignment: root.align-left ? left : root.align-right ? right : center;
         vertical-alignment: center;
         overflow: elide;
@@ -136,7 +127,7 @@ export component Button inherits Rectangle {
         Rectangle {
             width: min(380px, hint.preferred-width + 14px);
             height: hint.preferred-height + 8px;
-            border-radius: 4px; border-width: 1px; border-color: Theme.line; background: Theme.chrome;
+            border-radius: 6px; border-width: 1px; border-color: Theme.line; background: Theme.chrome;
             hint := Text {
                 x: 7px; width: parent.width - 14px; height: parent.height;
                 text: root.accessible-name; color: Theme.ink; font-size: 12px * Theme.text-scale;
@@ -169,7 +160,7 @@ export component Button inherits Rectangle {
 
 export component VelocityWindow inherits Window {
     icon: @image-url("../assets/velocity.png");
-    background: Theme.backdrop;
+    background: Theme.canvas;
 }
 
 export component VelocityMark inherits Rectangle {
@@ -178,42 +169,14 @@ export component VelocityMark inherits Rectangle {
     Path {
         width: parent.width; height: parent.height;
         viewbox-width: 256; viewbox-height: 256;
-        fill: Theme.high-contrast ? Theme.system-ink : Theme.accent;
+        fill: Theme.mark-start;
         commands: "M22 82L78 26H168L120 74H78L122 118L82 158Z";
     }
     Path {
         width: parent.width; height: parent.height;
         viewbox-width: 256; viewbox-height: 256;
-        fill: Theme.high-contrast ? Theme.system-ink : Theme.dark ? #62d6c1 : #11796e;
+        fill: Theme.mark-end;
         commands: "M234 174L178 230H88L136 182H178L134 138L174 98Z";
-    }
-}
-
-export component ChromeSurface inherits Rectangle {
-    background: Theme.high-contrast ? Theme.chrome :
-        Theme.chrome.with-alpha(0.30);
-    if !Theme.high-contrast: Rectangle {
-        x: 0px; y: parent.height - 1px; width: parent.width; height: 1px;
-        background: @linear-gradient(90deg, transparent, Theme.line.with-alpha(0.58), transparent);
-        accessible-role: none;
-    }
-}
-
-export component SatinBackdrop inherits Rectangle {
-    background: Theme.backdrop;
-    accessible-role: none;
-    clip: true;
-    if !Theme.high-contrast: Rectangle {
-        x: -parent.width * 0.27; y: -parent.height * 0.34;
-        width: parent.width; height: parent.height;
-        background: @radial-gradient(circle, Theme.sky-light.with-alpha(0.46), Theme.sky-light.with-alpha(0) 50%);
-        accessible-role: none;
-    }
-    if !Theme.high-contrast: Rectangle {
-        x: parent.width * 0.40; y: parent.height * 0.14;
-        width: parent.width; height: parent.height;
-        background: @radial-gradient(circle, Theme.teal-light.with-alpha(0.36), Theme.teal-light.with-alpha(0) 50%);
-        accessible-role: none;
     }
 }
 
@@ -236,11 +199,11 @@ export component EntryIcon inherits Path {
     in property <color> tint: Theme.high-contrast && selected ? Theme.selection-ink :
         Theme.high-contrast ? Theme.icon :
         category == "pdf" ? Theme.danger : category == "sheet" ? Theme.picture :
-        category == "document" ? (Theme.dark ? #91b8ff : #2854a2) :
+        category == "document" ? Theme.document :
         folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
     width: 18px;
     height: 18px;
-    stroke: tint; stroke-width: 1.5px;
+    stroke: tint; stroke-width: 1.4px;
     viewbox-width: 20; viewbox-height: 20;
     fill: Theme.high-contrast || !folder ? transparent : tint.with-alpha(0.82);
     accessible-role: none;

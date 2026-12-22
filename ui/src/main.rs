@@ -271,11 +271,26 @@ fn receive_page(
     }
 }
 
+/// Adds thousands separators to a string of digits.
+fn grouped(digits: &str) -> String {
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 fn coverage_text(status: &NativeStatus) -> String {
     if status.roots.is_empty() {
         return String::new();
     }
-    let mut text = format!("Native search · {} indexed", status.indexed_entries);
+    let mut text = format!(
+        "Native search · {} indexed",
+        grouped(&status.indexed_entries.to_string())
+    );
     if status.paused {
         text.push_str(if status.searchable {
             " · Paused · Showing last index"
@@ -1637,4 +1652,22 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
         });
     }
     ui.invoke_focus_search();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grouped;
+
+    #[test]
+    fn groups_digits_in_threes() {
+        for (digits, expected) in [
+            ("0", "0"),
+            ("999", "999"),
+            ("1000", "1,000"),
+            ("631112", "631,112"),
+            ("1234567", "1,234,567"),
+        ] {
+            assert_eq!(grouped(digits), expected);
+        }
+    }
 }

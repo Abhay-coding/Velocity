@@ -1,5 +1,5 @@
 import { ListView, Palette } from "std-widgets.slint";
-import { Button, ChromeSurface, EntryIcon, Glyph, SatinBackdrop, Theme, VelocityWindow } from "theme.slint";
+import { Button, EntryIcon, Glyph, Theme, VelocityWindow } from "theme.slint";
 import { PreviewContent, PreviewView, PreviewKind, PreviewDivider } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
@@ -20,20 +20,6 @@ export struct WorkspacePane {
 }
 
 component PlaceButton inherits Button {
-    in property <bool> tile;
-    glyph-offset: tile ? -9px : 0px;
-    glyph-color: Theme.high-contrast ? Theme.icon :
-        kind == "desktop" ? Theme.accent : kind == "download" ? Theme.picture :
-        kind == "document" ? (Theme.dark ? #92baff : #315aa2) :
-        kind == "picture" ? (Theme.dark ? #e4a5dc : #8c3677) :
-        kind == "music" ? Theme.media : kind == "video" ? Theme.danger :
-        kind == "pin" || kind == "home" ? Theme.folder : Theme.icon;
-    if tile: Text {
-        x: 1px; width: parent.width - 2px; y: parent.height - 20px; height: 17px;
-        text: root.text; color: root.active ? Theme.selection-ink : Theme.ink;
-        horizontal-alignment: center; font-size: 11px * Theme.text-scale; overflow: elide;
-    }
-
     in property <string> kind;
     quiet: true; compact: true; fill-width: true; align-left: true;
     horizontal-stretch: 1;
@@ -43,6 +29,7 @@ component PlaceButton inherits Button {
         kind == "music" ? "M 6 12 V 4 L 14 2 V 10 M 6 12 A 2 2 0 1 1 2 12 A 2 2 0 1 1 6 12 M 14 10 A 2 2 0 1 1 10 10 A 2 2 0 1 1 14 10" :
         kind == "video" ? "M 1 3 H 15 V 13 H 1 Z M 6 5 L 11 8 L 6 11 Z" :
         kind == "home" ? "M 1 7 L 8 1 L 15 7 M 3 6 V 14 H 13 V 6 M 6 14 V 10 H 10 V 14" :
+        kind == "user" ? "M 11 5 A 3 3 0 1 1 5 5 A 3 3 0 1 1 11 5 M 2 15 C 2 9 14 9 14 15" :
         kind == "download" ? "M 8 1 V 10 M 4 6 L 8 10 L 12 6 M 2 13 V 15 H 14 V 13" :
         kind == "pin" ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" :
         kind == "cloud" ? "M 4 13 C 0 13 1 7 4 7 C 4 2 11 2 12 7 C 16 7 16 13 12 13 Z" :
@@ -51,11 +38,11 @@ component PlaceButton inherits Button {
         kind == "library" ? "M 1 3 H 5 V 14 H 1 Z M 6 3 H 10 V 14 H 6 Z M 11 4 L 13 3 L 16 13 L 13 14 Z" :
         kind == "gallery" ? "M 1 2 H 15 V 14 H 1 Z M 1 12 L 5 8 L 8 11 L 11 6 L 15 11 M 5 5 H 6" :
         kind == "trash" ? "M 2 4 H 14 M 5 4 V 2 H 11 V 4 M 4 4 L 5 15 H 11 L 12 4 M 7 7 V 12 M 9 7 V 12" :
-        "M 8 1 V 3 M 8 13 V 15 M 1 8 H 3 M 13 8 H 15 M 3 3 L 4.5 4.5 M 11.5 11.5 L 13 13 M 3 13 L 4.5 11.5 M 11.5 4.5 L 13 3 M 13 8 A 5 5 0 1 1 3 8 A 5 5 0 0 1 13 8";
+        "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
 }
 
 component WorkspaceMenu inherits Rectangle {
-    background: Theme.chrome; border-radius: 7px; border-width: 1px; border-color: Theme.line;
+    background: Theme.chrome; border-radius: 10px; border-width: 1px; border-color: Theme.line;
     clip: true;
     TouchArea {}
     @children
@@ -74,7 +61,7 @@ component PanePanel inherits Rectangle {
     function row-top(index: int) -> length {
         return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
     }
-    property <length> row-height: (pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 39px : 34px)) * Theme.text-scale;
+    property <length> row-height: (pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale;
     property <length> tile-height: 120px * Theme.text-scale;
     property <int> tile-columns: max(1, floor((root.width - 12px) / (128px * Theme.text-scale)));
     property <int> tile-rows: ceil(pane.rows.length / max(1, tile-columns));
@@ -156,16 +143,9 @@ component PanePanel inherits Rectangle {
         }
     }
 
-    background: Theme.canvas; border-radius: 10px; clip: true;
+    background: Theme.surface; border-radius: 12px; clip: true;
     border-width: 1px;
     border-color: active && position-label != "" ? Theme.accent : Theme.rim;
-    Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: Theme.high-contrast ? transparent : @linear-gradient(135deg,
-            Theme.satin-edge.with-alpha(0.18) 0%, transparent 36%,
-            transparent 64%, Theme.satin-center.with-alpha(0.10) 100%);
-        accessible-role: none;
-    }
     VerticalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         padding: 1px;
@@ -235,10 +215,10 @@ component PanePanel inherits Rectangle {
         }
         if pane.view.mode == 0: Rectangle {
             height: max(30px, 26px * Theme.text-scale);
-            background: Theme.canvas;
-            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.divider; }
+            property <length> corner: position-label == "" && !(filter-expanded || pane.indexed || pane.query != "" || pane.recursive) ? 11px : 0px;
+            background: Theme.chrome; border-top-left-radius: self.corner; border-top-right-radius: self.corner;
             HorizontalLayout {
-                padding-left: 29px; padding-right: 13px; spacing: 10px;
+                padding-left: 30px; padding-right: 13px; spacing: 10px;
                 Button {
                     text: pane.view.sort == 0 ? pane.descending ? "Name ↓" : "Name ↑" : "Name";
                     quiet: true; compact: true; align-left: true;
@@ -247,17 +227,17 @@ component PanePanel inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 if show-date: Button {
                     text: "Date modified" + (pane.view.sort == 1 ? pane.descending ? " ↓" : " ↑" : "");
-                    width: date-width; quiet: true; compact: true; fill-width: true; align-left: true;
+                    width: date-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
                     clicked => { activate(); sort-column(1); }
                 }
                 if show-kind: Button {
                     text: "Type" + (pane.view.sort == 3 ? pane.descending ? " ↓" : " ↑" : "");
-                    width: type-width; quiet: true; compact: true; fill-width: true; align-left: true;
+                    width: type-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
                     clicked => { activate(); sort-column(3); }
                 }
                 if show-size: Button {
                     text: "Size" + (pane.view.sort == 2 ? pane.descending ? " ↓" : " ↑" : "");
-                    width: size-width; quiet: true; compact: true; fill-width: true; align-left: true;
+                    width: size-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-right: true;
                     clicked => { activate(); sort-column(2); }
                 }
             }
@@ -309,7 +289,7 @@ component PanePanel inherits Rectangle {
                 if heading-height > 0px: Text {
                     x: 11px; y: 0px; height: heading-height; width: parent.width - 22px;
                     text: item.date-group; color: Theme.accent; font-size: 12px * Theme.text-scale;
-                    font-weight: 650; vertical-alignment: center;
+                    font-weight: 600; vertical-alignment: center;
                 }
                 Rectangle {
                     y: heading-height; height: row-height; width: parent.width; border-radius: 6px;
@@ -382,7 +362,7 @@ component PanePanel inherits Rectangle {
                                 property <WorkspaceRow> item: exists ? pane.rows[row-index] : { name: "", folder: false, marked: false, kind: "", size: "", modified: "", parent: "", group: "", category: "" };
                                 property <image> empty-image;
                                 property <image> thumbnail: row-index < pane.thumbnails.length ? pane.thumbnails[row-index] : empty-image;
-                                background: !exists ? transparent : row-index == pane.selected || item.marked ? Theme.selection : tile-hit.has-hover ? Theme.hover : Theme.canvas;
+                                background: !exists ? transparent : row-index == pane.selected || item.marked ? Theme.selection : tile-hit.has-hover ? Theme.hover : transparent;
                                 border-radius: 9px; clip: true;
                                 if exists: VerticalLayout {
                                     padding: 6px; spacing: 4px;
@@ -423,10 +403,10 @@ component PanePanel inherits Rectangle {
                 }
             }
         }
-        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 1px; background: Theme.divider; }
         Text {
-            height: max(23px, 19px * Theme.text-scale);
-            text: pane.problem != "" ? "  " + pane.problem : "  " + pane.status;
+            height: max(28px, 19px * Theme.text-scale);
+            text: "    " + (pane.problem != "" ? pane.problem : pane.status);
             color: pane.problem == "" ? Theme.muted : Theme.danger;
             font-size: 12px * Theme.text-scale; vertical-alignment: center;
             overflow: elide; accessible-live-region: polite;
@@ -439,7 +419,7 @@ export component WorkspaceShell inherits Rectangle {
     in property <bool> detached;
     in-out property <bool> compact-mode;
     in property <bool> preview-enabled: true;
-    out property <length> header-height: detached ? 0px : max(56px, 50px * Theme.text-scale);
+    out property <length> header-height: detached ? 0px : max(60px, 52px * Theme.text-scale);
     out property <length> sidebar-space: compact-mode || (!browsing && window-width < 900px) ? 0px : rail.width + 10px;
     public function begin-browsing() {
         browsing = true;
@@ -496,9 +476,6 @@ export component WorkspaceShell inherits Rectangle {
     property <length> places-width: 222px;
     property <bool> single-toolbar: vertical-tabs && keyboard.width >= 780px * Theme.text-scale;
     property <bool> vertical-tabs: places-wide && window-width >= 900px && self.height >= 530px;
-    property <bool> tile-favorites: vertical-tabs && rail.width >= 212px * Theme.text-scale;
-    property <int> favorite-start: places.length > 0 && places[0].glyph == "home" ? 1 : 0;
-    property <bool> full-grid: tile-favorites && places.length >= favorite-start + 6 && places[favorite-start + 5].glyph == "video";
     property <length> vertical-tab-height: max(34px, 29px * Theme.text-scale);
     property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, tabs.length * vertical-tab-height) : 0px;
     changed vertical-room => { reveal-tab(tab-to-reveal); }
@@ -633,13 +610,13 @@ export component WorkspaceShell inherits Rectangle {
         tab-scroll.content-x = -clamp(desired, 0px, max(0px, tab-content-width - available));
     }
 
-    SatinBackdrop { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+    background: Theme.canvas;
     rail := Rectangle {
-        visible: sidebar-space > 0px; x: 8px; y: 8px; width: places-wide ? min(places-width, parent.width * (stacked ? 0.38 : 0.31)) : 40px; height: parent.height - 16px;
-        background: Theme.glass; border-radius: 10px; clip: true;
+        visible: sidebar-space > 0px; x: 8px; y: 8px; width: places-wide ? min(places-width, parent.width * (stacked ? 0.38 : 0.31)) : 48px; height: parent.height - 16px;
+        background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.rim; clip: true;
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding: 3px; spacing: 3px;
+            padding: 6px; spacing: 4px;
             if !detached: PlaceButton {
                 text: "Home"; kind: "home"; active: !browsing;
                 hide-caption: !places-wide;
@@ -647,37 +624,27 @@ export component WorkspaceShell inherits Rectangle {
             }
             Rectangle { height: 1px; background: Theme.divider; }
             Button {
-                text: full-grid ? "Favorites" : "Places";
+                text: "Places"; glyph-color: Theme.muted;
                 accessible-name: places-wide ? "Collapse places" : "Expand places";
                 glyph: "M 2 3 H 14 V 13 H 2 Z M 6 3 V 13";
                 hide-caption: !places-wide; align-left: true; compact: true;
                 fill-width: true; quiet: true; horizontal-stretch: 1;
                 clicked => { toggle-places(); }
             }
-            if full-grid: Rectangle {
-                height: 110px;
-                for i in 6: PlaceButton {
-                    x: mod(i, 3) * self.width; y: floor(i / 3) * 55px;
-                    width: parent.width / 3; height: 54px;
-                    tile: true; hide-caption: true;
-                    kind: places[favorite-start + i].glyph;
-                    text: places[favorite-start + i].name;
-                    active: browsing && places[favorite-start + i].address == location;
-                    clicked => { open-place(favorite-start + i); }
-                }
-            }
-            ListView {
+            place-list := ListView {
                 vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
                 accessible-label: "Places";
                 for place[index] in places: Rectangle {
-                    property <bool> hidden-place: place.glyph == "settings" || (full-grid && index >= favorite-start && index < favorite-start + 6);
+                    property <bool> hidden-place: place.glyph == "settings";
+                    // ListView never reports less than 50px, which is wider than the collapsed rail.
+                    width: min(place-list.visible-width, rail.width - 12px);
                     height: hidden-place ? 0px : max(31px, 25px * Theme.text-scale);
                     if place.glyph == "computer": Rectangle {
                         x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                     }
                     if !hidden-place: PlaceButton {
-                        width: parent.width; height: parent.height;
-                        kind: place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
+                        y: 1px; width: parent.width; height: parent.height - 2px;
+                        kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
                         active: browsing && ((place.address != "" && place.address == location) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
                         clicked => { open-place(index); }
                     }
@@ -686,7 +653,7 @@ export component WorkspaceShell inherits Rectangle {
             Rectangle { height: 1px; background: Theme.divider; }
             if vertical-tabs && tabs.length > 0: HorizontalLayout {
                 height: tab-height;
-                Text { text: "  Tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: "  Open tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
                 Button { text: "+"; accessible-name: "Open new tab"; quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
             }
             side-tabs := Flickable {
@@ -712,7 +679,7 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
-                kind: "settings"; text: places[places.length - 1].name; hide-caption: !places-wide;
+                kind: "settings"; text: "Windows settings"; hide-caption: !places-wide;
                 clicked => { open-place(places.length - 1); }
             }
         }
@@ -756,13 +723,9 @@ export component WorkspaceShell inherits Rectangle {
             return reject;
         }
 
-        ChromeSurface {
-            x: 0px; y: 0px; width: parent.width;
-            height: single-toolbar ? 46px : max(76px, 65px * Theme.text-scale);
-        }
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding-left: 8px; padding-right: 8px; padding-top: 5px; padding-bottom: 8px; spacing: 4px;
+            padding-left: 10px; padding-right: 10px; padding-top: 5px; padding-bottom: 8px; spacing: 4px;
             Rectangle {
                 height: (single-toolbar ? 0px : tab-height + 4px) + max(32px, 28px * Theme.text-scale);
                 HorizontalLayout {
@@ -782,13 +745,8 @@ export component WorkspaceShell inherits Rectangle {
                                 spacing: tab-gap; alignment: start;
                                 for tab in tabs: Rectangle {
                                     width: tab-width; height: tab-height; border-radius: 5px;
-                                    background: tab.id == active-tab ? Theme.hover : Theme.canvas.with-alpha(0.34);
-                                    border-width: 1px; border-color: tab.id == active-tab ? Theme.line : transparent;
-                                    Rectangle {
-                                        y: parent.height - 2px; x: 8px; height: 1px; width: parent.width - 16px;
-                                        background: tab.id == active-tab && !Theme.high-contrast ?
-                                            @linear-gradient(90deg, transparent, Theme.accent, transparent) : transparent;
-                                    }
+                                    background: tab.id == active-tab ? Theme.surface : transparent;
+                                    border-width: 1px; border-color: tab.id == active-tab ? Theme.rim : transparent;
                                     HorizontalLayout {
                                         padding-left: 2px; padding-right: 2px; spacing: 1px;
                                         Button {
@@ -863,11 +821,11 @@ export component WorkspaceShell inherits Rectangle {
                         focused: editing-address && address.has-focus;
                         HorizontalLayout {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            visible: !editing-address; padding-left: 4px; padding-right: 3px; spacing: 0px;
+                            visible: !editing-address; padding-left: 6px; padding-right: 3px; spacing: 2px;
                             if crumbs.length > 2 && self.width > 310px: Button {
                                 text: crumbs[0].name + " ›";
                                 accessible-name: crumbs[0].address; compact: true; quiet: true;
-                                width: min(54px, parent.width * 0.23); fill-width: true; align-left: true;
+                                width: min(self.min-width, parent.width * 0.23); align-left: true; inset: 4px;
                                 clicked => { enter-crumb(0); }
                             }
                             if crumbs.length > 3 && self.width > 310px: Text {
@@ -877,7 +835,7 @@ export component WorkspaceShell inherits Rectangle {
                             if crumbs.length > 1 && self.width > 190px: Button {
                                 text: crumbs[crumbs.length - 2].name + " ›";
                                 accessible-name: crumbs[crumbs.length - 2].address;
-                                width: min(89px, parent.width * 0.32); quiet: true; compact: true; fill-width: true; align-left: true;
+                                width: min(self.min-width, parent.width * 0.32); quiet: true; compact: true; align-left: true; inset: 4px;
                                 clicked => { enter-crumb(crumbs.length - 2); }
                             }
                             Text {
@@ -994,14 +952,14 @@ export component WorkspaceShell inherits Rectangle {
                     y: stacked ? content.height + 9px : 0px;
                     width: stacked ? parent.width : clamp(requested-width > 0px ? requested-width : default-width, min-preview-width, max-preview-width);
                     height: stacked ? clamp(requested-height > 0px ? requested-height : default-height, min-preview-height, max-preview-height) : parent.height;
-                    clip: true; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
-                    background: Theme.glass;
+                    clip: true; border-radius: 12px; border-width: 1px; border-color: Theme.rim;
+                    background: Theme.surface;
                     VerticalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         padding: 5px;
                         HorizontalLayout {
                             height: max(36px, 32px * Theme.text-scale); padding-left: 7px; spacing: 5px; vertical-stretch: 0;
-                            Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 630; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                             if dock.document && !split: Button {
                                 text: (stacked ? dock.height >= dock.max-preview-height : dock.width >= dock.max-preview-width) ? "Reset size" : "Expand"; compact: true; quiet: true;
                                 clicked => {

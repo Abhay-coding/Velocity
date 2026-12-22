@@ -22,7 +22,7 @@ export component ShelfWindow inherits VelocityWindow {
     VerticalLayout {
         padding: 15px; spacing: 9px;
         HorizontalLayout {
-            Text { text: "Shelf"; color: Theme.ink; font-size: 21px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "Shelf"; color: Theme.ink; font-size: 21px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
             Button { text: "Refresh"; quiet: true; clicked => { refresh(); } }
         }
         if rows.length == 0: Text {
@@ -33,13 +33,13 @@ export component ShelfWindow inherits VelocityWindow {
             vertical-stretch: 1;
             accessible-label: "Shelf items";
             for row[index] in rows: Rectangle {
-                height: 55px; border-width: 1px; border-color: Theme.line; border-radius: 5px;
+                height: 55px; border-width: 1px; border-color: Theme.rim; border-radius: 8px;
                 background: Theme.surface;
                 HorizontalLayout {
                     padding: 6px; spacing: 6px;
                     Rectangle {
                         width: 4px; border-radius: 2px;
-                        background: row.tag == 1 ? #529aff : row.tag == 2 ? #e5a740 : row.tag == 3 ? #ef779c : Theme.line;
+                        background: row.tag == 1 ? Theme.document : row.tag == 2 ? Theme.folder : row.tag == 3 ? Theme.danger : Theme.line;
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;

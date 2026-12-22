@@ -67,19 +67,19 @@ export component UiverseFolderCard inherits Rectangle {
                 y: 16px * root.scale;
                 width: 240px * root.scale; height: 160px * root.scale;
                 border-radius: 16px * root.scale;
-                background: #285698;
+                background: #5b45b8;
                 opacity: root.opening;
                 drop-shadow-offset-y: 20px * root.scale;
                 drop-shadow-blur: 40px * root.scale;
                 drop-shadow-color: #00000033;
             }
-            FolderLayer { scale: root.scale; fill: #285698; back-tab: true; }
-            FolderLayer { scale: root.scale; fill: #87a9d3; inset: 4; top-edge: 20; tilt: 20deg * root.opening; }
-            FolderLayer { scale: root.scale; fill: #c3d9f5; inset: 4; top-edge: 20; tilt: 30deg * root.opening; }
-            FolderLayer { scale: root.scale; fill: #edf6ff; inset: 4; top-edge: 20; tilt: 38deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #5b45b8; back-tab: true; }
+            FolderLayer { scale: root.scale; fill: #a99be6; inset: 4; top-edge: 20; tilt: 20deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #d3cbf6; inset: 4; top-edge: 20; tilt: 30deg * root.opening; }
+            FolderLayer { scale: root.scale; fill: #f4f1ff; inset: 4; top-edge: 20; tilt: 38deg * root.opening; }
             FolderLayer {
                 scale: root.scale;
-                fill: @linear-gradient(0deg, #4489de.mix(#285698, root.opening), #9cdcff);
+                fill: @linear-gradient(0deg, #8b70f0.mix(#5b45b8, root.opening), #bda8ff);
                 front-tab: true;
                 top-edge: 20;
                 tilt: 46deg * root.opening;

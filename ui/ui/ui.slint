@@ -13,72 +13,95 @@ import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { UiverseFolderCard } from "uiverse-folder-card.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 
-import { Button, ChromeSurface, EntryIcon, SatinBackdrop, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
+import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 import { WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
-component HomeFolder inherits Button {
+component HomeCard inherits Button {
     in property <color> tone;
     in property <string> symbol;
-    in property <bool> collection;
-    if collection: Rectangle {
-        x: root.dense ? 8px : 16px; y: (parent.height - self.height) / 2 - root.lift;
-        width: 36px; height: 36px; border-radius: 9px;
-        background: Theme.high-contrast ? Theme.canvas : root.tone.with-alpha(0.20);
-        Path {
-            width: 19px; height: 19px; x: 8px; y: 8px;
-            viewbox-width: 16; viewbox-height: 16;
-            stroke-width: 1.3px; fill: transparent;
-            stroke: Theme.high-contrast ? Theme.ink : Theme.dark ? root.tone.brighter(0.85) : root.tone.darker(0.28);
-            commands: root.symbol;
-        }
-    }
+    in property <string> note;
     fill-width: true;
     horizontal-stretch: 1;
     min-height: 0px;
-    property <bool> dense: self.height < 58px || self.width < 170px;
-    property <length> lift: self.hovered && !Theme.reduce-motion && !Theme.high-contrast ? 2px : 0px;
-    animate lift { duration: Theme.reduce-motion ? 0ms : 155ms; easing: ease-out; }
     hide-caption: true;
-    border-radius: 13px;
-    if !Theme.high-contrast: Rectangle {
-        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
-        border-radius: 12px;
-        background: root.tone.with-alpha(root.hovered ? 0.22 : Theme.dark ? 0.11 : 0.075);
-        animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
-        Rectangle {
-            x: 11px; y: 0px; height: 1px; width: parent.width - 22px;
-            background: @linear-gradient(90deg, transparent, white.with-alpha(0.24), transparent);
-        }
-    }
-    if !collection: Path {
-        x: root.dense ? 8px : 16px; y: (parent.height - self.height) / 2 - root.lift;
-        width: 40px; height: 34px;
-        viewbox-width: 40; viewbox-height: 34;
-        commands: "M 0 6 Q 0 2 4 2 H 14 L 19 7 H 36 Q 40 7 40 11 V 28 Q 40 32 36 32 H 4 Q 0 32 0 28 Z";
-        fill: Theme.high-contrast ? Theme.ink : root.tone.darker(0.28);
-    }
-    if !collection: Rectangle {
-        x: root.dense ? 8px : 16px; y: (parent.height - 34px) / 2 + 10px - root.lift;
-        width: 40px; height: 22px; border-radius: 4px;
-        border-width: 1px; border-color: Theme.high-contrast ? transparent : #ffffff55;
-        drop-shadow-blur: 9px; drop-shadow-offset-y: 3px;
-        drop-shadow-color: Theme.high-contrast ? transparent : root.tone.with-alpha(0.24);
-        background: Theme.high-contrast ? Theme.ink : @linear-gradient(170deg, root.tone.brighter(0.12), root.tone.darker(0.22));
+    border-radius: 10px;
+    property <bool> dense: self.height < 58px || self.width < 170px;
+    property <bool> large: !dense && self.height >= 104px * Theme.text-scale;
+    property <length> chip: dense ? 30px : large ? 48px : 40px;
+    border-color: self.keyboard-focus ? Theme.accent : Theme.high-contrast ? Theme.line : self.hovered ? tone.with-alpha(0.6) : Theme.rim;
+    property <bool> show-arrow: !dense && self.width >= 250px * Theme.text-scale;
+    property <bool> show-note: note != "" && !dense && self.height >= 62px * Theme.text-scale;
+    Rectangle {
+        x: root.dense ? 10px : root.large ? 20px : 16px; y: (parent.height - self.height) / 2;
+        width: root.chip; height: root.chip; border-radius: 9px;
+        background: Theme.high-contrast ? Theme.canvas : root.tone.with-alpha(Theme.dark ? 0.16 : 0.12);
         Path {
-            x: 12px; y: 3px; width: 16px; height: 16px;
+            width: root.large ? 21px : 18px; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             viewbox-width: 16; viewbox-height: 16;
-            commands: root.symbol; stroke: Theme.high-contrast ? Theme.canvas : white;
-            stroke-width: 1.5px; fill: transparent;
+            stroke-width: 1.4px; fill: transparent; stroke: root.tone;
+            commands: root.symbol;
         }
     }
     Text {
-        x: root.dense ? 54px : 70px; width: max(0px, parent.width - self.x - 6px); height: parent.height;
-        text: root.text; color: Theme.ink; font-size: (root.dense ? 12px : 14px) * Theme.text-scale;
+        x: root.dense ? 50px : root.large ? 86px : 72px; width: max(0px, parent.width - self.x - (root.show-arrow ? 38px : 8px));
+        y: root.show-note ? parent.height / 2 - self.height : 0px;
+        height: root.show-note ? 21px * Theme.text-scale : parent.height;
+        text: root.text; color: Theme.ink; font-size: (root.dense ? 13px : root.large ? 15px : 14px) * Theme.text-scale;
         font-weight: 600; vertical-alignment: center; overflow: elide;
         accessible-role: none;
     }
+    if show-arrow: Glyph {
+        x: parent.width - self.width - 16px; y: (parent.height - self.height) / 2;
+        commands: "M 3 8 H 13 M 9 4 L 13 8 L 9 12"; tint: root.tone;
+        opacity: root.hovered || root.keyboard-focus ? 1 : 0;
+        animate opacity { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 120ms; }
+    }
+    if show-note: Text {
+        x: root.large ? 86px : 72px; width: max(0px, parent.width - self.x - (root.show-arrow ? 38px : 8px));
+        y: parent.height / 2; height: 19px * Theme.text-scale;
+        text: root.note; color: Theme.muted; font-size: (root.large ? 13px : 12px) * Theme.text-scale;
+        vertical-alignment: center; overflow: elide;
+        accessible-role: none;
+    }
+}
+
+component SearchExample inherits Button {
+    in property <string> note;
+    property <length> lead: self.width >= 270px * Theme.text-scale ? 38px : 10px;
+    accessible-name: "Search for " + self.text + ". " + note;
+    quiet: true; hide-caption: true; fill-width: true;
+    min-height: 0px;
+    Text {
+        x: root.lead; width: max(0px, parent.width - self.x - 28px);
+        y: parent.height / 2 - self.height; height: 19px * Theme.text-scale;
+        text: root.text; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    Text {
+        x: root.lead; width: max(0px, parent.width - self.x - 28px);
+        y: parent.height / 2; height: 17px * Theme.text-scale;
+        text: root.note; color: Theme.muted; font-size: 12px * Theme.text-scale;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    if root.lead > 10px: Glyph {
+        x: 10px; y: (parent.height - self.height) / 2;
+        commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15"; tint: Theme.muted;
+    }
+    Glyph {
+        x: parent.width - 26px; y: (parent.height - self.height) / 2;
+        commands: "M 6 3 L 11 8 L 6 13";
+        tint: root.hovered || root.keyboard-focus ? Theme.accent : Theme.muted;
+    }
+}
+
+component KeyTip inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> action;
+    spacing: 6px;
+    ShortcutKey { text: root.key; }
+    Text { text: root.action; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
 }
 
 component SearchInput inherits UiverseInputSurface {
@@ -87,7 +110,7 @@ component SearchInput inherits UiverseInputSurface {
     callback edited();
     callback key-pressed(KeyEvent) -> EventResult;
 
-    height: max(36px, 32px * Theme.text-scale);
+    height: max(40px, 34px * Theme.text-scale);
     min-width: 0px;
     preferred-width: 600px;
     horizontal-stretch: 1;
@@ -227,7 +250,8 @@ component SearchField inherits Rectangle {
     min-width: 80px;
     min-height: max(32px, 30px * Theme.text-scale);
     horizontal-stretch: 1;
-    border-radius: 4px;
+    border-radius: 7px;
+    background: Theme.control;
     border-width: field.has-focus ? 2px : 1px;
     border-color: field.has-focus ? Theme.accent : Theme.line;
     forward-focus: field;
@@ -563,9 +587,11 @@ export component SearchBar inherits VelocityWindow {
     property <string> query;
     out property <string> query-text: query;
     property <int> selected: -1;
-    property <length> row-height: (wide ? 35px : 42px) * Theme.text-scale;
+    property <length> row-height: (wide ? 38px : 42px) * Theme.text-scale;
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
+    property <bool> roomy: search-width >= 860px * Theme.text-scale;
+    property <bool> hint-in-footer: wide && show-shortcuts && !shortcut-open && !has-selection && hotkey-hint != "" && coverage != "";
     callback toggle-compact();
     changed browsing => {
         file-menu-open = false;
@@ -860,7 +886,7 @@ export component SearchBar inherits VelocityWindow {
     HorizontalLayout {
         visible: !root.detached;
         x: root.sidebar-space; y: 0px; width: root.width - self.x; height: root.header-height;
-        padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px; spacing: 7px;
+        padding-left: 10px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px; spacing: 7px;
         Rectangle {
             width: 32px;
             VelocityMark {
@@ -871,7 +897,7 @@ export component SearchBar inherits VelocityWindow {
         Rectangle {
             min-width: 0px; horizontal-stretch: 1;
             if root.browsing: Button {
-                width: parent.width; height: parent.height;
+                y: (parent.height - self.height) / 2; width: parent.width; height: input.height;
                 text: "Search all indexed files"; fill-width: true; horizontal-stretch: 1;
                 align-left: true;
                 glyph: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
@@ -972,13 +998,21 @@ export component SearchBar inherits VelocityWindow {
 
             HorizontalLayout {
                 spacing: 5px;
-                for label[index] in (launcher-view ? [] : ["All", "Files", "Folders"]): Button {
-                    text: label;
-                    filter: true; compact: true;
-                    active: result-filter == index;
-                    clicked => { filter-requested(index); input.focus-input(); }
+                if !launcher-view: Rectangle {
+                    horizontal-stretch: 0;
+                    background: Theme.surface; border-radius: 9px; border-width: 1px; border-color: Theme.rim;
+                    HorizontalLayout {
+                        padding: 2px; spacing: 2px;
+                        for label[index] in ["All", "Files", "Folders"]: Button {
+                            text: label; inset: 11px;
+                            filter: true; compact: true;
+                            active: result-filter == index;
+                            clicked => { filter-requested(index); input.focus-input(); }
+                        }
+                    }
                 }
                 if native-backend && !needs-folder && !launcher-view: Button {
+                    glyph: root.roomy ? "M 1 3 H 15 M 4 8 H 12 M 6.5 13 H 9.5" : "";
                     text: active-filter-count == 0 ? "Filters" : "Filters (" + active-filter-count + ")";
                     filter: true; compact: true; active: filters-open || active-filter-count > 0;
                     clicked => {
@@ -990,14 +1024,21 @@ export component SearchBar inherits VelocityWindow {
                     }
                 }
                 Text {
-                    text: searching ? "Searching…" : table.header-height == 0px ? result-summary : "";
+                    text: searching ? "Searching…" : table.header-height == 0px && !quick-view && !launcher-view ? result-summary : "";
                     color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
                     horizontal-stretch: 1; overflow: elide;
                     accessible-live-region: polite;
                 }
-                Button { text: "Archives"; accessible-name: "Search archive members"; quiet: true; compact: true; clicked => { search-archive-members(); } }
-                if wide: Button { text: "Find in files"; quiet: true; compact: true; clicked => { find-in-files(); } }
+                Button {
+                    text: root.roomy ? "Search archives" : "Archives"; accessible-name: "Search archive members"; quiet: true; compact: true;
+                    glyph: root.roomy ? "M 1 2 H 15 V 5 H 1 Z M 2 5 V 14 H 14 V 5 M 6 8 H 10" : "";
+                    clicked => { search-archive-members(); } }
+                if wide: Button {
+                    text: "Find in files"; quiet: true; compact: true;
+                    glyph: root.roomy ? "M 9 15 H 3 V 1 H 9 L 13 5 V 7 M 9 1 V 5 H 13 M 14 11 A 2.5 2.5 0 1 1 9 11 A 2.5 2.5 0 1 1 14 11 M 13.3 13 L 15.5 15.2" : "";
+                    clicked => { find-in-files(); } }
                 if native-backend && !needs-folder && !launcher-view: Button {
+                    glyph: root.roomy ? "M 3 1 H 13 V 15 L 8 11 L 3 15 Z" : "";
                     text: wide ? "Saved searches" : "Saved";
                     accessible-name: "Saved searches"; filter: true; compact: true; active: show-saved-panel;
                     clicked => {
@@ -1088,7 +1129,7 @@ export component SearchBar inherits VelocityWindow {
                                     Button { text: "‹"; accessible-name: "Previous month"; quiet: true; clicked => { calendar-move-month(-1); } }
                                     Text {
                                         text: calendar-month; color: Theme.ink;
-                                        font-size: 15px * Theme.text-scale; font-weight: 650;
+                                        font-size: 15px * Theme.text-scale; font-weight: 600;
                                         horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center;
                                         accessible-live-region: polite;
                                     }
@@ -1233,17 +1274,15 @@ export component SearchBar inherits VelocityWindow {
                     property <length> available-width;
                     changed height => { available-height = self.height; }
                     changed width => { available-width = self.width; }
-                    property <length> header-height: search-results.length > 0 && !quick-view && !launcher-view ? 26px * Theme.text-scale : 0px;
-                    background: Theme.glass;
+                    property <length> header-height: search-results.length > 0 && !quick-view && !launcher-view ? 30px * Theme.text-scale : 0px;
+                    background: Theme.surface;
                     horizontal-stretch: 1;
-                    border-radius: 17px; clip: true;
+                    border-radius: 12px; clip: true;
                     border-width: 1px;
                     border-color: Theme.rim;
-                    drop-shadow-color: Theme.shadow;
-                    drop-shadow-blur: 16px; drop-shadow-offset-y: 5px;
                     if table.header-height > 0px: Rectangle {
-                        x: 0px; y: 0px; width: parent.width; height: table.header-height;
-                        background: Theme.chrome.with-alpha(Theme.high-contrast ? 1 : 0.80);
+                        x: 1px; y: 1px; width: parent.width - 2px; height: table.header-height - 1px;
+                        background: Theme.chrome; border-top-left-radius: 11px; border-top-right-radius: 11px;
                         Text { x: 38px; text: "Name"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         if wide: Text { x: 50px + table.name-column; text: "Location"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         Text {
@@ -1252,7 +1291,6 @@ export component SearchBar inherits VelocityWindow {
                             font-size: 11px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
                             overflow: elide; accessible-live-region: polite;
                         }
-                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.divider; }
                         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.divider; }
                     }
                     result-keys := FocusScope {
@@ -1295,7 +1333,7 @@ export component SearchBar inherits VelocityWindow {
                                         width: wide ? table.name-column : parent.width;
                                         height: wide && item.match_note == "" ? parent.height : 20px * Theme.text-scale;
                                         y: wide ? 0px : 2px;
-                                        text: item.name; color: selected == index ? Theme.selection-ink : Theme.ink; font-weight: selected == index ? 650 : 500;
+                                        text: item.name; color: selected == index ? Theme.selection-ink : Theme.ink; font-weight: selected == index ? 600 : 500;
                                         font-size: 13px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
                                     if item.suggested && index < suggestion-highlights.length: Rectangle {
@@ -1348,50 +1386,67 @@ export component SearchBar inherits VelocityWindow {
                     }
                     VerticalLayout {
                         visible: quick-view && !(filters-open && filter-kind == "modified" && calendar-open);
-                        width: parent.width; height: parent.height;
-                        padding: table.available-width > 600px && table.available-height > 360px ? 22px : 10px;
+                        // Tall windows fill the space under the cards with two panels.
+                        property <bool> roomy-home: table.available-height >= 540px * Theme.text-scale && table.available-width >= 760px * Theme.text-scale;
+                        // Padding, heading, quick searches and gaps around the cards and panels.
+                        property <length> home-chrome: 48px + 126px * Theme.text-scale;
+                        property <length> panel-height: min(440px * Theme.text-scale, table.available-height - folders.grid-height - home-chrome);
+                        width: min(parent.width, 1720px * Theme.text-scale); x: (parent.width - self.width) / 2; height: parent.height;
+                        padding: table.available-width > 600px && table.available-height > 360px ? 24px : 10px;
                         spacing: table.available-height > 360px ? 12px : 6px;
-                        alignment: start;
-                        Text {
+                        alignment: roomy-home ? LayoutAlignment.center : LayoutAlignment.start;
+                        if roomy-home: VerticalLayout {
+                            height: 60px * Theme.text-scale; spacing: 2px;
+                            Text {
+                                text: "What are you looking for?"; color: Theme.ink;
+                                font-size: 26px * Theme.text-scale; font-weight: 700; letter-spacing: -0.3px;
+                                accessible-role: text;
+                            }
+                            Text {
+                                text: "Type a name above, or start with a kind of file."; color: Theme.muted;
+                                font-size: 14px * Theme.text-scale; overflow: elide;
+                            }
+                        }
+                        if !roomy-home: Text {
                             text: root.sidebar-space > 0px ? "Search by type" : "Quick access"; color: Theme.ink;
-                            font-size: (table.available-height > 360px ? 21px : 16px) * Theme.text-scale; font-weight: 650;
+                            font-size: (table.available-height > 360px ? 20px : 16px) * Theme.text-scale; font-weight: 600;
                         }
                         folders := ScrollView {
                             property <int> columns: table.available-width >= 555px * Theme.text-scale ? 3 :
                                 table.available-width >= 340px * Theme.text-scale ? 2 : 1;
                             property <length> gap: table.available-height > 360px ? 12px : 7px;
-                            property <length> reserved: (table.available-height > 380px * Theme.text-scale ? 186px : 100px)
+                            property <length> reserved: (table.available-height > 380px * Theme.text-scale ? 222px : 100px)
                                 * Theme.text-scale + (quick-items.length > 0 ? 74px * Theme.text-scale : 0px);
                             property <length> room: max(50px, table.available-height - reserved);
-                            property <length> tile-height: clamp((room + gap) / (6 / columns) - gap,
-                                44px * Theme.text-scale, 88px * Theme.text-scale);
+                            property <length> tile-height: roomy-home ?
+                                clamp((table.available-height - home-chrome - 380px * Theme.text-scale - gap) / 2, 80px * Theme.text-scale, 120px * Theme.text-scale) :
+                                clamp((room + gap) / (6 / columns) - gap, 44px * Theme.text-scale, 88px * Theme.text-scale);
                             property <length> tile-width: max(0px, (self.visible-width - (columns - 1) * gap) / columns);
                             property <length> grid-height: (tile-height + gap) * (6 / columns) - gap;
-                            height: min(grid-height, room);
+                            height: roomy-home ? grid-height : min(grid-height, room);
                             content-height: grid-height;
                             content-width: self.visible-width;
                             for folder[index] in (root.sidebar-space > 0px ? [
-                                { name: "Documents", tone: #438cd4, symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 8 H 11 M 5 11 H 9" },
-                                { name: "Images", tone: #209c8b, symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12" },
-                                { name: "PDFs", tone: #d05963, symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 12 Q 9 2 8 7 Q 7 10 11 11 L 5 12" },
-                                { name: "Videos", tone: #9063c9, symbol: "M 1 2 H 15 V 14 H 1 Z M 6 5 L 11 8 L 6 11 Z" },
-                                { name: "Audio", tone: #b57538, symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10" },
-                                { name: "Archives", tone: #488d9e, symbol: "M 1 2 H 15 V 5 H 1 Z M 2 5 V 14 H 14 V 5 M 6 8 H 10" }
+                                { name: "Documents", note: "Word, text and Markdown", tone: Theme.document, symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 8 H 11 M 5 11 H 9" },
+                                { name: "Images", note: "PNG, JPEG, WebP and GIF", tone: Theme.picture, symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12" },
+                                { name: "PDFs", note: "Reports, forms and books", tone: Theme.danger, symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 12 Q 9 2 8 7 Q 7 10 11 11 L 5 12" },
+                                { name: "Videos", note: "MP4, MKV, MOV and WebM", tone: Theme.media, symbol: "M 1 2 H 15 V 14 H 1 Z M 6 5 L 11 8 L 6 11 Z" },
+                                { name: "Audio", note: "MP3, WAV, FLAC and M4A", tone: Theme.folder, symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10" },
+                                { name: "Archives", note: "ZIP, 7z, RAR and TAR", tone: Theme.icon, symbol: "M 1 2 H 15 V 5 H 1 Z M 2 5 V 14 H 14 V 5 M 6 8 H 10" }
                             ] : [
-                                { name: "Desktop", tone: #247ace, symbol: "M 1 2 H 15 V 11 H 1 Z M 8 11 V 14 M 4 14 H 12" },
-                                { name: "Downloads", tone: #079880, symbol: "M 8 1 V 11 M 3 6 L 8 11 L 13 6 M 2 14 H 14" },
-                                { name: "Documents", tone: #5976be, symbol: "M 3 1 H 13 V 15 H 3 Z M 5 5 H 11 M 5 8 H 11 M 5 11 H 9" },
-                                { name: "Pictures", tone: #1486b9, symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12" },
-                                { name: "Music", tone: #d15b49, symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10" },
-                                { name: "Videos", tone: #8658c9, symbol: "M 4 2 L 14 8 L 4 14 Z" }
-                            ]): HomeFolder {
-                                collection: root.sidebar-space > 0px;
+                                { name: "Desktop", note: "", tone: Theme.icon, symbol: "M 1 2 H 15 V 11 H 1 Z M 8 11 V 14 M 4 14 H 12" },
+                                { name: "Downloads", note: "", tone: Theme.icon, symbol: "M 8 1 V 11 M 3 6 L 8 11 L 13 6 M 2 14 H 14" },
+                                { name: "Documents", note: "", tone: Theme.document, symbol: "M 3 1 H 13 V 15 H 3 Z M 5 5 H 11 M 5 8 H 11 M 5 11 H 9" },
+                                { name: "Pictures", note: "", tone: Theme.picture, symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12" },
+                                { name: "Music", note: "", tone: Theme.folder, symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10" },
+                                { name: "Videos", note: "", tone: Theme.media, symbol: "M 4 2 L 14 8 L 4 14 Z" }
+                            ]): HomeCard {
                                 x: mod(index, folders.columns) * (folders.tile-width + folders.gap);
                                 y: floor(index / folders.columns) * (folders.tile-height + folders.gap);
                                 width: folders.tile-width; height: folders.tile-height;
-                                text: folder.name; tone: folder.tone; symbol: folder.symbol;
+                                text: folder.name; note: folder.note; tone: folder.tone; symbol: folder.symbol;
                                 clicked => {
-                                    if self.collection {
+                                    if root.sidebar-space > 0px {
                                         restore-search("ext:" + ["doc;docx;odt;txt;md", "jpg;jpeg;png;webp;gif;bmp", "pdf", "mp4;mkv;mov;webm;avi", "mp3;wav;flac;ogg;m4a", "zip;7z;rar;tar;gz"][index], 0);
                                     } else { open-home-folder(folder.name); }
                                 }
@@ -1408,59 +1463,148 @@ export component SearchBar inherits VelocityWindow {
                         if table.available-height > 380px * Theme.text-scale && table.available-width > 235px * Theme.text-scale: HorizontalLayout {
                             spacing: 8px; alignment: start;
                             Button {
-                                text: "Latest PDF in Downloads"; quiet: true;
+                                text: "Latest PDF in Downloads";
                                 glyph: "M 8 1 A 7 7 0 1 1 7.99 1 M 8 4 V 8 L 11 10";
                                 clicked => { restore-search("latest PDF in Downloads", 0); }
                             }
                             if table.available-width > 465px * Theme.text-scale: Button {
-                                text: "Modified today"; quiet: true;
+                                text: "Modified today";
                                 glyph: "M 2 3 H 14 V 14 H 2 Z M 2 7 H 14 M 5 1 V 5 M 11 1 V 5";
                                 clicked => { submit-filter("modified", "today"); }
                             }
                         }
-                        if table.available-height > 360px * Theme.text-scale: Rectangle { height: 1px; background: Theme.rim; }
-                        if quick-items.length > 0 && table.available-height > 410px * Theme.text-scale: Text {
-                            text: "Pinned and recent"; color: Theme.ink; font-size: 15px * Theme.text-scale; font-weight: 600;
-                        }
+                        if table.available-height > 360px * Theme.text-scale && !roomy-home: Rectangle { height: 1px; background: Theme.divider; }
                         HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: true; enabled: history-writable; clicked => { recent-action(true); } }
-                            Button {
-                                text: launcher-enabled ? "Launcher" : "Enable app launcher";
-                                quiet: true; enabled: history-writable;
-                                clicked => {
-                                    if launcher-enabled { restore-search(">", result-filter); }
-                                    else { launcher-setting(true); }
+                            spacing: folders.gap; vertical-stretch: 1;
+                            Rectangle {
+                                horizontal-stretch: 2; min-width: 0px; preferred-width: 0px;
+                                border-radius: 10px; border-width: roomy-home ? 1px : 0px; border-color: Theme.rim;
+                                VerticalLayout {
+                                    property <bool> empty-panel: roomy-home && quick-items.length == 0;
+                                    padding: roomy-home ? 12px : 0px; padding-left: roomy-home ? 16px : 0px;
+                                    spacing: table.available-height > 360px ? 12px : 6px;
+                                    alignment: roomy-home ? LayoutAlignment.stretch : LayoutAlignment.start;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        if table.available-width > 600px * Theme.text-scale: Text {
+                                            text: "Pinned and recent"; color: Theme.ink; font-size: 15px * Theme.text-scale; font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        if table.available-width > 600px * Theme.text-scale: Rectangle { horizontal-stretch: 1; }
+                                        if recent-enabled && table.available-width > 600px * Theme.text-scale: Button { text: "Clear recents"; quiet: true; compact: true; enabled: history-writable; clicked => { recent-action(false); } }
+                                        if recent-enabled || !empty-panel: Button { text: recent-enabled ? "Turn off recents" : "Enable recents"; quiet: true; compact: true; enabled: history-writable; clicked => { recent-action(true); } }
+                                        Button {
+                                            text: launcher-enabled ? "Launcher" : "Enable app launcher";
+                                            quiet: true; compact: true; enabled: history-writable;
+                                            clicked => {
+                                                if launcher-enabled { restore-search(">", result-filter); }
+                                                else { launcher-setting(true); }
+                                            }
+                                        }
+                                        if table.available-width <= 600px * Theme.text-scale: Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if recent-enabled && table.available-width <= 600px * Theme.text-scale: HorizontalLayout {
+                                        alignment: start;
+                                        Button { text: "Clear recents"; quiet: true; compact: true; enabled: history-writable; clicked => { recent-action(false); } }
+                                    }
+                                    if empty-panel: VerticalLayout {
+                                        vertical-stretch: 1; alignment: center; spacing: 6px;
+                                        if panel-height >= 250px * Theme.text-scale: HorizontalLayout {
+                                            alignment: center; padding-bottom: 6px;
+                                            Rectangle {
+                                                width: 44px; height: 44px; border-radius: 22px;
+                                                background: Theme.high-contrast ? Theme.canvas : Theme.selection;
+                                                Glyph {
+                                                    width: 20px; height: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                    commands: "M 8 1 A 7 7 0 1 1 7.99 1 M 8 4 V 8 L 11 10"; tint: Theme.accent;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: recent-enabled ? "Nothing here yet" : "Pick up where you left off";
+                                            color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600;
+                                            horizontal-alignment: center; overflow: elide;
+                                        }
+                                        Text {
+                                            text: recent-enabled ? "Files you open from Velocity will appear here. You can also pin a folder from any search result." :
+                                                "Show files you open here, or pin a folder from any search result.";
+                                            color: Theme.muted; font-size: 13px * Theme.text-scale; wrap: word-wrap; horizontal-alignment: center;
+                                        }
+                                        if !recent-enabled: HorizontalLayout {
+                                            alignment: center; padding-top: 8px;
+                                            Button { text: "Enable recents"; primary: true; enabled: history-writable; clicked => { recent-action(true); } }
+                                        }
+                                    }
+                                    if quick-items.length == 0 && !roomy-home && table.available-height > 460px * Theme.text-scale: Text {
+                                        text: recent-enabled ? "Files you open from Velocity will appear here." :
+                                            "Enable recents to list files you open here, or pin a folder from any search result.";
+                                        color: Theme.muted; font-size: 13px * Theme.text-scale; wrap: word-wrap;
+                                    }
+                                    quick-list := ListView {
+                                        vertical-stretch: 1;
+                                        min-height: 0px;
+                                        // The start-aligned layout gives a ListView no height of its own.
+                                        preferred-height: quick-items.length * 34px * Theme.text-scale;
+                                        max-height: quick-items.length == 0 ? 0px : 10000px;
+                                        accessible-role: list; accessible-label: "Pinned folders and recent files";
+                                        for item[index] in quick-items: HorizontalLayout {
+                                            height: 34px * Theme.text-scale;
+                                            padding-top: 1px; padding-bottom: 1px;
+                                            spacing: 10px;
+                                            Button {
+                                                text: item.label; active: quick-selected == index;
+                                                quiet: true; align-left: true; fill-width: true;
+                                                glyph: item.pinned ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" : "M 8 1 A 7 7 0 1 1 7.99 1 M 8 4 V 8 L 11 10";
+                                                width: clamp(quick-list.visible-width * 0.36, 112px, 320px);
+                                                accessible-name: (item.pinned ? "Pinned folder " : "Recent file ") + item.path;
+                                                clicked => { quick-action(index, false); }
+                                            }
+                                            Text {
+                                                text: item.path; horizontal-stretch: 1; overflow: elide;
+                                                vertical-alignment: center; font-size: 12px * Theme.text-scale; color: Theme.muted;
+                                            }
+                                            if item.pinned: Button {
+                                                text: "Unpin"; accessible-name: "Unpin " + item.label; quiet: true; compact: true;
+                                                clicked => { quick-action(index, true); }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            if recent-enabled && wide: Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
-                        }
-                        if recent-enabled && !wide: HorizontalLayout {
-                            alignment: start;
-                            Button { text: "Clear recents"; quiet: true; enabled: history-writable; clicked => { recent-action(false); } }
-                        }
-                        quick-list := ListView {
-                            vertical-stretch: 1;
-                            min-height: 0px;
-                            max-height: quick-items.length == 0 ? 0px : 10000px;
-                            accessible-role: list; accessible-label: "Pinned folders and recent files";
-                            for item[index] in quick-items: HorizontalLayout {
-                                height: 34px * Theme.text-scale;
-                                spacing: 5px;
-                                Button {
-                                    text: item.label; active: quick-selected == index;
-                                    min-width: 112px; preferred-width: 200px;
-                                    accessible-name: (item.pinned ? "Pinned folder " : "Recent file ") + item.path;
-                                    clicked => { quick-action(index, false); }
-                                }
-                                Text {
-                                    text: item.path; horizontal-stretch: 1; overflow: elide;
-                                    vertical-alignment: center; font-size: 12px * Theme.text-scale; color: Theme.muted;
-                                }
-                                if item.pinned: Button {
-                                    text: "Unpin"; accessible-name: "Unpin " + item.label;
-                                    clicked => { quick-action(index, true); }
+                            if roomy-home: Rectangle {
+                                // Same width as one card, so the panels line up with the grid above.
+                                width: folders.tile-width; height: panel-height;
+                                border-radius: 10px; border-width: 1px; border-color: Theme.rim;
+                                VerticalLayout {
+                                    padding: 8px; padding-top: 12px; padding-bottom: 12px; spacing: 2px;
+                                    HorizontalLayout {
+                                        padding-left: 10px; padding-bottom: 6px;
+                                        Text {
+                                            text: "Try a search"; color: Theme.ink; font-size: 15px * Theme.text-scale; font-weight: 600;
+                                            min-height: 28px; vertical-alignment: center;
+                                        }
+                                    }
+                                    for example[index] in [
+                                        { query: "PDFs in Downloads modified today", note: "Describe it in plain words" },
+                                        { query: "ext:pdf;docx report", note: "Several file formats at once" },
+                                        { query: "folder: project", note: "Folders only" },
+                                        { query: "\"meeting notes\"", note: "An exact phrase" },
+                                        { query: "ext:pdf exclude:draft", note: "Leave out names you don't want" }
+                                    ]: SearchExample {
+                                        property <length> room: panel-height - 100px * Theme.text-scale;
+                                        property <bool> fits: (index + 1) * 46px * Theme.text-scale <= room;
+                                        visible: fits; enabled: fits;
+                                        height: fits ? clamp(room / 5 - 2px, 44px * Theme.text-scale, 58px * Theme.text-scale) : 0px;
+                                        text: example.query; note: example.note;
+                                        clicked => { restore-search(example.query, 0); }
+                                    }
+                                    Rectangle { vertical-stretch: 1; }
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 14px; alignment: start;
+                                        KeyTip { key: "Space"; action: "Preview"; }
+                                        KeyTip { key: "Enter"; action: "Open"; }
+                                        if folders.tile-width > 330px * Theme.text-scale: KeyTip { key: "Esc"; action: "Hide"; }
+                                    }
                                 }
                             }
                         }
@@ -1526,7 +1670,7 @@ export component SearchBar inherits VelocityWindow {
                                 "No matching files or folders.";
                             color: failed ? Theme.danger : needs-folder ? Theme.ink : Theme.muted;
                             accessible-live-region: polite;
-                            font-weight: needs-folder ? 650 : 400;
+                            font-weight: needs-folder ? 600 : 400;
                             font-size: (needs-folder ? 19px : 13px) * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if needs-folder && !latest-pdf && table.available-height > 275px * Theme.text-scale: Text {
@@ -1576,7 +1720,7 @@ export component SearchBar inherits VelocityWindow {
                     forward-focus: sidebar-keys;
                     Rectangle {
                         x: (parent.width - self.width) / 2;
-                        width: 1px; height: parent.height; background: Theme.line;
+                        width: 1px; height: parent.height; background: transparent;
                     }
                     Rectangle {
                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
@@ -1614,7 +1758,8 @@ export component SearchBar inherits VelocityWindow {
                     min-width: wide ? saved-panel-size : 0px;
                     max-width: wide ? saved-panel-size : 10000px;
                     horizontal-stretch: wide ? 0 : 1;
-                    background: Theme.canvas;
+                    background: Theme.surface;
+                    border-radius: 12px; border-width: 1px; border-color: Theme.rim;
                     clip: true;
                     VerticalLayout {
                         width: parent.width; height: parent.height;
@@ -1624,7 +1769,7 @@ export component SearchBar inherits VelocityWindow {
                             spacing: 6px;
                             Text {
                                 text: "Saved searches"; color: Theme.ink;
-                                font-size: 15px * Theme.text-scale; font-weight: 650;
+                                font-size: 15px * Theme.text-scale; font-weight: 600;
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
                             Button { text: "Close"; accessible-name: "Close saved searches"; quiet: true; clicked => { close-saved-panel(); } }
@@ -1661,8 +1806,8 @@ export component SearchBar inherits VelocityWindow {
                                 spacing: 6px;
                                 Rectangle {
                                     min-width: 0px; horizontal-stretch: 1;
-                                    border-radius: 4px;
-                                    background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : Theme.surface;
+                                    border-radius: 7px;
+                                    background: saved-hit.has-hover || saved-keys.has-focus ? Theme.hover : transparent;
                                     border-width: saved-keys.has-focus ? 2px : 0px;
                                     border-color: Theme.accent;
                                     accessible-role: button;
@@ -1675,7 +1820,7 @@ export component SearchBar inherits VelocityWindow {
                                             min-width: 0px; horizontal-stretch: 1;
                                             Text {
                                                 text: item.title; color: Theme.ink; overflow: elide;
-                                                font-size: 13px * Theme.text-scale; font-weight: 650;
+                                                font-size: 13px * Theme.text-scale; font-weight: 600;
                                                 accessible-role: none;
                                             }
                                             Text {
@@ -1714,11 +1859,11 @@ export component SearchBar inherits VelocityWindow {
                 if wide && has-selection && !show-saved-panel: Rectangle {
                     width: inspector-size;
                     background: Theme.surface;
+                    border-radius: 12px; border-width: 1px; border-color: Theme.rim;
                     clip: true;
-                    Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.line; }
                     VerticalLayout {
-                        padding: 10px; spacing: 7px;
-                        Text { text: detail.name; font-size: 16px * Theme.text-scale; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
+                        padding: 14px; spacing: 7px;
+                        Text { text: detail.name; font-size: 16px * Theme.text-scale; font-weight: 600; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
                         if detail.match_note != "": Text {
                             text: detail.match_note;
                             color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide;
@@ -1735,14 +1880,14 @@ export component SearchBar inherits VelocityWindow {
                             clicked => { details-requested(detail.id); input.focus-input(); }
                         }
                         HorizontalLayout {
-                            spacing: 4px; vertical-stretch: 0;
+                            spacing: 6px; vertical-stretch: 0; alignment: start;
                             if root.preview-enabled: Button {
                                 text: preview-docked ? "Hide preview" : "Show preview";
-                                quiet: true; compact: true; active: preview-docked;
+                                compact: true; active: preview-docked;
                                 clicked => { toggle-docked-preview(); }
                             }
                             if root.preview-enabled && preview-docked: Button {
-                                text: "Enlarge"; accessible-name: "Enlarge preview"; quiet: true; compact: true;
+                                text: "Enlarge"; accessible-name: "Enlarge preview"; compact: true;
                                 clicked => { open-preview(); }
                             }
                         }
@@ -1753,14 +1898,14 @@ export component SearchBar inherits VelocityWindow {
                         }
                         Rectangle { height: 1px; background: Theme.divider; }
                         HorizontalLayout {
-                            spacing: 4px; alignment: start;
-                            Button { text: "View full path"; compact: true; quiet: true; clicked => { open-path(); } }
-                            if detail.is_directory: Button { text: "Open in tab"; quiet: true; clicked => { browse-result(detail.id); } }
+                            spacing: 6px; alignment: start;
+                            Button { text: "View full path"; compact: true; clicked => { open-path(); } }
+                            if detail.is_directory: Button { text: "Open in tab"; compact: true; clicked => { browse-result(detail.id); } }
                         }
                         if native-backend: HorizontalLayout {
                             alignment: start; spacing: 6px;
-                            Button { text: "Search this folder"; compact: true; quiet: true; clicked => { scope-requested(detail.id); } }
-                            if history-writable: Button { text: "Pin folder"; quiet: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
+                            Button { text: "Search this folder"; compact: true; clicked => { scope-requested(detail.id); } }
+                            if history-writable: Button { text: "Pin folder"; compact: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
                         }
                         if !preview-docked: Rectangle { vertical-stretch: 1; }
                     }
@@ -1812,7 +1957,7 @@ export component SearchBar inherits VelocityWindow {
                     horizontal-stretch: 1;
                     background: Theme.surface;
                     border-color: path-value.has-focus ? Theme.accent : Theme.line;
-                    border-width: 1px;
+                    border-width: 1px; border-radius: 7px;
                     path-value := TextInput {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: revealed-path;
@@ -1833,7 +1978,7 @@ export component SearchBar inherits VelocityWindow {
                 Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
-            if (wide || !show-saved-panel) && (has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != "")): HorizontalLayout {
+            if (wide || !show-saved-panel) && (has-selection || (wide && show-shortcuts && !shortcut-open && hotkey-hint != "" && (!root.hint-in-footer || (status-text != "" && !searching && !failed)))): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: status-text != "" && !searching && !failed ? status-text : result-position;
@@ -1842,12 +1987,12 @@ export component SearchBar inherits VelocityWindow {
                     accessible-label: selection-announcement != "" && status-text == "" ? selection-announcement : self.text;
                     font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                 }
-                if wide && show-shortcuts && !has-selection && hotkey-hint != "": HorizontalLayout {
+                if wide && show-shortcuts && !has-selection && hotkey-hint != "" && !root.hint-in-footer: HorizontalLayout {
                     spacing: 5px;
                     VerticalLayout { alignment: center; ShortcutKey { text: hotkey-hint; } }
                     Text { text: "Show search"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                 }
-                if !has-selection || wide: Button { text: marked-count > 0 ? "Actions (" + marked-count + ")" : "Actions"; clicked => { show-commands(has-selection ? 1 : 0); } }
+                if (!has-selection && !root.hint-in-footer) || (has-selection && wide): Button { text: marked-count > 0 ? "Actions (" + marked-count + ")" : "Actions"; clicked => { show-commands(has-selection ? 1 : 0); } }
                 if has-selection && root.preview-enabled: Button { text: "Preview"; accessible-name: "Preview, Space"; clicked => { open-preview(); } }
                 if has-selection: Button {
                     text: wide ? "Open containing folder" : "Open location"; accessible-name: "Open containing folder";
@@ -1906,7 +2051,7 @@ export component SearchBar inherits VelocityWindow {
                     height: max(34px, 32px * Theme.text-scale);
                     spacing: 6px;
                     Text {
-                        text: "Search folders"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 650;
+                        text: "Search folders"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600;
                         vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
                     }
                     Button { text: "Add folder"; primary: true; enabled: !choosing-folder; clicked => { change-folder(-1); } }
@@ -1962,8 +2107,14 @@ export component SearchBar inherits VelocityWindow {
                     accessible-live-region: polite;
                     accessible-label: scope-announcement == "" ? coverage : scope-announcement;
                 }
+                if root.hint-in-footer && !folders-open: HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Show search"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; ShortcutKey { text: hotkey-hint; } }
+                }
+                if root.hint-in-footer: Button { text: marked-count > 0 ? "Actions (" + marked-count + ")" : "Actions"; quiet: true; compact: true; clicked => { show-commands(0); } }
                 if native-backend && !needs-folder && !folders-open: Button {
-                    text: "Manage folders"; quiet: true;
+                    text: "Manage folders"; quiet: true; compact: true;
                     clicked => { folders-open = true; }
                 }
                 if native-backend && folders-open: Button {
@@ -1982,7 +2133,7 @@ export component SearchBar inherits VelocityWindow {
     preview-overlay := Rectangle {
         visible: preview-open;
         width: root.width; height: root.height;
-        background: #0b111bcc;
+        background: Theme.scrim;
         TouchArea { clicked => { close-preview(); } }
         Rectangle {
             width: min(760px, parent.width - 28px);
@@ -1990,7 +2141,7 @@ export component SearchBar inherits VelocityWindow {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.surface;
-            border-width: 1px; border-color: Theme.line; border-radius: 8px;
+            border-width: 1px; border-color: Theme.line; border-radius: 14px;
             clip: true;
             accessible-role: groupbox;
             accessible-label: "File preview for " + detail.name;
@@ -2005,7 +2156,7 @@ export component SearchBar inherits VelocityWindow {
                         spacing: 8px;
                         Text {
                             text: detail.name; color: Theme.ink;
-                            font-size: 17px * Theme.text-scale; font-weight: 650;
+                            font-size: 17px * Theme.text-scale; font-weight: 600;
                             overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                         }
                         Button { text: "Close"; accessible-name: "Close preview"; quiet: true; clicked => { close-preview(); } }

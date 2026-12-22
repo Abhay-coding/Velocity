@@ -6,4 +6,4 @@ Quickfold shows one search in two movements. The **lime fold** is the keyboard s
 
 Use the [vector mark](../ui/assets/velocity.svg) for docs and other large placements. Use the [Windows icon](../ui/assets/velocity.ico) for Windows packaging. The in-app mark uses system colors in high-contrast mode.
 
-The glass theme uses violet for depth and lime for keyboard focus and primary actions. Light mode uses darker accents against pale panels. Windows high-contrast mode uses solid system colors.
+The app theme uses the two fold colors on near-black panels. Lime marks keyboard focus and primary actions, and violet marks selection. File types keep their own colors on icons only. Light mode uses violet for both roles because lime is unreadable on white. The in-app mark keeps its lime and violet folds in dark mode and uses ink and violet in light mode. Windows high-contrast mode uses solid system colors.

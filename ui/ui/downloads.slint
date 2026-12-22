@@ -25,7 +25,7 @@ export component DownloadsWindow inherits VelocityWindow {
     VerticalLayout {
         padding: 15px; spacing: 8px;
         HorizontalLayout {
-            Text { text: "Downloads reminders"; font-size: 20px; font-weight: 700; color: Theme.ink; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "Downloads reminders"; font-size: 20px; font-weight: 600; color: Theme.ink; horizontal-stretch: 1; vertical-alignment: center; }
             Button { text: watching ? "Pause watching" : "Watch Downloads"; primary: !watching; clicked => { toggle-monitor(); } }
         }
         Text { text: watching ? folder : "Enable reminders for new files in your Windows Downloads folder."; color: Theme.muted; overflow: elide; }

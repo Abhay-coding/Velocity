@@ -31,7 +31,7 @@ export component DiskUsageWindow inherits VelocityWindow {
         HorizontalLayout {
             spacing: 6px;
             Button { text: "Back"; compact: true; enabled: can-back; clicked => { back(); } }
-            Text { text: "Disk usage"; color: Theme.ink; font-size: 21px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "Disk usage"; color: Theme.ink; font-size: 21px; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
             if busy: Button { text: "Cancel"; compact: true; clicked => { cancel(); } }
             if !busy: Button { text: "Refresh"; compact: true; clicked => { refresh(); } }
         }

@@ -5,10 +5,10 @@ import { Theme } from "theme.slint";
 export component UiverseInputSurface inherits Rectangle {
     in property <bool> focused;
 
-    border-radius: 13px;
+    border-radius: 10px;
     border-width: 1px;
-    border-color: focused && !Theme.high-contrast ? Theme.accent.with-alpha(0.72) : focused ? Theme.accent : Theme.rim;
-    background: Theme.surface.with-alpha(Theme.high-contrast ? 1 : 0.74);
+    border-color: focused ? Theme.accent : Theme.line;
+    background: Theme.control;
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 10px;
     drop-shadow-color: Theme.high-contrast ? transparent : focused ? Theme.accent.with-alpha(0.12) : Theme.shadow;
@@ -17,7 +17,7 @@ export component UiverseInputSurface inherits Rectangle {
 
     Rectangle {
         x: 1px; y: 1px; width: max(0px, parent.width - 2px); height: max(0px, parent.height - 2px);
-        border-radius: 12px; border-width: 1px; border-color: Theme.accent.with-alpha(0.15);
+        border-radius: 9px; border-width: 2px; border-color: Theme.accent.with-alpha(0.22);
         opacity: root.focused && !Theme.high-contrast ? 1 : 0;
         animate opacity { duration: Theme.reduce-motion ? 0ms : 120ms; }
     }
