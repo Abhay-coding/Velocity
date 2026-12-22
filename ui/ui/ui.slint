@@ -5,7 +5,7 @@ export { ShelfWindow, ShelfRow } from "shelf.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
 export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
-import { PreviewHost, PreviewKind, PreviewView, PreviewContent } from "preview.slint";
+import { PreviewHost, PreviewKind, PreviewView, PreviewContent, PreviewDivider } from "preview.slint";
 export { PreviewHost, PreviewKind, PreviewView, PreviewLine } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 export { CommandState, CommandItem } from "commands.slint";
@@ -598,6 +598,10 @@ export component SearchBar inherits VelocityWindow {
     callback auto-document(string) -> bool;
     property <bool> manual-preview;
     property <bool> preview-docked;
+    property <length> inspector-width: 340px;
+    property <length> inspector-limit: max(236px, min(search-width - 350px, search-width * 0.62));
+    property <length> inspector-size: clamp(inspector-width, 236px, inspector-limit);
+    function resize-inspector(value: length) { inspector-width = clamp(value, 236px, inspector-limit); }
     property <string> document-path: !browsing && wide && has-selection && root.preview-enabled ? detail.path : "";
     changed document-path => {
         if !manual-preview && document-path != "" && auto-document(document-path) { preview-docked = true; }
@@ -1702,13 +1706,18 @@ export component SearchBar inherits VelocityWindow {
                     }
                 }
 
+                if wide && has-selection && !show-saved-panel: PreviewDivider {
+                    width: 10px; min-height: 0px;
+                    extent: inspector-size; default-extent: 340px;
+                    resize(value) => { resize-inspector(value); }
+                }
                 if wide && has-selection && !show-saved-panel: Rectangle {
-                    width: 248px;
+                    width: inspector-size;
                     background: Theme.surface;
                     clip: true;
                     Rectangle { x: 0px; width: 1px; height: parent.height; background: Theme.line; }
                     VerticalLayout {
-                        padding: 14px; spacing: 8px; alignment: start;
+                        padding: 10px; spacing: 7px;
                         Text { text: detail.name; font-size: 16px * Theme.text-scale; font-weight: 650; color: Theme.ink; wrap: word-wrap; max-height: 46px; overflow: elide; }
                         if detail.match_note != "": Text {
                             text: detail.match_note;
@@ -1725,29 +1734,35 @@ export component SearchBar inherits VelocityWindow {
                             text: "Load metadata";
                             clicked => { details-requested(detail.id); input.focus-input(); }
                         }
-                        Text {
-                            text: detail.path; font-size: 13px * Theme.text-scale; color: Theme.muted; wrap: char-wrap; overflow: elide; max-height: 80px;
-                        }
-                        if root.preview-enabled: Button {
-                            text: preview-docked ? "Hide preview" : "Show preview here";
-                            quiet: true;
-                            clicked => { toggle-docked-preview(); }
+                        HorizontalLayout {
+                            spacing: 4px; vertical-stretch: 0;
+                            if root.preview-enabled: Button {
+                                text: preview-docked ? "Hide preview" : "Show preview";
+                                quiet: true; compact: true; active: preview-docked;
+                                clicked => { toggle-docked-preview(); }
+                            }
+                            if root.preview-enabled && preview-docked: Button {
+                                text: "Enlarge"; accessible-name: "Enlarge preview"; quiet: true; compact: true;
+                                clicked => { open-preview(); }
+                            }
                         }
                         if preview-docked && root.preview-enabled: PreviewContent {
                             live: !root.browsing && !root.preview-open && root.wide && !root.show-saved-panel;
                             view: preview-view; ready: search-preview-ready; item-name: detail.name;
                             vertical-stretch: 1;
                         }
+                        Rectangle { height: 1px; background: Theme.divider; }
                         HorizontalLayout {
-                            alignment: start;
-                            Button { text: "Full path"; quiet: true; clicked => { open-path(); } }
+                            spacing: 4px; alignment: start;
+                            Button { text: "View full path"; compact: true; quiet: true; clicked => { open-path(); } }
                             if detail.is_directory: Button { text: "Open in tab"; quiet: true; clicked => { browse-result(detail.id); } }
                         }
                         if native-backend: HorizontalLayout {
                             alignment: start; spacing: 6px;
-                            Button { text: "Search here"; quiet: true; clicked => { scope-requested(detail.id); } }
+                            Button { text: "Search this folder"; compact: true; quiet: true; clicked => { scope-requested(detail.id); } }
                             if history-writable: Button { text: "Pin folder"; quiet: true; clicked => { pin-selected(detail.id); input.focus-input(); } }
                         }
+                        if !preview-docked: Rectangle { vertical-stretch: 1; }
                     }
                 }
             }

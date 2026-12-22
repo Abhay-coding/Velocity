@@ -270,6 +270,7 @@ mod tests {
                     .search(SearchQuery {
                         scope: None,
                         text: String::new(),
+                        newest_first: false,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 100,

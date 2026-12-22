@@ -66,6 +66,10 @@ pub(crate) async fn search(
             );
         }
     }
+    if query.newest_first {
+        page.sort_by_key(|item| std::cmp::Reverse(item.modified));
+        page = page.into_iter().skip(query.offset).take(query.max_results).collect();
+    }
     Ok(SearchResults {
         partial: query.offset.saturating_add(page.len()) < total,
         results: page,
@@ -118,7 +122,7 @@ fn record(
 ) {
     entry.parent.hash(fingerprint);
     entry.name.hash(fingerprint);
-    if *total >= query.offset && page.len() < query.max_results {
+    if query.newest_first || (*total >= query.offset && page.len() < query.max_results) {
         let mut result = entry.result();
         result.modified = modified
             .duration_since(UNIX_EPOCH)

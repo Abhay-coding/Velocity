@@ -1,7 +1,13 @@
 //! Host the installed Microsoft document previewers in an isolated COM server.
 //! All window and apartment operations stay on the Slint event-loop thread.
 use slint::ComponentHandle;
-use std::{cell::RefCell, path::Path, ptr::null_mut, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::Path,
+    ptr::null_mut,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use windows::{
     core::{Interface, Result, GUID, HSTRING},
     Win32::{
@@ -18,8 +24,8 @@ use windows::{
     },
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DestroyWindow, SetWindowPos, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_SHOWWINDOW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
 };
 
 const PDF: GUID = GUID::from_u128(0x3a84f9c2_6164_485c_a7d9_4b27f8ac009e);
@@ -35,7 +41,6 @@ impl Drop for Apartment {
 struct Host {
     child: HWND,
     handler: IPreviewHandler,
-    bounds: [i32; 4],
     _apartment: Apartment,
 }
 
@@ -97,22 +102,18 @@ impl Host {
             if child.is_null() {
                 return Err(windows::core::Error::from_win32());
             }
-            let mut host = Host {
+            let host = Host {
                 child: HWND(child),
                 handler,
-                bounds: [0; 4],
                 _apartment: apartment,
             };
-            host.layout(bounds, true)?;
+            host.place(bounds)?;
             host.handler.DoPreview()?;
             Ok(host)
         }
     }
 
-    fn layout(&mut self, bounds: [i32; 4], first: bool) -> Result<()> {
-        if self.bounds == bounds {
-            return Ok(());
-        }
+    fn place(&self, bounds: [i32; 4]) -> Result<()> {
         let [x, y, right, bottom] = bounds;
         let rect = RECT {
             left: 0,
@@ -128,21 +129,23 @@ impl Host {
                 y,
                 right,
                 bottom,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_SHOWWINDOW,
             );
-            if first {
-                self.handler.SetWindow(self.child, &rect)?;
-            } else {
-                self.handler.SetRect(&rect)?;
-            }
+            self.handler.SetWindow(self.child, &rect)
         }
-        self.bounds = bounds;
-        Ok(())
     }
 }
 
+struct Placement {
+    path: slint::SharedString,
+    bounds: [i32; 4],
+    changed_at: Instant,
+    attempted: bool,
+    host: Option<Host>,
+}
+
 pub(crate) fn connect(ui: &crate::WorkspaceWindow) {
-    let state = Rc::new(RefCell::new(None::<(slint::SharedString, Option<Host>)>));
+    let state = Rc::new(RefCell::new(None::<Placement>));
     let current = state.clone();
     let owner = ui.as_weak();
     ui.global::<crate::PreviewHost>().on_release(move || {
@@ -170,14 +173,29 @@ pub(crate) fn connect(ui: &crate::WorkspaceWindow) {
             };
             let scale = ui.window().scale_factor();
             let bounds = [x, y, w, h].map(|n| (n * scale).round() as i32);
-            if active.as_ref().is_none_or(|(key, _)| *key != path) {
+            if active
+                .as_ref()
+                .is_none_or(|placed| placed.path != path || placed.bounds != bounds)
+            {
+                // Native previewers can leave their previous surface behind when moved
+                // across the file list. Recreate the child once the bounds settle.
                 active.take();
-                let host = Host::open(HWND(parent), Path::new(path.as_str()), bounds)
+                *active = Some(Placement {
+                    path,
+                    bounds,
+                    changed_at: Instant::now(),
+                    attempted: false,
+                    host: None,
+                });
+                ui.window().request_redraw();
+                return;
+            }
+            let placed = active.as_mut().unwrap();
+            if !placed.attempted && placed.changed_at.elapsed() >= Duration::from_millis(100) {
+                placed.attempted = true;
+                placed.host = Host::open(HWND(parent), Path::new(placed.path.as_str()), bounds)
                     .map_err(|err| tracing::warn!(?err, "Native document preview unavailable"))
                     .ok();
-                *active = Some((path, host));
-            } else if let Some((_, Some(host))) = active.as_mut() {
-                let _ = host.layout(bounds, false);
             }
         });
 }

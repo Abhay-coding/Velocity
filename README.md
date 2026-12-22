@@ -22,9 +22,9 @@
   <a href="docs/usage.md">User guide</a>
 </p>
 
-**New in [v0.4.0](https://github.com/Abhay-coding/Velocity/releases/tag/v0.4.0)** · Scroll through a PDF or slide deck beside your files. Right-click a selection to compress it or save a copy in another format.
+**New in [v0.4.1](https://github.com/Abhay-coding/Velocity/releases/tag/v0.4.1)** · Search shows the most recently modified files and folders first. New folder tabs use the same order and group items by date. Drag the divider beside a preview to give it more room.
 
-[![Velocity showing page 2 of a three-page PDF alongside the Studio folder, with page controls and a scrollbar](docs/screenshots/preview.png)](docs/screenshots/preview.png)
+[![Velocity showing date groups and a resizable PDF preview in the Studio folder](docs/screenshots/preview.png)](docs/screenshots/preview.png)
 
 ## Get started
 
@@ -59,14 +59,18 @@ Type `studio`, open the folder with <kbd>Enter</kbd>, and select **Preview** to 
 
 ## Screenshots
 
+| Newest files and folders together | Wider document preview |
+| --- | --- |
+| [![A full-width file list grouped under Today, Yesterday, and earlier dates](docs/screenshots/date-groups.png)](docs/screenshots/date-groups.png) | [![Velocity with its PDF preview widened using the divider](docs/screenshots/resized-preview.png)](docs/screenshots/resized-preview.png) |
+
 | Read a presentation | Convert a photo |
 | --- | --- |
 | [![Slide 2 of a PowerPoint deck inside Velocity](docs/screenshots/powerpoint.png)](docs/screenshots/powerpoint.png) | [![Convert and compress menu for a JPEG photo](docs/screenshots/convert.png)](docs/screenshots/convert.png) |
 
 ### Work from the file list
 
-- **Read documents.** Select a local PDF, PPT or PPTX. Scroll inside the pane, use the PDF page controls, or choose **Expand** for a larger view. Full navigation uses the installed Microsoft preview handlers. Without them, Velocity can show a first page, cover or text outline. [Preview details](docs/usage.md#document-previews)
-- **Browse Windows locations.** Open This PC, Network, Libraries, Gallery where available, and the read-only Recycle Bin in the current tab. Sort by name, modification date, type or size.
+- **Read documents.** Select a local PDF, PPT or PPTX. Drag the divider to resize the pane. Use **Expand** to widen a document preview, **Reset size** to return to its default size, or **Close** to give the space back to the file list. The installed Microsoft viewer reloads at the new size, which can reset the page or slide position. Full navigation uses the installed Microsoft preview handlers. Without them, Velocity can show a first page, cover or text outline. [Preview details](docs/usage.md#document-previews)
+- **Browse Windows locations.** Open This PC, Network, Libraries, Gallery where available, and the read-only Recycle Bin in the current tab. New tabs group files and folders under dates such as Today, Yesterday, and Last 7 days. Click a Details column header to change the sort order. Existing tabs keep their saved sort.
 - **Act on a selection.** Right-click or press <kbd>Shift</kbd> + <kbd>F10</kbd> to copy a path, rename an item or add files to the Shelf. Ctrl+click to mark multiple files.
 
 ### Convert and compress offline

@@ -257,6 +257,7 @@ async fn handle(
                         scope,
                         max_results: limit,
                         offset: 0,
+                        newest_first: false,
                         kind: SearchKind::All,
                     })
                     .await?,

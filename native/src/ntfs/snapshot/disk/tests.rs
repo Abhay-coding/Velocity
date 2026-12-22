@@ -147,6 +147,7 @@ async fn assert_walk(provider: &FolderProvider, roots: &[PathBuf], extra_exclusi
         .search(SearchQuery {
             scope: None,
             text: String::new(),
+            newest_first: false,
             kind: Default::default(),
             max_results: usize::MAX,
             offset: 0,
@@ -194,6 +195,7 @@ async fn measure_warm_open(
         text: file.file_stem().unwrap().to_string_lossy().into_owned(),
         max_results: 100,
         offset: 0,
+        newest_first: false,
         kind: Default::default(),
     };
     let (first, opened) = tokio::time::timeout(Duration::from_secs(20), async {
@@ -417,6 +419,7 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
                     .search(SearchQuery {
                         scope: None,
                         text: "budget-shared.txt".into(),
+                        newest_first: false,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 10,

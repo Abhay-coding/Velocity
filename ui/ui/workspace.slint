@@ -1,11 +1,11 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, ChromeSurface, EntryIcon, Glyph, SatinBackdrop, Theme, VelocityWindow } from "theme.slint";
-import { PreviewContent, PreviewView, PreviewKind } from "preview.slint";
+import { PreviewContent, PreviewView, PreviewKind, PreviewDivider } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, category: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string }
 export struct WorkspacePlace { name: string, glyph: string, address: string }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool }
@@ -70,6 +70,10 @@ component PanePanel inherits Rectangle {
     in property <WorkspacePane> pane;
     in property <bool> active;
     in property <string> position-label;
+    property <length> section-height: pane.view.mode == 0 ? 29px * Theme.text-scale : 0px;
+    function row-top(index: int) -> length {
+        return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
+    }
     property <length> row-height: (pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 39px : 34px)) * Theme.text-scale;
     property <length> tile-height: 120px * Theme.text-scale;
     property <int> tile-columns: max(1, floor((root.width - 12px) / (128px * Theme.text-scale)));
@@ -146,7 +150,7 @@ component PanePanel inherits Rectangle {
             if y < 0px { tiles.content-y -= y; }
             if y + tile-height > tiles.visible-height { tiles.content-y -= y + tile-height - tiles.visible-height; }
         } else {
-            let y = next * row-height + entries.content-y;
+            let y = row-top(next) + entries.content-y;
             if y < 0px { entries.content-y -= y; }
             if y + row-height > entries.visible-height { entries.content-y -= y + row-height - entries.visible-height; }
         }
@@ -265,7 +269,7 @@ component PanePanel inherits Rectangle {
                 if event.text == Key.F10 && event.modifiers.shift && pane.selected >= 0 {
                     file-menu(pane.selected, viewport.absolute-position.x + min(viewport.width / 2, 220px),
                         viewport.absolute-position.y + (pane.view.mode == 1 ? viewport.height / 2 :
-                        clamp((pane.selected + 1) * row-height + entries.content-y, 0px, viewport.height)));
+                        clamp(row-top(pane.selected) + row-height + entries.content-y, 0px, viewport.height)));
                     return accept;
                 }
                 if event.text == Key.DownArrow { move-selection(pane.selected < 0 ? 0 : pane.selected + (pane.view.mode == 1 ? tile-columns : 1)); return accept; }
@@ -300,55 +304,64 @@ component PanePanel inherits Rectangle {
             x: viewport.column-width; y: 0px; width: parent.width - self.x; height: parent.height;
             horizontal-scrollbar-policy: always-off;
             for item[index] in pane.rows: Rectangle {
-                height: row-height; border-radius: 6px;
-                property <bool> ctrl-click;
-                background: row.pressed ? Theme.pressed : index == pane.selected || item.marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
-                accessible-role: list-item;
-                accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
-                accessible-item-selected: index == pane.selected || item.marked;
-                accessible-action-default => { select(index); open(index); }
-                if index == pane.selected: Rectangle {
-                    x: 2px; y: 5px; width: keys.has-focus ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
-                    background: Theme.accent;
+                property <length> heading-height: item.date-group != "" ? section-height : 0px;
+                height: row-height + heading-height;
+                if heading-height > 0px: Text {
+                    x: 11px; y: 0px; height: heading-height; width: parent.width - 22px;
+                    text: item.date-group; color: Theme.accent; font-size: 12px * Theme.text-scale;
+                    font-weight: 650; vertical-alignment: center;
                 }
-                HorizontalLayout {
-                    padding-left: 10px; padding-right: 13px; spacing: 10px;
-                    Rectangle {
-                        width: 18px;
-                        if !item.marked: EntryIcon {
-                            width: 17px; height: 17px; x: 0px; y: (parent.height - self.height) / 2;
-                            folder: item.folder;
-                            category: item.category;
-                            selected: index == pane.selected;
-                        }
-                        if item.marked: Text { width: parent.width; height: parent.height; text: "✓"; color: Theme.selection-ink; vertical-alignment: center; }
+                Rectangle {
+                    y: heading-height; height: row-height; width: parent.width; border-radius: 6px;
+                    property <bool> ctrl-click;
+                    background: row.pressed ? Theme.pressed : index == pane.selected || item.marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
+                    accessible-item-selected: index == pane.selected || item.marked;
+                    accessible-action-default => { select(index); open(index); }
+                    if index == pane.selected: Rectangle {
+                        x: 2px; y: 5px; width: keys.has-focus ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
+                        background: Theme.accent;
                     }
-                    VerticalLayout {
-                        horizontal-stretch: 1; alignment: center;
-                        Text {
-                            text: item.name;
-                            font-weight: index == pane.selected ? 600 : 400;
-                            color: index == pane.selected ? Theme.selection-ink : Theme.ink;
-                            font-size: 14px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 13px; spacing: 10px;
+                        Rectangle {
+                            width: 18px;
+                            if !item.marked: EntryIcon {
+                                width: 17px; height: 17px; x: 0px; y: (parent.height - self.height) / 2;
+                                folder: item.folder;
+                                category: item.category;
+                                selected: index == pane.selected;
+                            }
+                            if item.marked: Text { width: parent.width; height: parent.height; text: "✓"; color: Theme.selection-ink; vertical-alignment: center; }
                         }
-                        if pane.view.mode != 2 && (item.parent != "" || item.group != ""): Text {
-                            text: item.group != "" ? item.group + (item.parent == "" ? "" : " · " + item.parent) : item.parent;
-                            color: index == pane.selected ? Theme.selection-ink : Theme.muted;
-                            font-size: 10px * Theme.text-scale; overflow: elide;
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center;
+                            Text {
+                                text: item.name;
+                                font-weight: index == pane.selected ? 600 : 400;
+                                color: index == pane.selected ? Theme.selection-ink : Theme.ink;
+                                font-size: 14px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                            }
+                            if pane.view.mode != 2 && (item.parent != "" || item.group != ""): Text {
+                                text: item.group != "" ? item.group + (item.parent == "" ? "" : " · " + item.parent) : item.parent;
+                                color: index == pane.selected ? Theme.selection-ink : Theme.muted;
+                                font-size: 10px * Theme.text-scale; overflow: elide;
+                            }
                         }
+                        if show-date && pane.view.mode == 0: Text { text: item.modified; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
+                        if show-kind && pane.view.mode == 0: Text { text: item.kind; width: type-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
+                        if show-size && pane.view.mode == 0: Text { text: item.size; width: size-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
                     }
-                    if show-date && pane.view.mode == 0: Text { text: item.modified; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
-                    if show-kind && pane.view.mode == 0: Text { text: item.kind; width: type-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
-                    if show-size && pane.view.mode == 0: Text { text: item.size; width: size-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
-                }
-                row := TouchArea {
-                    mouse-cursor: pointer;
-                    pointer-event(event) => {
-                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
-                        if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(index, row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(index, row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
+                        }
+                        clicked => { select(index); keys.focus(); if ctrl-click { mark(index); } }
+                        double-clicked => { if !ctrl-click { select(index); open(index); keys.focus(); } }
                     }
-                    clicked => { select(index); keys.focus(); if ctrl-click { mark(index); } }
-                    double-clicked => { if !ctrl-click { select(index); open(index); keys.focus(); } }
                 }
             }
         }
@@ -950,34 +963,55 @@ export component WorkspaceShell inherits Rectangle {
                     thumbnails(start, end) => { request-thumbnails(1, start, end); }
                 }
                 }
+                if preview-shown: PreviewDivider {
+                    stacked: root.stacked;
+                    x: root.stacked ? 0px : content.width;
+                    y: root.stacked ? content.height : 0px;
+                    width: root.stacked ? parent.width : 9px;
+                    height: root.stacked ? 9px : parent.height;
+                    extent: root.stacked ? dock.height : dock.width;
+                    default-extent: root.stacked ? dock.default-height : dock.default-width;
+                    resize(value) => {
+                        if root.stacked { dock.requested-height = clamp(value, dock.min-preview-height, dock.max-preview-height); }
+                        else { dock.requested-width = clamp(value, dock.min-preview-width, dock.max-preview-width); }
+                    }
+                }
                 dock := Rectangle {
-                    property <bool> enlarged;
+                    property <length> min-preview-width: min(250px, main-area.width * 0.42);
+                    property <length> max-preview-width: max(min-preview-width, main-area.width * 0.65);
+                    property <length> default-width: min(380px, main-area.width * 0.40);
+                    property <length> min-preview-height: min(125px, main-area.height * 0.36);
+                    property <length> max-preview-height: main-area.height * 0.65;
+                    property <length> default-height: min(230px, main-area.height * 0.40);
+                    property <length> requested-width: 0px;
+                    property <length> requested-height: 0px;
                     property <bool> document: preview-ready && preview-data.native-path != "";
-                    changed visible => { if !self.visible { enlarged = false; } }
                     property <bool> show-info: preview-ready && selected-row >= 0 && selected-row < current.rows.length
                         && self.height >= 495px * Theme.text-scale && self.width >= 205px * Theme.text-scale
                         && (preview-data.kind == PreviewKind.Picture || preview-data.kind == PreviewKind.Frame);
                     visible: preview-shown;
                     x: stacked ? content.x : content.x + content.width + 9px;
                     y: stacked ? content.height + 9px : 0px;
-                    width: stacked ? parent.width : self.document && !split ?
-                        (enlarged ? parent.width * 0.62 : min(410px, parent.width * 0.42)) : min(280px, parent.width * 0.30);
-                    height: stacked ? (self.document && enlarged ? parent.height * 0.65 : min(180px, parent.height * 0.36)) : parent.height;
+                    width: stacked ? parent.width : clamp(requested-width > 0px ? requested-width : default-width, min-preview-width, max-preview-width);
+                    height: stacked ? clamp(requested-height > 0px ? requested-height : default-height, min-preview-height, max-preview-height) : parent.height;
                     clip: true; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
                     background: Theme.glass;
                     VerticalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         padding: 5px;
                         HorizontalLayout {
-                            padding-left: 7px; spacing: 5px; vertical-stretch: 0;
+                            height: max(36px, 32px * Theme.text-scale); padding-left: 7px; spacing: 5px; vertical-stretch: 0;
                             Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 630; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                             if dock.document && !split: Button {
-                                text: dock.enlarged ? "Shrink" : "Expand"; compact: true; quiet: true;
-                                clicked => { dock.enlarged = !dock.enlarged; }
+                                text: (stacked ? dock.height >= dock.max-preview-height : dock.width >= dock.max-preview-width) ? "Reset size" : "Expand"; compact: true; quiet: true;
+                                clicked => {
+                                    if stacked { dock.requested-height = dock.height >= dock.max-preview-height ? 0px : dock.max-preview-height; }
+                                    else { dock.requested-width = dock.width >= dock.max-preview-width ? 0px : dock.max-preview-width; }
+                                }
                             }
-                            Button { text: "Close"; accessible-name: "Close preview"; quiet: true; clicked => { toggle-preview(); } }
+                            Button { text: "Close"; accessible-name: "Close preview"; compact: true; quiet: true; clicked => { toggle-preview(); } }
                         }
-                        if preview-name == "": Text { text: "Select a file to preview"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        if preview-name == "": Text { text: "Select a file to preview"; vertical-stretch: 1; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                         if preview-name != "" && !dock.show-info: PreviewContent {
                             live: root.browsing && root.preview-shown;
                             view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1;

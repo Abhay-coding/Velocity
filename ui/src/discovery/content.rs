@@ -347,6 +347,7 @@ mod benchmark {
                     .search(SearchQuery {
                         scope: None,
                         text: "status-0999.txt".into(),
+                        newest_first: false,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 10,

@@ -77,3 +77,46 @@ export component PreviewContent inherits Rectangle {
         }
     }
 }
+
+export component PreviewDivider inherits Rectangle {
+    in property <bool> stacked;
+    in property <length> extent;
+    in property <length> default-extent;
+    callback resize(length);
+    accessible-role: button;
+    accessible-label: "Resize preview pane";
+    accessible-description: "Drag or use arrow keys. Press Enter to reset the size.";
+    accessible-action-default => { resize(default-extent); }
+    forward-focus: keys;
+    Rectangle {
+        width: root.stacked ? 36px : 3px;
+        height: root.stacked ? 3px : 36px;
+        border-radius: 2px;
+        background: grip.has-hover || grip.pressed || keys.has-focus ? Theme.accent : Theme.divider;
+    }
+    grip := TouchArea {
+        property <length> start;
+        property <length> original;
+        mouse-cursor: root.stacked ? ns-resize : ew-resize;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                keys.focus();
+                original = root.extent;
+                start = root.stacked ? self.mouse-y : self.mouse-x;
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                let position = root.stacked ? self.mouse-y : self.mouse-x;
+                root.resize(original + start - position);
+            }
+        }
+        double-clicked => { root.resize(root.default-extent); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return { root.resize(root.default-extent); return accept; }
+            if event.text == (root.stacked ? Key.UpArrow : Key.LeftArrow) { root.resize(root.extent + 24px); return accept; }
+            if event.text == (root.stacked ? Key.DownArrow : Key.RightArrow) { root.resize(root.extent - 24px); return accept; }
+            return reject;
+        }
+    }
+}

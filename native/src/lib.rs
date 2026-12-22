@@ -891,7 +891,8 @@ impl FolderProvider {
         let mut previous_names = previous_names.into_iter().peekable();
         let mut total_count = 0;
         let mut page = Vec::new();
-        let mut first_page = first_page.filter(|_| query.offset == 0 && query.max_results > 0);
+        let mut recent = Vec::new();
+        let mut first_page = first_page.filter(|_| !query.newest_first && query.offset == 0 && query.max_results > 0);
         let mut delivered = false;
         let mut complete_candidates = cache_term.as_ref().map(|_| Vec::new());
         let mut visit = |index: usize, entry: &Entry| {
@@ -909,7 +910,9 @@ impl FolderProvider {
                     indices.push(index as u32);
                 }
             }
-            if total_count >= query.offset {
+            if query.newest_first && query.max_results > 0 {
+                recent.push((index, previous_name.map(|(_, name)| name)));
+            } else if total_count >= query.offset {
                 if total_count - query.offset < query.max_results {
                     let mut result = entry.result();
                     result.previous_name = previous_name.map(|(_, name)| name);
@@ -951,6 +954,30 @@ impl FolderProvider {
         }
         if total_count == 0 && query.offset == 0 && query.max_results > 0 {
             page = suggestions::find(&terms, &entries, query.max_results).await;
+        }
+        if !recent.is_empty() {
+            let ranked_entries = entries.clone();
+            let (offset, limit) = (query.offset, query.max_results);
+            page = tokio::task::spawn_blocking(move || {
+                let mut ranked = std::collections::BTreeMap::new();
+                let capacity = offset.saturating_add(limit);
+                for (index, previous_name) in recent {
+                    let entry = &ranked_entries[index];
+                    let modified = std::fs::symlink_metadata(entry.parent.join(&entry.name))
+                        .ok().and_then(|meta| meta.modified().ok())
+                        .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok());
+                    ranked.insert((std::cmp::Reverse(modified), index), previous_name);
+                    if ranked.len() > capacity {
+                        ranked.pop_last();
+                    }
+                }
+                ranked.into_iter().skip(offset).map(|((modified, index), previous_name)| {
+                    let mut result = ranked_entries[index].result();
+                    result.modified = modified.0.map(|time| time.as_secs());
+                    result.previous_name = previous_name;
+                    result
+                }).collect()
+            }).await.map_err(|error| VelocityError::IndexProvider(error.to_string()))?;
         }
         debug!(
             matched = total_count,

@@ -930,6 +930,7 @@ fn main() -> VelocityResult<()> {
             text: effective_query,
             max_results,
             offset: 0,
+            newest_first: true,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,

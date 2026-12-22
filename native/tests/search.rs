@@ -44,6 +44,39 @@ async fn wait_for(mut predicate: impl AsyncFnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn newest_first_ranks_files_and_folders_before_paging() {
+    let fixture = Fixture::new();
+    fixture.file("report-a.txt");
+    fixture.file("report-b.txt");
+    fs::create_dir(fixture.0.join("report-folder")).unwrap();
+    for (name, seconds) in [
+        ("report-a.txt", 100_000),
+        ("report-b.txt", 300_000),
+        ("report-folder", 200_000),
+    ] {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.access_mode(0x100).custom_flags(0x02000000); // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+        }
+        options.open(fixture.0.join(name)).unwrap().set_modified(
+            UNIX_EPOCH + Duration::from_secs(seconds)
+        ).unwrap();
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    for (offset, expected) in ["report-b.txt", "report-folder", "report-a.txt"].iter().enumerate() {
+        let mut request = query("report", offset, 1);
+        request.newest_first = true;
+        let page = provider.search(request).await.unwrap();
+        assert_eq!(page.total_count, Some(3));
+        assert_eq!(page.results[0].name, *expected);
+    }
+}
+
+#[tokio::test]
 async fn progressive_page_matches_the_exact_page_and_uses_the_same_revision() {
     let fixture = Fixture::new();
     for index in 0..8 {
@@ -597,6 +630,7 @@ fn query(text: &str, offset: usize, max_results: usize) -> SearchQuery {
     SearchQuery {
         scope: None,
         text: text.into(),
+        newest_first: false,
         kind: Default::default(),
         offset,
         max_results,

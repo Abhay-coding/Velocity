@@ -267,6 +267,7 @@ impl Run {
             .search(SearchQuery {
                 scope: None,
                 text: PREFIX.into(),
+                newest_first: false,
                 kind: Default::default(),
                 max_results: 0,
                 offset: 0,

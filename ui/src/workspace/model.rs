@@ -406,8 +406,8 @@ impl TabSnapshot {
             panes: vec![PaneSnapshot {
                 history: vec![Visit::new(location)],
                 current: 0,
-                descending: false,
-                layout: ViewSettings::default(),
+                descending: true,
+                layout: ViewSettings { sort: SortBy::Modified, ..ViewSettings::default() },
             }],
             split: false,
             active: 0,
@@ -860,6 +860,8 @@ pub(super) fn entry(
         category: crate::file_icon_category(&path).into(),
         kind: kind.into(),
         group: "".into(),
+        date_group: "".into(),
+        date_sections: 0,
         marked: false,
         name: name.into(),
         folder,
@@ -899,7 +901,7 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
             SortBy::Type => (None, kind),
             SortBy::Name => (None, name.clone()),
         };
-        (!entry.row.folder, group, number, text, name)
+        (layout.sort != SortBy::Modified && !entry.row.folder, group, number, text, name)
     };
     use std::cmp::Reverse;
     if descending {
@@ -909,6 +911,31 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
         });
     } else {
         entries.sort_by_cached_key(key);
+    }
+    if layout.sort == SortBy::Modified && !layout.grouped {
+        let today = chrono::Local::now().date_naive();
+        let mut last = "";
+        let mut sections = 0;
+        for item in entries.iter_mut() {
+            let label = item.modified
+                .and_then(|time| chrono::DateTime::from_timestamp(i64::try_from(time).ok()?, 0))
+                .map(|date| today.signed_duration_since(date.with_timezone(&chrono::Local).date_naive()).num_days());
+            let label = match label {
+                Some(..=-1) => "Future dates",
+                Some(0) => "Today",
+                Some(1) => "Yesterday",
+                Some(2..=7) => "Last 7 days",
+                Some(8..=30) => "Last 30 days",
+                Some(_) => "Older",
+                None => "Date unavailable",
+            };
+            item.row.date_group = if label == last { "".into() } else {
+                sections += 1;
+                last = label;
+                label.into()
+            };
+            item.row.date_sections = sections;
+        }
     }
     if layout.grouped {
         let mut last = None;

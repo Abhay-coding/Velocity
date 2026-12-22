@@ -9,6 +9,7 @@ fn query(text: &str, max_results: usize) -> SearchQuery {
     SearchQuery {
         scope: None,
         text: text.into(),
+        newest_first: false,
         kind: Default::default(),
         offset: 0,
         max_results,

@@ -18,6 +18,7 @@ fn query(scope: &Path, text: impl Into<String>, limit: usize) -> SearchQuery {
         text: text.into(),
         max_results: limit,
         offset: 0,
+        newest_first: false,
         kind: SearchKind::Files,
     }
 }

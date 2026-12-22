@@ -11,6 +11,8 @@ pub struct SearchQuery {
     pub offset: usize,
     #[serde(default)]
     pub kind: SearchKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newest_first: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

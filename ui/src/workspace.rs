@@ -329,6 +329,7 @@ impl Browser {
                             text: request.view.query,
                             max_results: 1_000,
                             offset: 0,
+                            newest_first: true,
                             kind: SearchKind::All,
                         })
                         .await
@@ -574,7 +575,7 @@ impl Browser {
                             pane.descending = !pane.descending;
                         } else {
                             pane.layout.sort = sort;
-                            pane.descending = false;
+                            pane.descending = sort == SortBy::Modified;
                         }
                     }
                     2 => pane.layout.grouped = value != 0,
