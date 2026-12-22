@@ -37,11 +37,15 @@
 *~
 *.bak
 *.backup
+*.orig
+*.rej
+*.rs.bk
 
 # OS and stray shell artifacts
 .DS_Store
 Thumbs.db
-/nul
+desktop.ini
+nul
 /Self
 /String
 /ProviderCapabilities
@@ -61,3 +65,8 @@ Thumbs.db
 
 # Launch video working files (the finished video is in docs/media)
 /brag-output*/
+
+# Package leftovers that come with copied crates
+/vendor/*/.cargo-ok
+/vendor/*/.cargo_vcs_info.json
+/vendor/*/Cargo.lock
