@@ -1,5 +1,7 @@
 # Third-party notices
 
+Velocity is made with [Slint](https://slint.dev) under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0. The [vendor](vendor) folder has changed copies of Slint's FemtoVG renderer and of [FemtoVG](https://github.com/femtovg/femtovg) (MIT or Apache 2.0), each with its own licenses. [vendor/README.md](vendor/README.md) lists the changes.
+
 These Uiverse components informed the native Slint controls.
 
 - [Command palette search input](https://uiverse.io/uiverse-astronaut/orange-starfish-84) · Copyright (c) 2026 uiverse-astronaut (Astronaut)

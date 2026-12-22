@@ -44,7 +44,8 @@ export component Glyph inherits Path {
     in property <color> tint: Theme.icon;
     width: 16px; height: 16px;
     viewbox-width: 16; viewbox-height: 16;
-    stroke: tint; stroke-width: 1.25px; fill: transparent;
+    stroke: tint; stroke-width: 1.3px; fill: transparent;
+    stroke-line-cap: round; stroke-line-join: round;
     accessible-role: none;
 }
 
@@ -63,11 +64,14 @@ export component Button inherits Rectangle {
     in property <bool> align-left;
     in property <bool> align-right;
     in property <string> glyph;
+    // Optional closed shape behind the glyph, filled with a hint of its color.
+    in property <string> glyph-body;
     in property <length> glyph-offset;
     in property <color> glyph-color: Theme.icon;
     in property <bool> hide-caption;
     in property <bool> compact;
     in property <length> inset: 8px;
+    in property <length> text-size: compact ? 12px : 13px;
     callback clicked();
 
     min-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
@@ -95,11 +99,17 @@ export component Button inherits Rectangle {
     animate background { duration: Theme.reduce-motion || Theme.high-contrast || touch.pressed ? 0ms : 115ms; }
     animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 95ms; }
 
+    property <length> glyph-x: hide-caption ? (self.width - 16px) / 2 : 8px;
+    // Whole screen pixels keep the lines crisp at 125% and 150% scaling.
+    property <length> glyph-y: round((self.height - 16px) / 2 / 1phx) * 1phx + glyph-offset;
+    property <color> glyph-tint: !enabled || active || primary || (highlighted && glyph-body == "") ? label-color : glyph-color;
+    if glyph-body != "" && !Theme.high-contrast: Glyph {
+        x: root.glyph-x; y: root.glyph-y;
+        commands: root.glyph-body; stroke: transparent; fill: root.glyph-tint.with-alpha(0.2);
+    }
     if glyph != "": Glyph {
-        x: root.hide-caption ? (parent.width - self.width) / 2 : 8px;
-        y: (parent.height - self.height) / 2 + root.glyph-offset;
-        commands: root.glyph;
-        tint: root.active || root.primary || root.highlighted ? root.label-color : root.glyph-color;
+        x: root.glyph-x; y: root.glyph-y;
+        commands: root.glyph; tint: root.glyph-tint;
     }
 
     accessible-role: button;
@@ -115,7 +125,7 @@ export component Button inherits Rectangle {
         visible: !root.hide-caption;
         text: root.text;
         color: root.label-color;
-        font-size: (root.compact ? 12px : 13px) * Theme.text-scale;
+        font-size: root.text-size * Theme.text-scale;
         font-weight: root.primary || root.active ? 600 : 500;
         horizontal-alignment: root.align-left ? left : root.align-right ? right : center;
         vertical-alignment: center;

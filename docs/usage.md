@@ -108,9 +108,27 @@ If a handler cannot start, Velocity can display the first PDF page, a saved pres
 
 ### Folder actions
 
-Right-click a file or folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Copy, Rename, Details and Recycle. Recycle still asks for confirmation. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.
+Right-click a file or folder in search results or in a folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Cut, Copy, Rename and Delete. Delete asks before it moves anything to the Recycle Bin. Right-click the empty space around the files for **New folder**, **Paste**, **Undo**, **Select all**, **Refresh** and **Open in Terminal**. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.
 
-Ctrl+click to mark several items. Right-clicking a marked item keeps the group. Right-clicking another item targets only that item. Commands that need a single file are dimmed for a group.
+Click selects one item, Ctrl+click adds or removes items, and Shift+click selects a range. Click empty space to clear the selection. Right-clicking a selected item keeps the group. Right-clicking another item targets only that item. Commands that need a single file are dimmed for a group.
+
+### Coming from File Explorer
+
+The usual keys work in the file list:
+
+| Action | Keys |
+| --- | --- |
+| Copy, cut, paste | <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> |
+| Undo, redo | <kbd>Ctrl</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd> |
+| Rename in place | <kbd>F2</kbd> |
+| Delete to the Recycle Bin | <kbd>Delete</kbd>, then <kbd>Enter</kbd> |
+| New folder | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> |
+| Select all | <kbd>Ctrl</kbd> + <kbd>A</kbd> |
+| Extend the selection | <kbd>Shift</kbd> + arrows, <kbd>Home</kbd>, <kbd>End</kbd> or <kbd>Page Up</kbd> / <kbd>Page Down</kbd> |
+| Go back | <kbd>Backspace</kbd> or <kbd>Alt</kbd> + <kbd>←</kbd> |
+| Jump to a name | Start typing it |
+
+The bar above the files has the same actions, followed by Sort, View, Split and Preview. Files cut or copied in File Explorer paste in Velocity, and the other way around. Pasting never replaces a file: a copy with the same name gets a number. Undo covers copied and moved files, renames and new folders. It does not cover moved or copied folders, or items in the Recycle Bin, which you restore from there. A folder can only be moved within the same drive.
 
 In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
 
@@ -146,7 +164,7 @@ Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active
 
 Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change an action’s binding. Velocity rejects chords already in use or reserved for navigation.
 
-Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open **File actions**. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too.
+Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open the file menu. **F2**, **Delete**, **Ctrl+C**, **Ctrl+X** and **Ctrl+Z** also work on a focused result. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too. In a folder, hold <kbd>Ctrl</kbd> with the arrow keys to move without losing the marked items.
 
 ### Folder views and places
 

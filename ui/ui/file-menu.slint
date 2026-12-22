@@ -1,92 +1,153 @@
 import { Theme, Glyph } from "theme.slint";
 
-export struct ExplorerCommand { label: string, shortcut: string, enabled: bool }
+export enum FileCommand { cut, copy, paste, rename, delete, undo, redo, select-all, new-folder }
+export struct ExplorerCommand { label: string, shortcut: string, icon: string, enabled: bool, line: bool, gaps: int }
+
+export global FileIcon {
+    public pure function path(name: string) -> string {
+        return name == "cut" ? "M 4 1 L 10 10 M 12 1 L 6 10 M 6 12 A 2 2 0 1 1 2 12 A 2 2 0 1 1 6 12 M 14 12 A 2 2 0 1 1 10 12 A 2 2 0 1 1 14 12" :
+            name == "copy" ? "M 5 5 H 14 V 14 H 5 Z M 2 11 V 2 H 11" :
+            name == "paste" ? "M 5 3 H 2 V 15 H 14 V 3 H 11 M 5 1 H 11 V 5 H 5 Z M 5 9 H 11 M 5 12 H 9" :
+            name == "rename" ? "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7" :
+            name == "delete" ? "M 1 4 H 15 M 6 4 V 2 H 10 V 4 M 3 4 L 4 14 H 12 L 13 4 M 7 6 V 12 M 9 6 V 12" :
+            name == "new-folder" ? "M 9 13 H 1 V 3 H 6 L 8 5 H 14 V 8 M 13 10 V 16 M 10 13 H 16" :
+            name == "undo" ? "M 5 2 L 2 5 L 5 8 M 2 5 H 10 A 4 4 0 0 1 10 13 H 5" :
+            name == "select" ? "M 2 2 H 14 V 14 H 2 Z M 5 8 L 7 10 L 11 5" :
+            name == "refresh" ? "M 13 6 A 5.5 5.5 0 1 0 13 10 M 13 2 V 6 H 9" :
+            name == "terminal" ? "M 1 2 H 15 V 14 H 1 Z M 4 6 L 6 8 L 4 10 M 8 10 H 12" :
+            name == "sort" ? "M 5 2 V 14 M 2 11 L 5 14 L 8 11 M 11 14 V 2 M 8 5 L 11 2 L 14 5" :
+            name == "open" ? "M 2 13 V 3 H 7 L 9 5 H 14 V 7 M 2 13 L 4 7 H 15 L 13 13 Z" :
+            name == "preview" ? "M 1 2 H 15 V 14 H 1 Z M 10 2 V 14" :
+            name == "reveal" ? "M 7 3 H 2 V 14 H 13 V 9 M 7 9 L 14 2 M 9 2 H 14 V 7" :
+            name == "shelf" ? "M 2 5 V 14 H 14 V 5 M 8 1 V 10 M 4 6 L 8 10 L 12 6" :
+            name == "link" ? "M 6 10 L 10 6 M 5 7 L 2 10 Q 0 16 6 14 L 9 11 M 7 5 L 10 2 Q 16 0 14 6 L 11 9" :
+            name == "text" ? "M 3 1 H 10 L 13 4 V 15 H 3 Z M 5 8 H 11 M 5 11 H 9" :
+            name == "properties" ? "M 8 15 A 7 7 0 1 1 8 1 A 7 7 0 1 1 8 15 M 8 7 V 12 M 8 4 V 5" :
+            "M 2 5 H 14 L 11 2 M 14 11 H 2 L 5 14";
+    }
+}
 
 export component FileMenu inherits FocusScope {
     in property <[ExplorerCommand]> items;
+    // The first items sit side by side as icons. Items from main on belong to the submenu.
+    in property <int> tools;
+    in property <int> submenu: -1;
+    in property <int> main;
     in property <length> anchor-x;
     in property <length> anchor-y;
     callback dismiss();
     callback chosen(int);
     property <bool> converting;
+    property <int> cursor: tools;
+    property <bool> held;
+    property <bool> cursor-is-tool: !converting && cursor < tools;
+    property <duration> glide: Theme.reduce-motion || Theme.high-contrast ? 0ms : 130ms;
+    pure function row-y(i: int) -> length {
+        return converting ? 6px + (i == submenu ? 0 : i - main + 1) * line :
+            i < tools ? 6px : 6px + tool-height + (i - tools) * line + items[i].gaps * 7px;
+    }
+    property <length> line: min(48px, 33px * Theme.text-scale);
+    property <length> tool-height: tools > 0 ? line * 2 - 4px : 0px;
     function choose(index: int) {
         if !items[index].enabled { return; }
-        if index == 10 {
+        if index == submenu {
             converting = !converting;
-            cursor = converting ? 11 : 10;
+            cursor = converting ? main : submenu;
         } else { chosen(index); }
     }
-    property <int> cursor: 4;
-    property <length> line: min(48px, 33px * Theme.text-scale);
-    property <[string]> icons: [
-        "M 5 5 H 14 V 14 H 5 Z M 2 11 V 2 H 11",
-        "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7",
-        "M 8 15 A 7 7 0 1 1 8 1 A 7 7 0 1 1 8 15 M 8 7 V 12 M 8 4 V 5",
-        "M 1 4 H 15 M 6 4 V 2 H 10 V 4 M 3 4 L 4 14 H 12 L 13 4 M 7 6 V 12 M 9 6 V 12",
-        "M 2 13 V 3 H 7 L 9 5 H 14 V 7 M 2 13 L 4 7 H 15 L 13 13 Z",
-        "M 1 2 H 15 V 14 H 1 Z M 10 2 V 14",
-        "M 7 3 H 2 V 14 H 13 V 9 M 7 9 L 14 2 M 9 2 H 14 V 7",
-        "M 2 5 V 14 H 14 V 5 M 8 1 V 10 M 4 6 L 8 10 L 12 6",
-        "M 6 10 L 10 6 M 5 7 L 2 10 Q 0 16 6 14 L 9 11 M 7 5 L 10 2 Q 16 0 14 6 L 11 9",
-        "M 3 1 H 10 L 13 4 V 15 H 3 Z M 5 8 H 11 M 5 11 H 9"
-    ];
+    function step(by: int) {
+        // The submenu shows its opener first, then its own items.
+        if converting {
+            let count = items.length - main + 1;
+            let place = cursor == submenu ? 0 : cursor - main + 1;
+            let next = mod(place + by + count, count);
+            cursor = next == 0 ? submenu : main + next - 1;
+        } else { cursor = mod(cursor + by + main, main); }
+    }
     init => { self.focus(); }
     key-pressed(event) => {
-        if converting && (event.text == Key.LeftArrow || event.text == Key.Escape) { choose(10); }
-        else if !converting && cursor == 10 && event.text == Key.RightArrow { choose(10); }
+        if converting && (event.text == Key.LeftArrow || event.text == Key.Escape) { choose(submenu); }
+        else if !converting && cursor == submenu && event.text == Key.RightArrow { choose(submenu); }
         else if event.text == Key.Escape { dismiss(); }
-        else if event.text == Key.UpArrow || event.text == Key.LeftArrow || (event.text == Key.Tab && event.modifiers.shift) {
-            cursor = cursor == (converting ? 10 : 0) ? (converting ? items.length - 1 : 10) : cursor - 1;
-        } else if event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.Tab {
-            cursor = cursor == (converting ? items.length - 1 : 10) ? (converting ? 10 : 0) : cursor + 1;
-        } else if (event.text == Key.Return || event.text == " ") && items[cursor].enabled { choose(cursor); }
+        else if event.text == Key.UpArrow || event.text == Key.LeftArrow || event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) { step(-1); }
+        else if event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.Tab { step(1); }
+        else if (event.text == Key.Return || event.text == " ") && items[cursor].enabled { choose(cursor); }
         return accept;
     }
     TouchArea { clicked => { dismiss(); } }
     panel := Rectangle {
         width: min(root.width - 16px, 296px * Theme.text-scale);
-        height: converting ? line * (items.length - 10) + 12px : line * 9 + 24px;
-        x: clamp(anchor-x, 8px, root.width - self.width - 8px);
-        y: clamp(anchor-y, 8px, root.height - self.height - 8px);
+        height: converting ? line * (items.length - main + 1) + 12px :
+            tool-height + line * (main - tools) + 12px + (main > 0 ? items[main - 1].gaps : 0) * 7px;
+        x: clamp(anchor-x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(anchor-y, 8px, max(8px, root.height - self.height - 8px));
         border-radius: 13px; border-width: 1px; border-color: Theme.rim;
         background: Theme.chrome;
         drop-shadow-blur: 24px; drop-shadow-offset-y: 7px; drop-shadow-color: #0006;
         TouchArea {}
-        if !converting: Rectangle { x: 12px; width: parent.width - 24px; y: line * 2 + 8px; height: 1px; background: Theme.divider; }
-        if !converting: Rectangle { x: 12px; width: parent.width - 24px; y: line * 5 + 13px; height: 1px; background: Theme.divider; }
-        for item[i] in root.items: Rectangle {
-            visible: converting ? i >= 10 : i <= 10;
-            property <bool> tool: i < 4;
-            width: tool ? (panel.width - 12px) / 4 : panel.width - 12px;
-            height: tool ? line * 2 - 4px : line;
-            x: tool ? 6px + i * self.width : 6px;
-            y: converting ? 6px + (i - 10) * line : tool ? 6px : (i - 2) * line + (i < 7 ? 11px : 17px);
+        // One highlight glides between the items instead of blinking from row to row.
+        Rectangle {
+            x: cursor-is-tool ? 6px + cursor * self.width : 6px;
+            y: row-y(cursor);
+            width: cursor-is-tool ? (panel.width - 12px) / tools : panel.width - 12px;
+            height: cursor-is-tool ? tool-height : line;
             border-radius: 7px;
-            background: cursor == i ? Theme.selection : transparent;
-            opacity: item.enabled ? 1 : 0.44;
-            accessible-role: button; accessible-label: item.label + " " + item.shortcut;
-            accessible-enabled: item.enabled;
-            accessible-action-default => { if item.enabled { choose(i); } }
-            Glyph {
-                x: tool ? (parent.width - self.width) / 2 : 10px;
-                y: tool ? line - 20px : (line - self.height) / 2;
-                commands: i == 10 && converting ? "M 14 8 H 2 M 7 3 L 2 8 L 7 13" : i >= 10 ? "M 2 5 H 14 L 11 2 M 14 11 H 2 L 5 14" : root.icons[i]; tint: cursor == i ? Theme.selection-ink : Theme.icon;
+            background: !items[cursor].enabled ? Theme.hover : held ? Theme.pressed : Theme.selection;
+            animate x, y, width, height { duration: glide; easing: ease-out; }
+            animate background { duration: glide; }
+            Rectangle {
+                x: cursor-is-tool ? (parent.width - self.width) / 2 : 0px;
+                y: cursor-is-tool ? parent.height - self.height : (parent.height - self.height) / 2;
+                width: cursor-is-tool ? 22px : 3px;
+                height: cursor-is-tool ? 3px : parent.height * 0.5;
+                border-radius: 1.5px;
+                background: items[cursor].enabled && !Theme.high-contrast ? Theme.accent : transparent;
             }
-            Text {
-                x: tool ? 0px : 37px; y: tool ? line - 4px : 0px;
-                width: parent.width - self.x - (tool ? 0px : hint.width + 14px);
-                height: line; text: converting && i == 10 ? "Back to file actions" : item.label; overflow: elide;
-                color: cursor == i ? Theme.selection-ink : Theme.ink;
-                font-size: (tool ? 11px : 13px) * Theme.text-scale;
-                horizontal-alignment: tool ? center : left; vertical-alignment: center;
-            }
-            hint := Text {
-                text: converting ? "" : item.shortcut; width: self.preferred-width; x: parent.width - self.width - 10px;
-                color: cursor == i ? Theme.selection-ink : Theme.muted; font-size: 11px * Theme.text-scale;
-            }
-            hit := TouchArea {
-                moved => { root.cursor = i; }
-                clicked => { if item.enabled { choose(i); } }
+        }
+        for item[i] in root.items: Rectangle {
+            property <bool> tool: i < tools;
+            property <bool> shown: converting ? i == submenu || i >= main : i < main;
+            visible: shown;
+            width: tool ? (panel.width - 12px) / tools : panel.width - 12px;
+            height: tool ? tool-height : line;
+            x: tool ? 6px + i * self.width : 6px;
+            y: row-y(i);
+            if item.line && !converting: Rectangle { x: 6px; y: -4px; width: parent.width - 12px; height: 1px; background: Theme.divider; }
+            Rectangle {
+                border-radius: 7px;
+                property <bool> lit: cursor == i && item.enabled;
+                opacity: item.enabled ? 1 : 0.44;
+                accessible-role: button; accessible-label: item.label + " " + item.shortcut;
+                accessible-enabled: item.enabled;
+                accessible-action-default => { if item.enabled { choose(i); } }
+                Glyph {
+                    x: tool ? (parent.width - self.width) / 2 : lit ? 13px : 10px;
+                    y: tool ? line - (lit ? 22px : 20px) : (line - self.height) / 2;
+                    animate x, y { duration: glide; easing: ease-out; }
+                    animate tint { duration: glide; }
+                    commands: i == submenu && converting ? "M 14 8 H 2 M 7 3 L 2 8 L 7 13" : FileIcon.path(item.icon);
+                    tint: !lit ? Theme.icon : Theme.high-contrast ? Theme.selection-ink : Theme.accent;
+                }
+                Text {
+                    x: tool ? 0px : 37px; y: tool ? line - 4px : 0px;
+                    width: parent.width - self.x - (tool ? 0px : hint.width + 14px);
+                    height: line; text: converting && i == submenu ? "Back to file actions" : item.label; overflow: elide;
+                    color: cursor == i ? Theme.selection-ink : Theme.ink;
+                    font-size: (tool ? 11px : 13px) * Theme.text-scale;
+                    horizontal-alignment: tool ? center : left; vertical-alignment: center;
+                }
+                hint := Text {
+                    text: converting ? "" : item.shortcut; width: self.preferred-width; x: parent.width - self.width - 10px;
+                    color: cursor == i ? Theme.selection-ink : Theme.muted; font-size: 11px * Theme.text-scale;
+                }
+                TouchArea {
+                    mouse-cursor: item.enabled ? MouseCursor.pointer : MouseCursor.default;
+                    // moved only reports drags. Entering an item and moving within it both count as hovering.
+                    changed has-hover => { if self.has-hover { root.cursor = i; } }
+                    pointer-event(event) => { if event.kind == PointerEventKind.move { root.cursor = i; } }
+                    changed pressed => { root.held = self.pressed; }
+                    clicked => { if item.enabled { choose(i); } }
+                }
             }
         }
     }

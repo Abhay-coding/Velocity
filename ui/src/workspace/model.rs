@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs, io,
     os::windows::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
@@ -171,6 +172,9 @@ pub(super) struct Pane {
     pub siblings: Vec<Entry>,
     pub partial: bool,
     pub problem: String,
+    anchor: Option<PathBuf>,
+    // Set when a file operation left new items here. True starts renaming the first one.
+    pub arrival: Option<bool>,
 }
 
 impl Pane {
@@ -189,6 +193,8 @@ impl Pane {
             siblings: vec![],
             partial: false,
             problem: String::new(),
+            anchor: None,
+            arrival: None,
         }
     }
 
@@ -280,6 +286,122 @@ impl Pane {
         }
         visit.selected = Some(entry.path.clone());
         true
+    }
+
+    // Plain clicks replace the selection, Ctrl adds or removes one item, and Shift extends it.
+    pub fn pick(&mut self, index: usize, toggle: bool, range: bool) {
+        let Some(path) = self.entries.get(index).map(|entry| entry.path.clone()) else {
+            self.clear_selection();
+            return;
+        };
+        let cursor = self.selected();
+        let anchor = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| self.entries.iter().position(|entry| &entry.path == anchor))
+            .or(cursor)
+            .unwrap_or(index);
+        let visit = &mut self.history[self.current];
+        if range {
+            visit.marks = Marks::default();
+            for entry in &self.entries[anchor.min(index)..=anchor.max(index)] {
+                visit.marks.insert(&entry.path);
+            }
+            self.anchor = Some(self.entries[anchor].path.clone());
+            visit.selected = Some(path);
+            return;
+        }
+        if toggle {
+            if visit.marks.count() == 0 {
+                if let Some(cursor) = cursor {
+                    visit.marks.insert(&self.entries[cursor].path);
+                }
+            }
+            visit.marks.toggle(&path);
+            visit.selected = if visit.marks.contains(&path) {
+                Some(path.clone())
+            } else {
+                visit.marks.last().cloned()
+            };
+        } else {
+            visit.marks = Marks::default();
+            visit.selected = Some(path.clone());
+        }
+        self.anchor = Some(path);
+    }
+
+    /// Selects items that the next listing is about to contain.
+    pub fn expect(&mut self, paths: Vec<PathBuf>, rename: bool) {
+        self.clear_selection();
+        let visit = &mut self.history[self.current];
+        visit.selected = paths.first().cloned();
+        if paths.len() > 1 {
+            paths.iter().for_each(|path| visit.marks.insert(path));
+        }
+        self.arrival = visit.selected.is_some().then_some(rename);
+    }
+
+    pub fn clear_selection(&mut self) {
+        let visit = &mut self.history[self.current];
+        visit.marks = Marks::default();
+        visit.selected = None;
+        self.anchor = None;
+    }
+
+    pub fn select_all(&mut self) {
+        let cursor = self.selected().unwrap_or(0);
+        let visit = &mut self.history[self.current];
+        visit.marks = Marks::default();
+        for entry in &self.entries {
+            visit.marks.insert(&entry.path);
+        }
+        visit.selected = self.entries.get(cursor).map(|entry| entry.path.clone());
+    }
+
+    /// Files and folders that an action applies to: the marked group, or else the current item.
+    pub fn chosen(&self) -> Vec<PathBuf> {
+        let files: HashSet<_> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.shell)
+            .map(|entry| entry.path.as_path())
+            .collect();
+        self.view().marks.paths(
+            |path| files.contains(path),
+            self.selected()
+                .and_then(|index| self.entries.get(index))
+                .filter(|entry| !entry.shell)
+                .map(|entry| entry.path.as_path()),
+        )
+    }
+
+    /// Finds the next item whose name starts with the typed text, wrapping at the end.
+    pub fn jump(&self, typed: &str) -> Option<usize> {
+        let typed = typed.to_lowercase();
+        let first = typed.chars().next()?;
+        let cursor = self.selected();
+        let find = |prefix: &str, start: usize| {
+            let count = self.entries.len();
+            (0..count).map(|step| (start + step) % count).find(|&index| {
+                self.entries[index]
+                    .row
+                    .name
+                    .to_lowercase()
+                    .starts_with(prefix)
+            })
+        };
+        let next = cursor.map_or(0, |index| index + 1);
+        if typed.chars().nth(1).is_none() {
+            return find(&typed, next);
+        }
+        find(&typed, cursor.unwrap_or(0)).or_else(|| {
+            // Repeating one letter steps through the names that begin with it.
+            typed
+                .chars()
+                .all(|letter| letter == first)
+                .then(|| find(&first.to_string(), next))
+                .flatten()
+        })
     }
 
     pub fn toggle_mark(&mut self, index: usize) {
@@ -553,6 +675,12 @@ impl Workspace {
                 pane.entries = listing.entries;
                 pane.siblings = listing.siblings;
                 pane.partial = listing.partial;
+                // An item that has left the folder must not stay in a hidden selection.
+                let listed: HashSet<_> =
+                    pane.entries.iter().map(|entry| entry.path.as_path()).collect();
+                pane.history[pane.current]
+                    .marks
+                    .retain(|path| listed.contains(path));
             }
             Err(error) => {
                 pane.problem = match error.kind() {
@@ -623,6 +751,65 @@ mod tests {
         assert!(pane.select_for_menu(2));
         assert_eq!(pane.selected(), Some(2));
         assert!(pane.view().marks.paths(|_| true, None).is_empty());
+    }
+
+    fn pane_with(names: &[&str]) -> Pane {
+        let mut pane = Pane::restore(
+            1,
+            TabSnapshot::at(Location::folder(PathBuf::from(r"C:\Studio"))).panes[0].clone(),
+        );
+        pane.entries = names
+            .iter()
+            .map(|name| entry(PathBuf::from(name), name.to_string(), false, None, None, false))
+            .collect();
+        pane
+    }
+
+    fn names(pane: &Pane) -> Vec<String> {
+        pane.chosen()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn clicks_select_like_file_explorer() {
+        let mut pane = pane_with(&["a", "b", "c", "d", "e"]);
+        pane.pick(1, false, false);
+        pane.pick(3, true, false);
+        assert_eq!(names(&pane), ["b", "d"]);
+        pane.pick(3, true, false);
+        assert_eq!((names(&pane), pane.selected()), (vec!["b".into()], Some(1)));
+        pane.pick(1, true, false);
+        assert!(names(&pane).is_empty());
+
+        pane.pick(3, false, false);
+        pane.pick(1, false, true);
+        assert_eq!(names(&pane), ["b", "c", "d"]);
+        pane.pick(4, false, true);
+        assert_eq!(names(&pane), ["d", "e"]);
+        pane.pick(0, false, false);
+        assert_eq!(names(&pane), ["a"]);
+
+        pane.select_all();
+        assert_eq!(names(&pane).len(), 5);
+        pane.clear_selection();
+        assert!(names(&pane).is_empty());
+        assert_eq!(pane.selected(), None);
+    }
+
+    #[test]
+    fn typing_jumps_to_matching_names() {
+        let mut pane = pane_with(&["Album", "Beta", "Bravo", "Budget", "Élan"]);
+        assert_eq!(pane.jump("b"), Some(1));
+        pane.pick(1, false, false);
+        assert_eq!(pane.jump("b"), Some(2));
+        assert_eq!(pane.jump("bu"), Some(3));
+        pane.pick(3, false, false);
+        assert_eq!(pane.jump("bb"), Some(1));
+        assert_eq!(pane.jump("é"), Some(4));
+        assert_eq!(pane.jump("z"), None);
+        assert_eq!(pane_with(&[]).jump("a"), None);
     }
 
     #[test]
@@ -707,6 +894,15 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 partial = true;
                 continue;
             };
+            let name = item.file_name().to_string_lossy().into_owned();
+            // Running copies and undone files wait in these folders. Moving one would break redo.
+            if kind.is_dir()
+                && [".velocity-copy-", ".velocity-undo-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
             let directory = kind.is_dir() || kind.is_symlink_dir();
             let metadata = item.metadata().ok();
             let path = item.path();
@@ -718,7 +914,6 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
             {
                 pending.push(path.clone());
             }
-            let name = item.file_name().to_string_lossy().into_owned();
             if !terms.is_empty() {
                 let folded = name.to_lowercase();
                 if !terms.iter().all(|term| folded.contains(term)) {

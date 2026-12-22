@@ -1,0 +1,278 @@
+//! Keys and buttons that people already know from File Explorer.
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use slint::ComponentHandle;
+
+use crate::{file_jobs, FileCommand, WorkspaceWindow};
+
+use super::{clipboard, model::Workspace, paint_marks, paint_pane, Browser};
+
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
+
+impl Browser {
+    pub(super) fn wire_file_commands(&self, ui: &WorkspaceWindow) {
+        let (this, weak) = (self.clone(), ui.as_weak());
+        ui.on_file_command(move |command| {
+            if let Some(ui) = weak.upgrade() {
+                this.run_file_command(&ui, command);
+            }
+        });
+        let (this, weak) = (self.clone(), ui.as_weak());
+        ui.on_pick_row(move |index, toggle, range| {
+            let Some(ui) = weak.upgrade() else { return };
+            this.finish_rename(&ui, false);
+            this.change_selection(&ui, |pane| {
+                pane.pick(usize::try_from(index).unwrap_or(usize::MAX), toggle, range)
+            });
+        });
+        let (this, weak) = (self.clone(), ui.as_weak());
+        ui.on_finish_rename(move |save| {
+            let Some(ui) = weak.upgrade() else { return };
+            if save {
+                this.finish_rename(&ui, true);
+            } else {
+                this.renaming.lock().unwrap().take();
+                ui.set_renaming(false);
+            }
+        });
+        let (this, weak) = (self.clone(), ui.as_weak());
+        ui.on_show_arrival(move |slot| {
+            if let Some(ui) = weak.upgrade() {
+                this.show_arrival(&ui, slot as usize);
+            }
+        });
+        let this = self.clone();
+        let typed = RefCell::new((String::new(), Instant::now()));
+        ui.on_find_typed(move |text| {
+            let mut typed = typed.borrow_mut();
+            if typed.1.elapsed() > TYPING_PAUSE {
+                typed.0.clear();
+            }
+            // Slint reports arrows, function keys and similar as private-use characters.
+            let printable = !text.is_empty()
+                && text
+                    .chars()
+                    .all(|ch| !ch.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&ch));
+            if !printable || (text == " " && typed.0.is_empty()) {
+                return -2;
+            }
+            typed.0.push_str(&text);
+            typed.1 = Instant::now();
+            let state = this.state.lock().unwrap();
+            state
+                .active()
+                .and_then(|tab| tab.active().jump(&typed.0))
+                .map_or(-1, |index| index as i32)
+        });
+    }
+
+    fn run_file_command(&self, ui: &WorkspaceWindow, command: FileCommand) {
+        self.finish_rename(ui, false);
+        let changes_files = !matches!(
+            command,
+            FileCommand::Copy | FileCommand::Cut | FileCommand::SelectAll
+        );
+        if changes_files && ui.get_transfer_busy() {
+            ui.set_action_notice("A file operation is still running".into());
+            return;
+        }
+        match command {
+            FileCommand::Copy => ui.invoke_copy_files(),
+            FileCommand::Cut => self.place_on_clipboard(ui, true),
+            FileCommand::Paste => ui.invoke_paste_files(true),
+            FileCommand::Rename => self.begin_rename(ui),
+            FileCommand::Delete => {
+                let files = self.selected_files();
+                if files.is_empty() {
+                    ui.set_action_notice("Select files or folders first".into());
+                    return;
+                }
+                ui.set_delete_prompt(delete_prompt(&files).into());
+                ui.set_confirm_recycle(true);
+            }
+            FileCommand::Undo | FileCommand::Redo => {
+                let redo = matches!(command, FileCommand::Redo);
+                ui.invoke_refresh_transfer_state();
+                let ready = if redo {
+                    ui.get_can_redo_transfer()
+                } else {
+                    ui.get_can_undo_transfer()
+                };
+                if ready {
+                    ui.invoke_reverse_transfer(redo);
+                } else {
+                    let name = if redo { "redo" } else { "undo" };
+                    ui.set_action_notice(format!("Nothing to {name}").into());
+                }
+            }
+            FileCommand::SelectAll => self.change_selection(ui, |pane| pane.select_all()),
+            FileCommand::NewFolder => {
+                let Some(folder) = self.active_folder() else {
+                    ui.set_action_notice("Open a folder to create a new one inside it".into());
+                    return;
+                };
+                let state = self.state.clone();
+                self.single_job(ui, "Creating a folder…", move |_| {
+                    let (path, receipt) = file_jobs::new_folder(&folder)?;
+                    arrive(&state, &folder, vec![path], true);
+                    Ok(("Folder created · Type a name".into(), Some(receipt)))
+                });
+            }
+        }
+    }
+
+    pub(super) fn change_selection(
+        &self,
+        ui: &WorkspaceWindow,
+        change: impl FnOnce(&mut super::Pane),
+    ) {
+        ui.set_confirm_recycle(false);
+        let mut state = self.state.lock().unwrap();
+        if let Some(tab) = state.active_mut() {
+            let slot = tab.active;
+            change(tab.active_mut());
+            paint_pane(ui, tab.active(), slot, false);
+            paint_marks(ui, tab.active(), slot);
+        }
+        self.dock.update(ui, &state, &self.services.runtime);
+    }
+
+    pub(super) fn place_on_clipboard(&self, ui: &WorkspaceWindow, cut: bool) {
+        let paths = self.selected_files();
+        if paths.is_empty() {
+            ui.set_action_notice("Select files or folders first".into());
+            return;
+        }
+        self.put_on_clipboard(ui, paths, cut);
+    }
+
+    pub(super) fn put_on_clipboard(&self, ui: &WorkspaceWindow, paths: Vec<PathBuf>, cut: bool) {
+        let weak = ui.as_weak();
+        self.services.runtime.spawn_blocking(move || {
+            let message = clipboard::put(&paths, cut).map_or_else(
+                |error| format!("Could not use the clipboard · {error}"),
+                |()| {
+                    let action = if cut {
+                        "ready to move. Paste where you want them"
+                    } else {
+                        "copied"
+                    };
+                    format!("{} {action}", count(paths.len()))
+                },
+            );
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(message.into()));
+        });
+    }
+
+    /// Scrolls to newly arrived items after the folder has been painted.
+    fn show_arrival(&self, ui: &WorkspaceWindow, slot: usize) {
+        let arrival = {
+            let mut state = self.state.lock().unwrap();
+            let Some(tab) = state.active_mut() else {
+                return;
+            };
+            let active = tab.active == slot;
+            let pane = &mut tab.panes[slot];
+            let rename = pane.arrival.take();
+            pane.selected()
+                .zip(rename)
+                .map(|(index, rename)| (index, rename && active))
+        };
+        if let Some((index, rename)) = arrival {
+            ui.invoke_reveal_row(slot as i32, index as i32);
+            if rename && ui.get_browsing() {
+                self.begin_rename(ui);
+            }
+        }
+    }
+
+    fn begin_rename(&self, ui: &WorkspaceWindow) {
+        let paths = self.selected_files();
+        let (cursor, folder) = {
+            let state = self.state.lock().unwrap();
+            let pane = state.active().map(|tab| tab.active());
+            pane.map_or((None, false), |pane| {
+                let folder = pane
+                    .entries
+                    .iter()
+                    .any(|entry| entry.row.folder && paths.first() == Some(&entry.path));
+                (pane.selected(), folder)
+            })
+        };
+        match paths.as_slice() {
+            [] => ui.set_action_notice("Select an item to rename".into()),
+            [path] => {
+                let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+                    return;
+                };
+                ui.set_rename_text(name.as_ref().into());
+                ui.set_rename_stem(name_stem(&name, folder));
+                *self.renaming.lock().unwrap() = Some(path.clone());
+                if let Some(cursor) = cursor {
+                    ui.invoke_reveal_row(ui.get_active_pane(), cursor as i32);
+                }
+                ui.set_renaming(true);
+            }
+            _ => ui.set_edit_filename(true),
+        }
+    }
+
+    fn finish_rename(&self, ui: &WorkspaceWindow, follow: bool) {
+        let Some(path) = self.renaming.lock().unwrap().take() else {
+            return;
+        };
+        ui.set_renaming(false);
+        let name = ui.get_rename_text().trim().to_owned();
+        if name.is_empty() || path.file_name().is_some_and(|old| old == name.as_str()) {
+            return;
+        }
+        let state = self.state.clone();
+        self.single_job(ui, "Renaming item…", move |cancel| {
+            let (target, receipt) = file_jobs::rename_one(&path, &name, cancel)?;
+            if follow {
+                if let Some(folder) = target.parent() {
+                    arrive(&state, folder, vec![target.clone()], false);
+                }
+            }
+            Ok((format!("Renamed to {name}"), receipt))
+        });
+    }
+}
+
+/// Selects items that a finished job left in the open folder, once the folder reloads.
+pub(super) fn arrive(state: &Mutex<Workspace>, folder: &Path, paths: Vec<PathBuf>, rename: bool) {
+    let mut state = state.lock().unwrap();
+    let Some(pane) = state.active_mut().map(|tab| tab.active_mut()) else {
+        return;
+    };
+    if pane.view().location.path() == Some(folder) {
+        pane.expect(paths, rename);
+    }
+}
+
+/// Explorer leaves the extension out of the initial selection.
+pub(super) fn name_stem(name: &str, folder: bool) -> i32 {
+    let stem = Path::new(name).file_stem().filter(|_| !folder);
+    stem.map_or(name.len(), |stem| stem.to_string_lossy().len()) as i32
+}
+
+fn count(items: usize) -> String {
+    format!("{items} {}", if items == 1 { "item" } else { "items" })
+}
+
+pub(super) fn delete_prompt(files: &[PathBuf]) -> String {
+    match files {
+        [file] => format!(
+            "Move \"{}\" to the Recycle Bin?",
+            file.file_name()
+                .unwrap_or(file.as_os_str())
+                .to_string_lossy()
+        ),
+        _ => format!("Move {} to the Recycle Bin?", count(files.len())),
+    }
+}

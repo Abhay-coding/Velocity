@@ -7,6 +7,12 @@ members = [
     "mft",
     "native",
 ]
+exclude = ["vendor"]
+
+# Sharper text. See vendor/README.md.
+[patch.crates-io]
+femtovg = { path = "vendor/femtovg" }
+i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg" }
 
 [workspace.dependencies]
 slint = { version = "1.5", features = ["backend-winit", "renderer-software", "std"] }

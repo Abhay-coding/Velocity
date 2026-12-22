@@ -1,19 +1,23 @@
-use super::{convert, paint_pane, Action, Browser, Target, WorkspaceWindow};
-use crate::ExplorerCommand;
+use super::{
+    clipboard, convert, paint_marks, paint_pane, Action, Browser, Target, WorkspaceWindow,
+};
+use crate::{ExplorerCommand, FileCommand};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 #[derive(Clone, Copy)]
-enum Choice {
+pub(super) enum Choice {
     Options,
     Convert(convert::Format),
-    Copy,
-    Rename,
+    File(FileCommand),
     Properties,
-    Recycle,
+    Refresh,
     Open,
     Command(Action),
 }
+
+// Choice, label, icon, enabled, and whether a divider goes above.
+pub(super) type Row = (Choice, &'static str, &'static str, bool, bool);
 
 impl Browser {
     pub(super) fn wire_context_menu(&self, ui: &WorkspaceWindow) {
@@ -24,6 +28,19 @@ impl Browser {
             request.borrow_mut().take();
             let Some(ui) = weak.upgrade() else { return };
             ui.set_explorer_commands(ModelRc::default());
+            if index < 0 {
+                browser.change_selection(&ui, |pane| pane.clear_selection());
+                let rows = browser.folder_menu(&ui);
+                browser.show_menu(&ui, &rows, 0, -1, rows.len());
+                *request.borrow_mut() = Some((
+                    ui.get_active_tab(),
+                    ui.get_active_pane(),
+                    None,
+                    Vec::new(),
+                    rows,
+                ));
+                return;
+            }
             let (path, shell, folder) = {
                 let mut state = browser.state.lock().unwrap();
                 let Some(tab) = state.active_mut() else {
@@ -42,63 +59,29 @@ impl Browser {
                             entry.row.folder && pane.view().marks.contains(&entry.path)
                         }),
                 );
-                paint_pane(&ui, pane, tab.active, true);
+                paint_pane(&ui, pane, tab.active, false);
+                paint_marks(&ui, pane, tab.active);
                 browser.dock.update(&ui, &state, &browser.services.runtime);
                 target
             };
             ui.set_confirm_recycle(false);
             let files = browser.selected_files();
-            let local = !shell && !files.is_empty();
-            let one = local && files.len() == 1;
-            let editable = local && !ui.get_transfer_busy();
-            let mut rows = vec![
-                (Choice::Copy, "Copy", local),
-                (Choice::Rename, "Rename", editable && one),
-                (Choice::Properties, "Details", editable && one),
-                (Choice::Recycle, "Recycle", editable),
-                (Choice::Open, "Open", one || shell),
-                (
-                    Choice::Command(Action::Preview),
-                    if ui.get_preview_shown() {
-                        "Hide preview"
-                    } else {
-                        "Preview"
-                    },
-                    one && ui.get_preview_enabled(),
-                ),
-                (
-                    Choice::Command(Action::OpenContaining),
-                    "Open containing folder",
-                    one && path.parent().is_some(),
-                ),
-                (Choice::Command(Action::AddToShelf), "Add to Shelf", local),
-                (Choice::Command(Action::CopyPath), "Copy path", local),
-                (Choice::Command(Action::CopyName), "Copy filename", local),
-                (Choice::Options, "Convert & compress", editable && !folder),
-            ];
-            if editable && !folder {
-                rows.extend(
-                    convert::Format::options(&files)
-                        .into_iter()
-                        .map(|(format, label)| (Choice::Convert(format), label, true)),
-                );
-            }
-            let items = rows
-                .iter()
-                .map(|&(choice, label, enabled)| ExplorerCommand {
-                    label: label.into(),
-                    shortcut: match choice {
-                        Choice::Open => "Enter".into(),
-                        Choice::Options => "›".into(),
-                        Choice::Command(action) => browser.commands.shortcut_label(action),
-                        _ => Default::default(),
-                    },
-                    enabled,
-                })
-                .collect::<Vec<_>>();
-            *request.borrow_mut() =
-                Some((ui.get_active_tab(), ui.get_active_pane(), path, files, rows));
-            ui.set_explorer_commands(ModelRc::new(VecModel::from(items)));
+            let (rows, submenu, main) = browser.file_rows(
+                &ui,
+                &files,
+                shell,
+                folder,
+                (ui.get_preview_shown(), ui.get_preview_enabled()),
+                path.parent().is_some(),
+            );
+            browser.show_menu(&ui, &rows, 4, submenu, main);
+            *request.borrow_mut() = Some((
+                ui.get_active_tab(),
+                ui.get_active_pane(),
+                Some(path),
+                files,
+                rows,
+            ));
         });
 
         let (browser, weak) = (self.clone(), ui.as_weak());
@@ -107,7 +90,7 @@ impl Browser {
             let Some((tab, slot, path, files, rows)) = pending.borrow_mut().take() else {
                 return;
             };
-            let Some(&(choice, _, true)) = rows.get(index as usize) else {
+            let Some(&(choice, _, _, true, _)) = rows.get(index as usize) else {
                 return;
             };
             // A refresh or tab switch can replace the row under an open menu.
@@ -115,8 +98,7 @@ impl Browser {
                 let state = browser.state.lock().unwrap();
                 state.active().is_some_and(|tab| {
                     let pane = tab.active();
-                    pane.selected()
-                        .is_some_and(|i| pane.entries[i].path == path)
+                    pane.selected().map(|i| &pane.entries[i].path) == path.as_ref()
                 })
             };
             if !current
@@ -130,23 +112,201 @@ impl Browser {
             }
             match choice {
                 Choice::Convert(format) if !ui.get_transfer_busy() => {
-                    let panel = ui.get_transfer_panel();
                     browser.single_job(&ui, "Creating a copy…", move |cancel| {
                         Ok((convert::run(&files, format, cancel)?, None))
                     });
-                    ui.set_transfer_panel(panel);
                 }
                 Choice::Open => ui.invoke_open_row(ui.get_selected_row()),
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
-                Choice::Copy => ui.invoke_copy_files(),
+                Choice::File(command) => ui.invoke_file_command(command),
+                Choice::Refresh => ui.invoke_refresh(),
                 Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
-                Choice::Rename | Choice::Recycle if !ui.get_transfer_busy() => {
-                    ui.set_transfer_panel(true);
-                    ui.set_edit_filename(matches!(choice, Choice::Rename));
-                    ui.set_confirm_recycle(matches!(choice, Choice::Recycle));
-                }
                 _ => {}
             }
         });
+    }
+
+    /// The menu for files: four icon actions, the list, then the convert choices.
+    pub(super) fn file_rows(
+        &self,
+        ui: &WorkspaceWindow,
+        files: &[PathBuf],
+        shell: bool,
+        folder: bool,
+        preview: (bool, bool),
+        reveal: bool,
+    ) -> (Vec<Row>, i32, usize) {
+        let local = !shell && !files.is_empty();
+        let one = local && files.len() == 1;
+        let editable = local && !ui.get_transfer_busy();
+        let mut rows: Vec<Row> = vec![
+            (Choice::File(FileCommand::Cut), "Cut", "cut", local, false),
+            (
+                Choice::File(FileCommand::Copy),
+                "Copy",
+                "copy",
+                local,
+                false,
+            ),
+            (
+                Choice::File(FileCommand::Rename),
+                "Rename",
+                "rename",
+                editable,
+                false,
+            ),
+            (
+                Choice::File(FileCommand::Delete),
+                "Delete",
+                "delete",
+                editable,
+                false,
+            ),
+            (Choice::Open, "Open", "open", one || shell, true),
+            (
+                Choice::Command(Action::Preview),
+                if preview.0 { "Hide preview" } else { "Preview" },
+                "preview",
+                one && preview.1,
+                false,
+            ),
+            (
+                Choice::Command(Action::OpenContaining),
+                "Open containing folder",
+                "reveal",
+                one && reveal,
+                false,
+            ),
+            (
+                Choice::Command(Action::CopyPath),
+                "Copy path",
+                "link",
+                local,
+                true,
+            ),
+            (
+                Choice::Command(Action::CopyName),
+                "Copy filename",
+                "text",
+                local,
+                false,
+            ),
+            (
+                Choice::Command(Action::AddToShelf),
+                "Add to Shelf",
+                "shelf",
+                local,
+                false,
+            ),
+            (
+                Choice::Options,
+                "Convert & compress",
+                "convert",
+                editable && !folder,
+                false,
+            ),
+            (
+                Choice::Properties,
+                "Properties",
+                "properties",
+                editable && one,
+                true,
+            ),
+        ];
+        let (submenu, main) = (10, rows.len());
+        if editable && !folder {
+            rows.extend(
+                convert::Format::options(files)
+                    .into_iter()
+                    .map(|(format, label)| {
+                        (Choice::Convert(format), label, "convert", true, false)
+                    }),
+            );
+        }
+        (rows, submenu, main)
+    }
+
+    /// The menu for the empty space around the files.
+    fn folder_menu(&self, ui: &WorkspaceWindow) -> Vec<Row> {
+        let folder = self.active_folder().is_some();
+        let ready = folder && !ui.get_transfer_busy();
+        ui.invoke_refresh_transfer_state();
+        vec![
+            (
+                Choice::File(FileCommand::NewFolder),
+                "New folder",
+                "new-folder",
+                ready,
+                false,
+            ),
+            (
+                Choice::File(FileCommand::Paste),
+                "Paste",
+                "paste",
+                ready && clipboard::has_files(),
+                false,
+            ),
+            (
+                Choice::File(FileCommand::Undo),
+                "Undo",
+                "undo",
+                ui.get_can_undo_transfer() && !ui.get_transfer_busy(),
+                false,
+            ),
+            (
+                Choice::File(FileCommand::SelectAll),
+                "Select all",
+                "select",
+                true,
+                true,
+            ),
+            (Choice::Refresh, "Refresh", "refresh", true, false),
+            (
+                Choice::Command(Action::Terminal),
+                "Open in Terminal",
+                "terminal",
+                folder,
+                true,
+            ),
+        ]
+    }
+
+    pub(super) fn show_menu(
+        &self,
+        ui: &WorkspaceWindow,
+        rows: &[Row],
+        tools: i32,
+        submenu: i32,
+        main: usize,
+    ) {
+        let mut gaps = 0;
+        let items = rows
+            .iter()
+            .map(|&(choice, label, icon, enabled, gap)| {
+                gaps += i32::from(gap);
+                ExplorerCommand {
+                    label: label.into(),
+                    icon: icon.into(),
+                    gaps,
+                    line: gap,
+                    shortcut: match choice {
+                        Choice::Open => "Enter".into(),
+                        Choice::Options => "›".into(),
+                        Choice::Refresh => "F5".into(),
+                        Choice::File(FileCommand::NewFolder) => "Ctrl+Shift+N".into(),
+                        Choice::File(FileCommand::Paste) => "Ctrl+V".into(),
+                        Choice::File(FileCommand::Undo) => "Ctrl+Z".into(),
+                        Choice::File(FileCommand::SelectAll) => "Ctrl+A".into(),
+                        Choice::Command(action) => self.commands.shortcut_label(action),
+                        _ => Default::default(),
+                    },
+                    enabled,
+                }
+            })
+            .collect::<Vec<_>>();
+        ui.set_explorer_tools(tools);
+        ui.set_explorer_submenu(submenu);
+        ui.set_explorer_main(main as i32);
+        ui.set_explorer_commands(ModelRc::new(VecModel::from(items)));
     }
 }

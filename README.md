@@ -102,6 +102,8 @@ For a date filter, try `PDFs in Downloads modified last week`. Review the dates 
 | Search commands | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
 | Filter the current folder | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
 | Edit the folder address | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
+| Copy, cut, paste, undo | <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> / <kbd>Z</kbd> |
+| Rename, or delete to the Recycle Bin | <kbd>F2</kbd> / <kbd>Delete</kbd> |
 | Open file actions | <kbd>Shift</kbd> + <kbd>F10</kbd> |
 | Toggle the preview pane | <kbd>Alt</kbd> + <kbd>P</kbd> |
 | Open, switch, or close a tab | <kbd>Ctrl</kbd> + <kbd>T</kbd> / <kbd>Tab</kbd> / <kbd>W</kbd> |
@@ -140,5 +142,7 @@ pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 ```
 
 [File operations](docs/phase-8-file-tools.md) · [Content search and offline catalogs](docs/phase-9-content-discovery.md) · [Brand assets](docs/brand.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
 [Report a bug or suggest a workflow](https://github.com/Abhay-coding/Velocity/issues). Include your Windows version, the Velocity release or commit, and the steps to reproduce the issue. Replace private filenames and paths with examples.

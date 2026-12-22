@@ -13,7 +13,7 @@ use crate::{
     WorkspaceWindow,
 };
 
-use super::Browser;
+use super::{clipboard, file_commands::arrive, Browser};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -75,7 +75,6 @@ impl State {
         ui.set_transfer_paused(false);
         *running = Some(cancel.clone());
         ui.set_transfer_busy(true);
-        ui.set_transfer_panel(true);
         Some(cancel)
     }
 
@@ -99,6 +98,27 @@ impl State {
             ui.set_action_notice(message.into());
         });
     }
+}
+
+/// Recycles each item and returns the ones that left, with a message for the user.
+pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<PathBuf>, String) {
+    let mut sent = Vec::new();
+    let mut problems = Vec::new();
+    for path in paths {
+        if cancel.load(Ordering::Acquire) {
+            problems.push("Canceled".into());
+            break;
+        }
+        match file_jobs::recycle(&path, cancel) {
+            Ok(()) => sent.push(path),
+            Err(error) => problems.push(format!("{} · {error:#}", path.display())),
+        }
+    }
+    let mut result = format!("{} sent to the Windows Recycle Bin", sent.len());
+    if !problems.is_empty() {
+        result.push_str(&format!(" · {}", problems.join(" / ")));
+    }
+    (sent, result)
 }
 
 impl Browser {
@@ -165,22 +185,7 @@ impl Browser {
         let this = self.clone();
         ui.on_copy_files(move || {
             if let Some(ui) = weak.upgrade() {
-                let paths = this.selected_files();
-                if paths.is_empty() {
-                    ui.set_action_notice("Select files first".into());
-                    return;
-                }
-                let weak = ui.as_weak();
-                this.services.runtime.spawn_blocking(move || {
-                    let message = arboard::Clipboard::new()
-                        .and_then(|mut clipboard| clipboard.set().file_list(&paths))
-                        .map_or_else(
-                            |error| error.to_string(),
-                            |_| format!("{} items copied to the clipboard", paths.len()),
-                        );
-                    let _ =
-                        weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(message.into()));
-                });
+                this.place_on_clipboard(&ui, false);
             }
         });
         let weak = ui.as_weak();
@@ -198,19 +203,24 @@ impl Browser {
                 ui.set_action_notice("Open a folder to paste files".into());
                 return;
             };
-            match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get().file_list()) {
-                Ok(paths) => this.start_transfer(
+            match clipboard::get() {
+                Some((paths, cut)) => this.start_transfer(
                     &ui,
                     paths,
                     folder,
-                    Transfer::Copy,
+                    if cut.is_some() {
+                        Transfer::Move
+                    } else {
+                        Transfer::Copy
+                    },
                     if keep_both {
                         Conflict::KeepBoth
                     } else {
                         Conflict::Skip
                     },
+                    cut,
                 ),
-                Err(_) => ui.set_action_notice("The clipboard contains no files".into()),
+                None => ui.set_action_notice("The clipboard contains no files".into()),
             }
         });
         let weak = ui.as_weak();
@@ -274,6 +284,7 @@ impl Browser {
                     folder,
                     Transfer::Copy,
                     Conflict::KeepBoth,
+                    None,
                 );
             }
         });
@@ -372,23 +383,7 @@ impl Browser {
                 return;
             }
             this.single_job(&ui, "Sending files to the Recycle Bin…", move |cancel| {
-                let mut sent = 0;
-                let mut problems = Vec::new();
-                for path in paths {
-                    if cancel.load(Ordering::Acquire) {
-                        problems.push("Canceled".into());
-                        break;
-                    }
-                    match file_jobs::recycle(&path, cancel) {
-                        Ok(()) => sent += 1,
-                        Err(error) => problems.push(format!("{} · {error:#}", path.display())),
-                    }
-                }
-                let mut result = format!("{sent} sent to the Windows Recycle Bin");
-                if !problems.is_empty() {
-                    result.push_str(&format!(" · {}", problems.join(" / ")));
-                }
-                Ok((result, None))
+                Ok((recycle_all(paths, cancel).1, None))
             });
         });
         let weak = ui.as_weak();
@@ -436,7 +431,7 @@ impl Browser {
         });
     }
 
-    fn active_folder(&self) -> Option<PathBuf> {
+    pub(super) fn active_folder(&self) -> Option<PathBuf> {
         self.state.lock().unwrap().active().and_then(|tab| {
             tab.active()
                 .view()
@@ -511,25 +506,17 @@ impl Browser {
         let Some(tab) = state.active() else {
             return Vec::new();
         };
-        let pane = tab.active();
-        pane.view().marks.paths(
-            |path| {
-                pane.entries
-                    .iter()
-                    .any(|row| !row.shell && row.path == path)
-            },
-            pane.selected()
-                .and_then(|index| pane.entries.get(index))
-                .filter(|row| !row.shell)
-                .map(|row| row.path.as_path()),
-        )
+        tab.active().chosen()
     }
 
     fn inspect_file(&self, ui: &WorkspaceWindow, kind: i32) {
-        let Some(path) = self.selected_files().into_iter().next() else {
-            ui.set_action_notice("Select an item first".into());
-            return;
-        };
+        match self.selected_files().into_iter().next() {
+            Some(path) => self.inspect_path(ui, path, kind),
+            None => ui.set_action_notice("Select an item first".into()),
+        }
+    }
+
+    pub(super) fn inspect_path(&self, ui: &WorkspaceWindow, path: PathBuf, kind: i32) {
         let jobs = self.services.transfers.clone();
         let Some(cancel) = jobs.begin(ui) else { return };
         ui.set_action_notice("Reading file information…".into());
@@ -547,19 +534,7 @@ impl Browser {
             state.active().and_then(|tab| {
                 let dest = tab.split.then(|| tab.panes.get(1 - tab.active))??;
                 let folder = dest.view().location.path()?.to_owned();
-                let pane = tab.active();
-                let files = pane.view().marks.paths(
-                    |path| {
-                        pane.entries
-                            .iter()
-                            .any(|row| !row.shell && row.path == path)
-                    },
-                    pane.selected()
-                        .and_then(|index| pane.entries.get(index))
-                        .filter(|row| !row.shell)
-                        .map(|row| row.path.as_path()),
-                );
-                Some((files, folder))
+                Some((tab.active().chosen(), folder))
             })
         };
         let Some((paths, folder)) = selection else {
@@ -576,7 +551,7 @@ impl Browser {
         } else {
             Conflict::Skip
         };
-        self.start_transfer(ui, paths, folder, action, conflict);
+        self.start_transfer(ui, paths, folder, action, conflict, None);
     }
 
     fn start_transfer(
@@ -586,6 +561,7 @@ impl Browser {
         folder: PathBuf,
         action: Transfer,
         conflict: Conflict,
+        cut: Option<u32>,
     ) {
         if paths.is_empty() {
             ui.set_action_notice("Select files or folders to transfer".into());
@@ -596,6 +572,7 @@ impl Browser {
         let weak = ui.as_weak();
         let verify = ui.get_verify_copy();
         ui.set_can_pause_transfer(true);
+        let state = self.state.clone();
         self.services.runtime.spawn_blocking(move || {
             let control = TransferControl {
                 cancel: &cancel,
@@ -604,6 +581,7 @@ impl Browser {
                 expected: None,
             };
             let mut receipts = Vec::new();
+            let mut arrived = Vec::new();
             let mut complete = 0;
             let mut skipped = 0;
             let mut failures = Vec::new();
@@ -611,6 +589,14 @@ impl Browser {
             for (index, path) in paths.into_iter().enumerate() {
                 if cancel.load(Ordering::Acquire) {
                     break;
+                }
+                if action == Transfer::Move
+                    && path
+                        .parent()
+                        .is_some_and(|parent| clipboard::same_folder(parent, &folder))
+                {
+                    skipped += 1;
+                    continue;
                 }
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let progress = format!(
@@ -626,13 +612,20 @@ impl Browser {
                 );
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(progress.into()));
                 match file_jobs::transfer_with_options(&path, &folder, action, conflict, &control) {
-                    Ok(Some((_, receipt))) => {
+                    Ok(Some((target, receipt))) => {
                         complete += 1;
+                        arrived.push(target);
                         receipts.extend(receipt);
                     }
                     Ok(None) => skipped += 1,
                     Err(error) => failures.push(format!("{name} · {error:#}")),
                 }
+            }
+            if let Some(token) = cut.filter(|_| complete == total) {
+                clipboard::finish_cut(token);
+            }
+            if !arrived.is_empty() {
+                arrive(&state, &folder, arrived, false);
             }
             let undoable = receipts.len();
             if complete > 0 {

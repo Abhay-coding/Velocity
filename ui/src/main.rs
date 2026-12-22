@@ -611,6 +611,7 @@ fn main() -> VelocityResult<()> {
             ui.set_quick_message(format!("Could not open {name}. Check the folder location and permissions.").into());
         }
     });
+    browser.wire_search_menu(&ui, state.clone());
     commands::wire_search(&ui, commands.clone(), state.clone(), runtime.handle().clone(), browser.clone());
     let session_browser = browser.clone();
     let weak = ui.as_weak();

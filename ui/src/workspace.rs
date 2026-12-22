@@ -28,12 +28,17 @@ use crate::{
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
+mod clipboard;
 mod context_menu;
 mod convert;
 mod dock;
+#[cfg(test)]
+mod explorer_habits;
+mod file_commands;
 mod model;
 mod photos;
 mod places;
+mod search_menu;
 pub(crate) use places::home_folder;
 mod sessions;
 mod thumbnails;
@@ -80,6 +85,7 @@ pub(crate) struct Browser {
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
+    renaming: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Browser {
@@ -124,6 +130,7 @@ impl Browser {
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
             review_plan: Arc::default(),
+            renaming: Arc::default(),
             places: Arc::default(),
             services,
             detached,
@@ -134,6 +141,7 @@ impl Browser {
         crate::preview::host::connect(ui);
         browser.wire(ui);
         browser.wire_context_menu(ui);
+        browser.wire_file_commands(ui);
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
@@ -364,10 +372,15 @@ impl Browser {
                         }
                     }
                 }
-                if let Some(slot) = state.complete(key, listing) {
+                let shown = state.complete(key, listing);
+                if let Some(slot) = shown {
                     let tab = state.active().unwrap();
                     paint_pane(&ui, &tab.panes[slot], slot, true);
                     dock.update(&ui, &state, &runtime);
+                }
+                drop(state);
+                if let Some(slot) = shown {
+                    ui.invoke_show_arrival(slot as i32);
                 }
             });
         });
@@ -911,16 +924,8 @@ impl Browser {
             let cursor = pane
                 .selected()
                 .filter(|&index| !pane.entries[index].shell)
-                .map(|index| pane.entries[index].path.as_path());
-            let paths = pane.view().marks.paths(
-                |path| {
-                    pane.entries
-                        .iter()
-                        .any(|entry| !entry.shell && entry.path == path)
-                },
-                cursor,
-            );
-            (paths, cursor.map(Path::to_path_buf))
+                .map(|index| pane.entries[index].path.clone());
+            (pane.chosen(), cursor)
         };
         if paths.is_empty() {
             return;
@@ -1304,7 +1309,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             .filter(|entry| visit.marks.contains(&entry.path))
             .count();
         let selection = if marked > 0 {
-            format!(" · {marked} marked")
+            format!(" · {marked} selected")
         } else {
             selected.map_or_else(String::new, |index| {
                 format!(" · Selected {}", pane.entries[index].row.name)
@@ -1405,6 +1410,23 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             pane.scroll()
         };
         ui.invoke_restore_pane_scroll(slot as i32, offset);
+    }
+}
+
+/// Updates selection marks in place, so a long list keeps its rows and scroll position.
+fn paint_marks(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
+    let rows = if slot == 0 {
+        ui.get_first()
+    } else {
+        ui.get_second()
+    }
+    .rows;
+    for (index, entry) in pane.entries.iter().enumerate() {
+        let marked = pane.view().marks.contains(&entry.path);
+        if let Some(mut row) = rows.row_data(index).filter(|row| row.marked != marked) {
+            row.marked = marked;
+            rows.set_row_data(index, row);
+        }
     }
 }
 

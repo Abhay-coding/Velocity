@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -211,7 +211,9 @@ const RESERVED: &[&str] = &[
     "Alt+Right",
     "Alt+Up",
     "F5",
+    "F2",
     "F9",
+    "Ctrl+Shift+N",
     "Alt+F4",
     "Alt+Space",
 ];
@@ -632,20 +634,48 @@ fn valid_chord(text: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(transparent)]
-pub(crate) struct Marks(Vec<PathBuf>);
+#[serde(from = "Vec<PathBuf>", into = "Vec<PathBuf>")]
+pub(crate) struct Marks {
+    // Batch renaming numbers files in the order they were marked.
+    order: Vec<PathBuf>,
+    lookup: HashSet<PathBuf>,
+}
+
+impl From<Vec<PathBuf>> for Marks {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        let mut marks = Self::default();
+        paths.iter().for_each(|path| marks.insert(path));
+        marks
+    }
+}
+
+impl From<Marks> for Vec<PathBuf> {
+    fn from(marks: Marks) -> Self {
+        marks.order
+    }
+}
 
 impl Marks {
+    pub(crate) fn insert(&mut self, path: &Path) {
+        if self.lookup.insert(path.to_path_buf()) {
+            self.order.push(path.to_path_buf());
+        }
+    }
+
     pub(crate) fn toggle(&mut self, path: &Path) {
-        if let Some(index) = self.0.iter().position(|entry| entry == path) {
-            self.0.remove(index);
+        if self.lookup.remove(path) {
+            self.order.retain(|entry| entry != path);
         } else {
-            self.0.push(path.to_path_buf());
+            self.insert(path);
         }
     }
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        self.0.iter().any(|entry| entry == path)
+        self.lookup.contains(path)
+    }
+
+    pub(crate) fn last(&self) -> Option<&PathBuf> {
+        self.order.last()
     }
 
     pub(crate) fn paths(
@@ -654,7 +684,7 @@ impl Marks {
         cursor: Option<&Path>,
     ) -> Vec<PathBuf> {
         let selected: Vec<_> = self
-            .0
+            .order
             .iter()
             .filter(|path| visible(path))
             .cloned()
@@ -667,11 +697,12 @@ impl Marks {
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.0.len()
+        self.order.len()
     }
 
     pub(crate) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
-        self.0.retain(|path| keep(path));
+        self.order.retain(|path| keep(path));
+        self.lookup.retain(|path| keep(path));
     }
 }
 
@@ -749,6 +780,7 @@ pub(crate) fn wire_search(
             if ui.get_browsing() {
                 return browser.run_command(ui, target);
             }
+            ui.set_result_notice(false);
             let action = match target {
                 Target::Action(Action::OpenWorkspace) => {
                     ui.invoke_show_browsing_workspace();

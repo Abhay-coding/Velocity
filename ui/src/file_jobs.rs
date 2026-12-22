@@ -295,6 +295,7 @@ pub(crate) struct Receipt {
     fingerprint: Identity,
     saved: Option<tempfile::TempDir>,
     undone: bool,
+    new_folder: bool,
 }
 
 #[cfg(test)]
@@ -410,6 +411,7 @@ pub(crate) fn transfer_with_options(
         fingerprint,
         saved: None,
         undone: false,
+        new_folder: false,
     });
     Ok(Some((destination, receipt)))
 }
@@ -465,10 +467,14 @@ impl Receipt {
             transfer: Transfer::Copy,
             saved: None,
             undone: false,
+            new_folder: false,
         })
     }
 
     pub(crate) fn toggle(&mut self) -> Result<()> {
+        if self.new_folder {
+            return self.toggle_folder();
+        }
         let parked;
         let (from, to) = match (self.transfer, self.undone) {
             (Transfer::Move, false) => (&self.destination, &self.source),
@@ -496,11 +502,32 @@ impl Receipt {
         let _source = pin_folders(from.parent().context("Missing source folder")?)?;
         let _target = pin_folders(to.parent().context("Missing destination folder")?)?;
         let file = open_entry(from, FILE_SHARE_READ, true)?;
+        let current = Identity::read(&file)?;
+        // A folder keeps its identity when files inside it change.
         ensure!(
-            Identity::read(&file)? == self.fingerprint,
+            current == self.fingerprint
+                || (file.metadata()?.is_dir() && current.same_object(self.fingerprint)),
             "The file changed after the transfer"
         );
         rename_handle(&file, to)?;
+        self.undone = !self.undone;
+        Ok(())
+    }
+
+    fn toggle_folder(&mut self) -> Result<()> {
+        let folder = &self.destination;
+        let _parents = pin_folders(folder.parent().context("Folder has no parent")?)?;
+        if self.undone {
+            std::fs::create_dir(folder)?;
+            self.fingerprint = file_identity(folder)?;
+        } else {
+            ensure!(
+                file_identity(folder)?.same_object(self.fingerprint),
+                "The folder was replaced after it was created"
+            );
+            // Windows refuses to remove a folder that has gained contents.
+            std::fs::remove_dir(folder).context("The new folder is no longer empty")?;
+        }
         self.undone = !self.undone;
         Ok(())
     }
@@ -704,6 +731,40 @@ mod tests {
     }
 
     #[test]
+    fn new_folders_can_be_renamed_and_undone_without_losing_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let (folder, mut created) = new_folder(root.path()).unwrap();
+        assert!(folder.ends_with("New folder"));
+        let (second, _) = new_folder(root.path()).unwrap();
+        assert!(second.ends_with("New folder (2)"));
+
+        let (named, renamed) = rename_one(&folder, "Photos", &cancel).unwrap();
+        fs::write(named.join("keep.txt"), b"keep").unwrap();
+        renamed.unwrap().toggle().unwrap();
+        assert_eq!(fs::read(folder.join("keep.txt")).unwrap(), b"keep");
+        assert!(created.toggle().is_err());
+        assert_eq!(fs::read(folder.join("keep.txt")).unwrap(), b"keep");
+
+        fs::remove_file(folder.join("keep.txt")).unwrap();
+        created.toggle().unwrap();
+        assert!(!folder.exists());
+        created.toggle().unwrap();
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    #[ignore = "leaves one tiny folder in the Windows Recycle Bin"]
+    fn folders_go_to_the_recycle_bin() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("velocity-recycle-check");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside.txt"), b"inside").unwrap();
+        recycle(&folder, &AtomicBool::new(false)).unwrap();
+        assert!(!folder.exists());
+    }
+
+    #[test]
     fn copy_move_undo_and_redo_preserve_bytes_and_refuse_edited_targets() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("résumé.txt");
@@ -806,15 +867,15 @@ fn rename_verified(
         expected.is_none_or(|expected| expected == fingerprint),
         "File changed after the review"
     );
-    let regular = file.metadata()?.is_file();
     rename_handle(&file, &target)?;
-    let receipt = regular.then(|| Receipt {
+    let receipt = Some(Receipt {
         source: path.to_owned(),
         destination: target.clone(),
         transfer: Transfer::Move,
         fingerprint,
         saved: None,
         undone: false,
+        new_folder: false,
     });
     Ok((target, receipt))
 }
@@ -935,7 +996,7 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
             UI::Shell::{
                 FileOperation, IFileOperation, IFileOperationProgressSink, IShellItem,
                 SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
-                FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT,
+                FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
             },
         },
     };
@@ -958,10 +1019,6 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
             .is_none_or(|expected| Identity::read(&item).is_ok_and(|current| current == expected)),
         "The file changed before it could be recycled"
     );
-    ensure!(
-        item.metadata()?.is_file(),
-        "Recycle individual files from this view"
-    );
     check(cancel)?;
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -977,7 +1034,12 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
         let operation: IFileOperation =
             CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
         operation.SetOperationFlags(
-            FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_SILENT | FOFX_EARLYFAILURE,
+            FOFX_RECYCLEONDELETE
+                | FOF_ALLOWUNDO
+                | FOF_NOERRORUI
+                | FOF_SILENT
+                | FOF_WANTNUKEWARNING
+                | FOFX_EARLYFAILURE,
         )?;
         operation.DeleteItem(&source, None::<&IFileOperationProgressSink>)?;
         check(cancel)?;
@@ -988,6 +1050,22 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
         );
     }
     Ok(())
+}
+
+pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
+    let _parents = pin_folders(parent)?;
+    let target = available_output(parent, OsStr::new("New folder"))?;
+    std::fs::create_dir(&target)?;
+    let receipt = Receipt {
+        source: target.clone(),
+        destination: target.clone(),
+        transfer: Transfer::Copy,
+        fingerprint: file_identity(&target)?,
+        saved: None,
+        undone: false,
+        new_folder: true,
+    };
+    Ok((target, receipt))
 }
 
 pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Receipt)> {
@@ -1015,6 +1093,7 @@ pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf,
         fingerprint,
         saved: None,
         undone: false,
+        new_folder: false,
     };
     Ok((target, receipt))
 }
