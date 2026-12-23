@@ -82,6 +82,14 @@ fn describe(expression: &str) -> String {
     (!words.is_empty()).then(|| format!("“{words}”")).into_iter().chain(filters).collect::<Vec<_>>().join(", ")
 }
 
+/// A search as people see it: their own words, then any filters by name.
+pub(crate) fn in_words(search: &str) -> String {
+    let (tokens, _) = tokenize(search);
+    let words = tokens.iter().filter(|token| token.filter().is_none()).map(|token| &search[token.span.clone()]).collect::<Vec<_>>().join(" ");
+    let filters = tokens.iter().filter_map(|token| token.filter()).map(|(operator, argument)| operator.label(argument));
+    (!words.is_empty()).then_some(words).into_iter().chain(filters).collect::<Vec<_>>().join(" · ")
+}
+
 /// Day/month and month/day look the same, so ask instead of guessing.
 pub(crate) fn unclear_date(text: &str) -> bool {
     text.split_whitespace().any(|word| {
@@ -231,7 +239,7 @@ impl Assist {
         ui.set_rank_index(Ranking::ALL.iter().position(|item| *item == rank).unwrap_or(0) as i32);
         ui.set_remember_searches(preferences.remember_searches);
         ui.set_recent_searches(ModelRc::new(VecModel::from(
-            preferences.searches.iter().take(8).map(|text| text.as_str().into()).collect::<Vec<slint::SharedString>>(),
+            preferences.searches.iter().take(8).map(|text| action(in_words(text), text.clone(), "")).collect::<Vec<_>>(),
         )));
     }
 
@@ -269,9 +277,9 @@ impl Assist {
         let lower = typed.to_lowercase();
         let starts = |search: &String| search.to_lowercase().starts_with(&lower) && !search.eq_ignore_ascii_case(typed);
         found.extend(saved.iter().filter(|search| starts(search)).take(2)
-            .map(|search| action(format!("Saved: {search}"), search.clone(), "Run this saved search")));
+            .map(|search| action(format!("Saved: {}", in_words(search)), search.clone(), "Run this saved search")));
         found.extend(self.preferences.borrow().searches.iter().filter(|search| starts(search)).take(3)
-            .map(|search| action(format!("Recent: {search}"), search.clone(), "Search for this again")));
+            .map(|search| action(format!("Recent: {}", in_words(search)), search.clone(), "Search for this again")));
         if let (Some(provider), Some(token)) = (&self.provider, last.filter(|token| !token.operator && !token.quoted)) {
             let (words, folders) = provider.complete(&token.text, 3);
             found.extend(words.into_iter().map(|word| action(word.clone(), replace_token(text, token.span.clone(), &word), "Finish this word")));
@@ -311,6 +319,10 @@ mod tests {
         assert_eq!(understood.chips[2].expression, "invoice type:pdf in:Downloads");
         // What is left after removing a filter still means the same thing.
         assert_eq!(understand(&understood.chips[1].expression, None, false).query, "invoice type:pdf size:>10mb");
+        // The examples on the home page.
+        for (example, chips) in [("PDFs from last week larger than 1 MB", 3), ("holiday photos from last year", 2), ("large videos", 2), ("PDFs but not draft", 2)] {
+            assert_eq!(understand(example, None, false).chips.len(), chips, "{example}");
+        }
         let exact = understand("photos from last week", None, true);
         assert!(!exact.reworded && exact.chips.is_empty() && exact.query == "photos from last week");
     }
@@ -321,6 +333,7 @@ mod tests {
         assert_eq!(labels(&assist, "inv"), ["Saved: Invoices 2025", "Recent: invoice march"]);
         assert_eq!(labels(&assist, "report type:p"), ["PDFs", "Presentations", "Programs"]);
         assert_eq!(labels(&assist, "holiday photos"), ["Search as “holiday”, Images"]);
+        assert_eq!(in_words("\"old plan\" ext:pdf content:\"harbour tour\""), "\"old plan\" · Format pdf · Containing harbour tour");
         assert!(labels(&assist, "").is_empty());
         assert!(labels(&assist, "zzz").is_empty());
     }

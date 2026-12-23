@@ -733,7 +733,8 @@ mod tests {
         };
         let hits = |text: &str| index.search(text, &never).unwrap();
         settle(&|| hits("invoice") == [chosen.join("a.txt")]);
-        assert_eq!(index.status().files, 2);
+        // The count follows just after the words.
+        settle(&|| index.status().files == 2);
         fs::write(chosen.join("a.txt"), "a shopping list with more words").unwrap();
         fs::write(chosen.join("e.txt"), "new invoice").unwrap();
         fs::remove_file(chosen.join("b.md")).unwrap();

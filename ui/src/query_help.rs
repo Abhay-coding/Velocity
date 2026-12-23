@@ -5,13 +5,21 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use velocity_core::{
     date_filter::DateRange,
     file_kind::FileKind,
+    index_provider::Ranking,
     query_syntax::{complete, replace_token, tokenize, Operator},
     size_filter::SizeRange,
 };
 
-use crate::{assist::{self, Assist}, QueryAction, SearchBar};
+use crate::{assist::{self, Assist}, QueryAction, QueryParts, SearchBar};
 
 pub(crate) fn wire(ui: &SearchBar) {
+    let weak = ui.as_weak();
+    ui.on_split_filters(move |text, filters, typing| {
+        let native = weak.upgrade().is_some_and(|ui| ui.get_native_backend());
+        let (words, filters) = native.then(|| split(&text, &filters, typing)).flatten()
+            .unwrap_or_else(|| (text.into(), filters.into()));
+        QueryParts { words: words.into(), filters: filters.into() }
+    });
     let weak = ui.as_weak();
     ui.on_apply_search_filter(move |kind, value| {
         let Some(ui) = weak.upgrade() else { return };
@@ -20,6 +28,89 @@ pub(crate) fn wire(ui: &SearchBar) {
             Err(message) => ui.set_filter_error(message.into()),
         }
     });
+}
+
+/// Filters typed without a space after them become chips when someone leaves the box.
+/// The search stays the same, so the results and the selected row stay as well.
+pub(crate) fn settle(ui: &SearchBar, assist: &Assist, folder: Option<&Path>) {
+    let (text, filters) = (ui.get_query_text(), ui.get_visual_filters());
+    if !ui.get_native_backend() || assist.exact(&text) {
+        return;
+    }
+    let Some((words, lifted)) = split(&text, &filters, false) else { return };
+    let search = |text: &str, filters: &str| {
+        let whole = combine(&assist::understand(text, folder, false).query, filters);
+        let mut parts: Vec<_> = tokenize(&whole).0.into_iter().map(|token| whole[token.span].to_owned()).collect();
+        parts.sort();
+        parts
+    };
+    let same = search(&text, &filters) == search(&words, &lifted);
+    ui.invoke_show_parts(words.as_str().into(), lifted.into());
+    if same {
+        update(ui, &words, assist, folder);
+    } else {
+        ui.invoke_refresh_search();
+    }
+}
+
+/// Moves finished filters from the words to the filters, which show as chips.
+/// While someone types, only the filter they just ended moves. None leaves everything as it is.
+fn split(text: &str, filters: &str, typing: bool) -> Option<(String, String)> {
+    // The app launcher has its own words.
+    if text.trim_start().starts_with('>') {
+        return None;
+    }
+    let (tokens, open_quote) = tokenize(text);
+    let ended = text.ends_with(char::is_whitespace) || (text.ends_with('"') && !open_quote);
+    if typing && !ended {
+        return None;
+    }
+    let first = if typing { tokens.len().saturating_sub(1) } else { 0 };
+    let finished: Vec<_> = tokens[first..].iter()
+        .filter_map(|token| token.filter().filter(|(operator, argument)| is_finished(*operator, argument)).map(|(operator, _)| (operator, token.span.clone())))
+        .collect();
+    if finished.is_empty() {
+        return None;
+    }
+    // A new date or size takes the place of the old one. Every excluded word counts.
+    let mut filters = filters.trim().to_owned();
+    for token in tokenize(&filters).0.iter().rev() {
+        let replaced = token.filter().is_some_and(|(kind, _)| finished.iter().any(|(operator, span)| {
+            *operator == kind && (kind != Operator::Exclude || filters[token.span.clone()] == text[span.clone()])
+        }));
+        if replaced { filters = replace_token(&filters, token.span.clone(), ""); }
+    }
+    let mut words = text.to_owned();
+    for (_, span) in finished.iter().rev() {
+        words = replace_token(&words, span.clone(), "");
+    }
+    for (_, span) in finished {
+        filters = combine(&filters, &text[span]);
+    }
+    let mut words = words.trim().to_owned();
+    // The next word stays apart from the one before the filter.
+    if typing && !words.is_empty() { words.push(' '); }
+    Some((words, filters))
+}
+
+/// Whether the search understands the filter as it is, so nobody is still typing its value.
+fn is_finished(operator: Operator, argument: &str) -> bool {
+    let argument = argument.trim().to_lowercase();
+    match operator {
+        Operator::Files | Operator::Folders => argument.is_empty(),
+        _ if argument.is_empty() => false,
+        Operator::Extension => argument.split(';').all(|format| {
+            let format = format.strip_prefix('.').unwrap_or(format);
+            !format.is_empty() && format.chars().all(char::is_alphanumeric)
+        }),
+        Operator::Folder => Path::new(&argument).is_absolute()
+            || (!argument.contains(['/', '\\', ':', '*', '?']) && !matches!(argument.as_str(), "." | "..")),
+        Operator::Modified => DateRange::resolve(&argument, Local::now().date_naive()).is_some(),
+        Operator::Type => FileKind::parse_list(&argument).is_some(),
+        Operator::Size => SizeRange::parse(&argument).is_some(),
+        Operator::Sort => Ranking::parse(&argument).is_some(),
+        Operator::Exclude | Operator::Content => true,
+    }
 }
 
 fn filter_expression(kind: &str, value: &str, query: &str) -> Result<String, &'static str> {
@@ -167,5 +258,40 @@ fn action(label: String, expression: String, description: &str) -> QueryAction {
         label: label.into(),
         expression: expression.into(),
         description: description.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moved(text: &str, filters: &str, typing: bool) -> Option<(String, String)> {
+        split(text, filters, typing)
+    }
+
+    fn parts(words: &str, filters: &str) -> Option<(String, String)> {
+        Some((words.into(), filters.into()))
+    }
+
+    #[test]
+    fn a_typed_filter_moves_once_it_is_finished() {
+        for unfinished in ["ext:pdf", "ext: ", "content:\"harbour to", "content:\"\"", "size:big10 ", "modified:01/12/2026 ", "in:a/b ", "report ", "\"meeting notes\"", "exr:pdf ", ">size:1mb ", ""] {
+            assert_eq!(moved(unfinished, "", true), None, "{unfinished}");
+        }
+        assert_eq!(moved("content:\"harbour tour\"", "", true), parts("", "content:\"harbour tour\""));
+        assert_eq!(moved("report ext:pdf ", "", true), parts("report ", "ext:pdf"));
+        assert_eq!(moved("folder: ", "", true), parts("", "folder:"));
+        // Someone may still be changing an earlier filter.
+        assert_eq!(moved("ext:p report ", "", true), None);
+    }
+
+    #[test]
+    fn chosen_and_saved_filters_all_move() {
+        assert_eq!(moved("ext:pdf Größe modified:\"last week\" 東京", "", false), parts("Größe 東京", "ext:pdf modified:\"last week\""));
+        assert_eq!(moved("budget draft", "ext:pdf", false), None);
+        // Quoted words stay words, whatever they look like.
+        assert_eq!(moved("\"ext:pdf\" size:>10mb", "", false), parts("\"ext:pdf\"", "size:>10mb"));
+        assert_eq!(moved("exclude:old exclude:draft", "exclude:draft exclude:copy", false), parts("", "exclude:copy exclude:old exclude:draft"));
+        assert_eq!(moved("size:>10mb", "ext:pdf size:<1mb in:\"Client Work\"", false), parts("", "ext:pdf in:\"Client Work\" size:>10mb"));
     }
 }

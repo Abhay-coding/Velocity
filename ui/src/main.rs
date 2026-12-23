@@ -895,6 +895,13 @@ fn main() -> VelocityResult<()> {
     let refresh_paint = first_paint.clone();
     #[cfg(feature = "desktop-acceptance")]
     let typing_run = acceptance.clone();
+    let (settled, settled_assist, settled_scope) = (ui.as_weak(), assist.clone(), project_scope.clone());
+    ui.on_filters_settled(move || {
+        let Some(ui) = settled.upgrade() else { return };
+        let here = settled_scope.borrow().clone()
+            .or_else(|| Some(PathBuf::from(ui.get_open_folder().as_str())).filter(|path| path.is_absolute()));
+        query_help::settle(&ui, &settled_assist, here.as_deref());
+    });
     let search_assist = assist.clone();
     let search_content = content.clone();
     ui.on_search_requested(move |text, refresh| {
@@ -1409,7 +1416,7 @@ fn main() -> VelocityResult<()> {
                     ui.invoke_clear_selection();
                     return;
                 }
-                assist.remember(&ui, ui.get_query_text().as_str());
+                assist.remember(&ui, &query_help::combine(&ui.get_query_text(), &ui.get_visual_filters()));
                 if directory && !parent {
                     folder_browser.open_tab(&ui, path, ui.get_dark());
                     return;

@@ -18,7 +18,7 @@ Type part of a name, or describe what you want. Velocity reads a request with fi
 | `documents in this folder` | Documents · In the folder that is open |
 | `files containing payment terms` | Files only · Containing payment terms |
 
-Each filter is a chip under the search box. Click one to remove it. **Search exact words** ignores the filters and looks for the words as you typed them.
+Each filter is a chip under the search box. Click one to remove it, or press **Backspace** in an empty search box to remove the last one. The search box keeps only your own words. **Search exact words** ignores the filters and looks for the words as you typed them.
 
 A request that could also be a file name, such as `holiday photos`, is searched as a name first. The filtered reading is offered beside it. Dates such as `01/12/2026` can mean two different days, so Velocity asks for `YYYY-MM-DD` instead of guessing.
 
@@ -35,6 +35,8 @@ A request that could also be a file name, such as `holiday photos`, is searched 
 | `content:` | `content:"payment terms"`. See [Search inside files](#search-inside-files). |
 | `sort:` | `newest`, `relevance`, `name`, `size` |
 | `file:`, `folder:` | Files only, folders only |
+
+A filter becomes a chip as soon as you type a space or closing quotation mark after it, or leave the search box. A new filter of the same kind replaces the old one, except `exclude:`, which adds another word to leave out.
 
 Quotation marks keep words together, as in `"budget draft"`. Dates follow the time zone of this PC and use the last modification.
 

@@ -978,6 +978,8 @@ async fn search(ui: &Weak<SearchBar>, text: &'static str) -> VelocityResult<()> 
 }
 
 pub(super) fn enter_query(ui: &SearchBar, text: &str) {
+    // Chips from the search before stay until someone removes them.
+    ui.set_visual_filters("".into());
     ui.invoke_focus_search();
     key(ui, Key::Control);
     key(ui, "a");
@@ -1179,6 +1181,45 @@ async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     Ok(())
 }
 
+/// Filters never stay in the search box, however they get there.
+async fn verify_chips(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    fn shows(ui: &SearchBar, words: &str, chips: &[&str]) -> bool {
+        ui.get_query_text() == words
+            && ui.get_visual_filter_actions().iter().map(|chip| chip.label.to_string()).eq(chips.iter().map(|chip| (*chip).to_owned()))
+    }
+    search(ui, "ext:pd").await?;
+    ui_wait(ui, "an unfinished filter staying in the box", |ui| shows(ui, "ext:pd", &[])).await?;
+    search(ui, "ext:pdf plan").await?;
+    ui_wait(ui, "a finished filter leaving only the words", |ui| shows(ui, "plan", &["Format pdf"]) && ui.get_result_summary() != "").await?;
+    // Undo after the text changed on its own must not break the box.
+    on_ui(ui, |ui| {
+        for letter in ["z", "z", "y"] {
+            key(&ui, Key::Control);
+            key(&ui, letter);
+            ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        }
+    }).await?;
+    search(ui, "plan exclude:draft").await?;
+    ui_wait(ui, "results before leaving the box", |ui| {
+        shows(ui, "plan exclude:draft", &[]) && !ui.get_searching() && !ui.get_detail().path.is_empty()
+    }).await?;
+    on_ui(ui, |ui| key(&ui, Key::DownArrow)).await?;
+    ui_wait(ui, "the last filter leaving the box with the focus", |ui| {
+        shows(ui, "plan", &["Exclude draft"]) && !ui.get_query_focused() && !ui.get_detail().path.is_empty()
+    }).await?;
+    search(ui, "size:<1mb \"plan\" in:\"alpha\"").await?;
+    ui_wait(ui, "a closing quote finishing a filter", |ui| shows(ui, "\"plan\" ", &["Smaller than 1 MB", "In alpha"])).await?;
+    search(ui, "ext:pdf in:alpha ").await?;
+    ui_wait(ui, "two chips and an empty box", |ui| shows(ui, "", &["Format pdf", "In alpha"])).await?;
+    on_ui(ui, |ui| key(&ui, Key::Backspace)).await?;
+    ui_wait(ui, "Backspace removing the last chip", |ui| shows(ui, "", &["Format pdf"]) && ui.get_result_summary() != "").await?;
+    on_ui(ui, |ui| ui.invoke_restore_search("PDFs in alpha".into(), 0)).await?;
+    ui_wait(ui, "plain words staying as they were typed", |ui| ui.get_query_text() == "PDFs in alpha").await?;
+    on_ui(ui, |ui| ui.invoke_restore_filters("".into())).await?;
+    println!("Finished filters became chips and left only the words in the search box");
+    Ok(())
+}
+
 async fn verify_query_syntax(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     search(ui, "ext:").await?;
     ui_wait(ui, "inline extension help", |ui| ui.get_syntax_hint().contains("ext:pdf")).await?;
@@ -1193,24 +1234,25 @@ async fn verify_query_syntax(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     }).await?;
     let corrected = ui_wait(ui, "only the PDF in the project without drafts", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "plan.pdf"
-            && ui.get_query_filters().row_count() == 3 && ui.get_query_focused()
+            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text().is_empty() && ui.get_query_focused()
     }).await;
     if corrected.is_err() {
         let details = on_ui(ui, |ui| format!(
             "summary = {}, selected = {}, filters = {}, focus = {}, status = {}",
-            ui.get_result_summary(), ui.get_detail().name, ui.get_query_filters().row_count(),
+            ui.get_result_summary(), ui.get_detail().name, ui.get_visual_filter_actions().row_count(),
             ui.get_query_focused(), ui.get_status_text()
         )).await?;
         return Err(failure(&format!("The corrected filter did not settle. {details}")));
     }
     println!("Recovered from a mistyped search operator in {} ms", start.elapsed().as_millis());
     on_ui(ui, |ui| {
-        let action = ui.get_query_filters().iter().find(|action| action.label == "Exclude draft").unwrap();
-        ui.invoke_restore_search(action.expression, ui.get_result_filter());
+        let action = ui.get_visual_filter_actions().iter().find(|action| action.label == "Exclude draft").unwrap();
+        ui.invoke_restore_filters(action.expression);
     }).await?;
     ui_wait(ui, "removing only the exclusion filter", |ui| {
-        ui.get_result_summary() == "2 results" && ui.get_query_filters().row_count() == 2
+        ui.get_result_summary() == "2 results" && ui.get_visual_filter_actions().row_count() == 2
     }).await?;
+    verify_chips(ui).await?;
     Ok(())
 }
 

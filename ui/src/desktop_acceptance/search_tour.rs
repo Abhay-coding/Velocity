@@ -29,7 +29,7 @@ fn labels(model: slint::ModelRc<crate::QueryAction>) -> Vec<String> {
 async fn look(ui: &Weak<SearchBar>, text: &'static str) -> VelocityResult<()> {
     on_ui(ui, move |ui| enter_query(&ui, text)).await?;
     ui_wait(ui, text, |ui| !ui.get_searching() && !ui.get_result_summary().is_empty()).await?;
-    let shown = on_ui(ui, |ui| (labels(ui.get_query_filters()), labels(ui.get_search_suggestions()), names(&ui))).await?;
+    let shown = on_ui(ui, |ui| (labels(ui.get_visual_filter_actions()).into_iter().chain(labels(ui.get_query_filters())).collect::<Vec<_>>(), labels(ui.get_search_suggestions()), names(&ui))).await?;
     println!("{text}\n  filters {:?}\n  suggestions {:?}\n  results {:?}", shown.0, shown.1, shown.2);
     Ok(())
 }
@@ -50,7 +50,8 @@ pub(super) async fn verify(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     let shorter = on_ui(ui, |ui| ui.get_query_filters().iter().last().map(|chip| chip.expression)).await?;
     let shorter = shorter.ok_or_else(|| failure("The request has no filters"))?;
     on_ui(ui, move |ui| ui.invoke_restore_search(shorter, 0)).await?;
-    ui_wait(ui, "every PDF in Downloads", |ui| ui.get_result_summary() == "5 results" && ui.get_query_filters().row_count() == 2).await?;
+    ui_wait(ui, "every PDF in Downloads", |ui| ui.get_result_summary() == "5 results"
+        && ui.get_visual_filter_actions().row_count() == 2 && ui.get_query_text().is_empty()).await?;
     capture(ui, &output, "filter-removed").await?;
 
     look(ui, "videos larger than 200 MB").await?;
@@ -88,7 +89,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>) -> VelocityResult<()> {
         look(ui, text).await?;
         super::take_opened();
         on_ui(ui, |ui| ui.invoke_result_opened(0)).await?;
-        super::ui_wait(ui, "the search being remembered", move |ui| ui.get_recent_searches().iter().next().is_some_and(|item| item == text)).await?;
+        super::ui_wait(ui, "the search being remembered", move |ui| ui.get_recent_searches().iter().next().is_some_and(|item| item.expression == text)).await?;
     }
     if super::take_opened().is_empty() { return Err(failure("Nothing was opened")); }
     on_ui(ui, |ui| ui.invoke_show_saved_searches()).await?;

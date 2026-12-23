@@ -228,6 +228,12 @@ struct LaunchItem {
     description: string,
 }
 
+// The words of a search, and the filters that show as chips instead.
+struct QueryParts {
+    words: string,
+    filters: string,
+}
+
 struct QueryAction {
     label: string,
     expression: string,
@@ -609,6 +615,10 @@ export component SearchBar inherits VelocityWindow {
     callback calendar-select(string);
     in-out property <string> filter-error;
     callback apply-search-filter(string, string);
+    // Moves filters out of the words. While someone types, only the one they just finished.
+    callback split-filters(string, string, bool) -> QueryParts;
+    callback filters-settled();
+    public function show-parts(words: string, filters: string) { query = words; visual-filters = filters; }
     in property <[QueryAction]> query-filters: [];
     in property <[QueryAction]> visual-filter-actions: [];
     in-out property <string> visual-filters;
@@ -628,7 +638,7 @@ export component SearchBar inherits VelocityWindow {
     callback location-requested(int);
     callback open-folder-scope();
     in property <bool> remember-searches;
-    in property <[string]> recent-searches: [];
+    in property <[QueryAction]> recent-searches: [];
     // 0 turns remembering on or off, 1 clears the list.
     callback search-history-action(int);
     in property <bool> content-enabled;
@@ -934,7 +944,8 @@ export component SearchBar inherits VelocityWindow {
     function resize-folder-tray(height: length) { folder-tray-height = clamp(height, 108px, folder-tray-limit); }
     function resize-saved-panel(width: length) { saved-panel-width = clamp(width, 264px, saved-panel-limit); }
     public function restore-search(text: string, kind: int) {
-        query = text;
+        let parts = split-filters(text, visual-filters, false);
+        show-parts(parts.words, parts.filters);
         result-filter = kind;
         filter-kind = "";
         refresh-search();
@@ -1031,7 +1042,16 @@ export component SearchBar inherits VelocityWindow {
                 x: 0px; y: (parent.height - self.height) / 2; width: parent.width;
                 visible: !root.browsing;
                 text <=> query;
-                edited => { root.browsing = false; search-requested(query, false); }
+                edited => {
+                    root.browsing = false;
+                    let parts = split-filters(query, visual-filters, true);
+                    if parts.words != query || parts.filters != visual-filters {
+                        show-parts(parts.words, parts.filters);
+                        input.move-to-end();
+                    }
+                    search-requested(query, false);
+                }
+                changed input-focused => { if !self.input-focused { filters-settled(); } }
                 key-pressed(event) => {
                     if command-key(event, true) { return accept; }
                     if event.text == Key.Escape {
@@ -1042,6 +1062,12 @@ export component SearchBar inherits VelocityWindow {
                     }
                     if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
                         scope-requested(-1); return accept;
+                    }
+                    // Holding the key to clear the words stops there.
+                    if event.text == Key.Backspace && !event.repeat && query == "" && visual-filter-actions.length > 0 {
+                        visual-filters = visual-filter-actions[visual-filter-actions.length - 1].expression;
+                        refresh-search();
+                        return accept;
                     }
                     if event.modifiers.alt && event.text == Key.RightArrow && show-query-row {
                         accept-suggestion(); return accept;
@@ -1853,10 +1879,10 @@ export component SearchBar inherits VelocityWindow {
                                     }
                                     for example[index] in [
                                         { query: "PDFs from last week larger than 1 MB", note: "Describe it in plain words" },
-                                        { query: "ext:pdf;docx report", note: "Several file formats at once" },
-                                        { query: "folder: project", note: "Folders only" },
+                                        { query: "holiday photos from last year", note: "Kind, date and words together" },
+                                        { query: "large videos", note: "Find what fills the disk" },
                                         { query: "\"meeting notes\"", note: "An exact phrase" },
-                                        { query: "ext:pdf exclude:draft", note: "Leave out names you don't want" }
+                                        { query: "PDFs but not draft", note: "Leave out names you don't want" }
                                     ]: SearchExample {
                                         property <length> room: panel-height - 100px * Theme.text-scale;
                                         property <bool> fits: (index + 1) * 46px * Theme.text-scale <= room;
@@ -2084,12 +2110,12 @@ export component SearchBar inherits VelocityWindow {
                             text: remember-searches ? "Searches appear here after you open a result." : "Off. When on, searches are kept only on this PC.";
                             color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
                         }
-                        for text[index] in recent-searches: Rectangle {
+                        for item[index] in recent-searches: Rectangle {
                             visible: index < 5; height: index < 5 ? 28px * Theme.text-scale : 0px;
                             MenuButton {
-                                width: parent.width; height: parent.height; text: text; accessible-name: "Search again for " + text;
+                                width: parent.width; height: parent.height; text: item.label; accessible-name: "Search again for " + item.label;
                                 enabled: index < 5;
-                                clicked => { restore-search(text, result-filter); }
+                                clicked => { visual-filters = ""; restore-search(item.expression, result-filter); }
                             }
                         }
                         Rectangle { height: 1px; background: Theme.divider; }

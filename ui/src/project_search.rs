@@ -33,13 +33,13 @@ struct SavedSearch {
 }
 
 impl SavedSearch {
-    fn title(&self) -> &str {
+    fn title(&self) -> String {
         if !self.query.is_empty() {
-            &self.query
+            crate::assist::in_words(&self.query)
         } else if self.filters.is_empty() {
-            "Folder search"
+            "Folder search".into()
         } else {
-            "Filtered search"
+            crate::assist::in_words(&self.filters)
         }
     }
 }
