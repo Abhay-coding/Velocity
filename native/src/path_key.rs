@@ -6,7 +6,7 @@ use memchr::memmem::Finder;
 /// prefix too, while retaining the existing representation for NTFS.
 #[derive(Debug)]
 pub(crate) enum PathKey {
-    Full(String),
+    Full(Box<str>),
     Shared(Arc<str>),
 }
 

@@ -1,6 +1,6 @@
 use crate::VelocityResult;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchQuery {
@@ -11,8 +11,72 @@ pub struct SearchQuery {
     pub offset: usize,
     #[serde(default)]
     pub kind: SearchKind,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub newest_first: bool,
+    /// Folders or drives to search. Empty means everything in the index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub rank: Ranking,
+    /// Only return these files, for example the ones that contain a phrase.
+    #[serde(skip)]
+    pub only: Option<Arc<Vec<PathBuf>>>,
+}
+
+impl SearchQuery {
+    pub fn new(text: impl Into<String>, max_results: usize) -> Self {
+        Self {
+            scope: None,
+            text: text.into(),
+            max_results,
+            offset: 0,
+            kind: SearchKind::All,
+            roots: Vec::new(),
+            rank: Ranking::Name,
+            only: None,
+        }
+    }
+}
+
+/// The order of results. Equal results always fall back to name, then path.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ranking {
+    #[default]
+    Name,
+    Newest,
+    Relevance,
+    Size,
+}
+
+impl Ranking {
+    pub const ALL: [Self; 4] = [Self::Newest, Self::Relevance, Self::Name, Self::Size];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Newest => "newest",
+            Self::Relevance => "relevance",
+            Self::Size => "size",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name A to Z",
+            Self::Newest => "Newest first",
+            Self::Relevance => "Best match first",
+            Self::Size => "Largest first",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text.to_ascii_lowercase().as_str() {
+            "name" => Self::Name,
+            "newest" | "date" | "modified" => Self::Newest,
+            "relevance" | "best" => Self::Relevance,
+            "size" | "largest" => Self::Size,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

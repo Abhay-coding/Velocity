@@ -127,7 +127,7 @@ impl EverythingCliAdapter {
             "-utf8".to_string(),
             "-n".to_string(),
             query.offset.saturating_add(query.max_results).to_string(),
-            if query.newest_first { "/o-d" } else { "-s" }.to_string(),
+            if query.rank == velocity_core::index_provider::Ranking::Newest { "/o-d" } else { "-s" }.to_string(),
         ];
         if query.offset > 0 {
             args.extend(["-viewport-offset".to_string(), query.offset.to_string()]);
@@ -216,7 +216,9 @@ impl IndexProvider for EverythingCliAdapter {
             text: String::new(),
             max_results: 1,
             offset: 0,
-            newest_first: false,
+            roots: Vec::new(),
+            rank: Default::default(),
+            only: None,
             kind: SearchKind::All,
         };
         let output = self.run(self.build_search_args(&probe)).await?;
@@ -388,7 +390,9 @@ fn main() {
             text: "report".into(),
             max_results: 10,
             offset: 0,
-            newest_first: false,
+            roots: Vec::new(),
+            rank: Default::default(),
+            only: None,
             kind: SearchKind::All,
         };
         for (name, diagnosis) in [
@@ -421,7 +425,9 @@ fn main() {
             text: "report 2026".into(),
             max_results: 10,
             offset: 0,
-            newest_first: false,
+            roots: Vec::new(),
+            rank: Default::default(),
+            only: None,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -438,7 +444,9 @@ fn main() {
             text: "/?".into(),
             max_results: 10,
             offset: 0,
-            newest_first: false,
+            roots: Vec::new(),
+            rank: Default::default(),
+            only: None,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -455,7 +463,9 @@ fn main() {
             text: "-exit".into(),
             max_results: 25,
             offset: 10,
-            newest_first: false,
+            roots: Vec::new(),
+            rank: Default::default(),
+            only: None,
             kind: SearchKind::All,
         };
         assert_eq!(

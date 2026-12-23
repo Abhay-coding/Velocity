@@ -1,8 +1,15 @@
 use chrono::Local;
-use slint::{ComponentHandle, ModelRc, VecModel};
-use velocity_core::query_syntax::{complete, replace_token, tokenize, Operator};
+use std::path::Path;
 
-use crate::{QueryAction, SearchBar};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use velocity_core::{
+    date_filter::DateRange,
+    file_kind::FileKind,
+    query_syntax::{complete, replace_token, tokenize, Operator},
+    size_filter::SizeRange,
+};
+
+use crate::{assist::{self, Assist}, QueryAction, SearchBar};
 
 pub(crate) fn wire(ui: &SearchBar) {
     let weak = ui.as_weak();
@@ -41,9 +48,28 @@ fn filter_expression(kind: &str, value: &str, query: &str) -> Result<String, &'s
             }
             format!("\"{value}\"")
         }
-        Operator::Modified => crate::plain_search::resolve_dates(&value.to_ascii_lowercase(), Local::now().date_naive())
-            .ok_or("Enter a date or range, such as 2026-12-01..2026-12-05, or use today or last week.")?
-            .to_string(),
+        Operator::Modified => {
+            // Keep "last week" as it is, so a saved search follows the calendar.
+            let value = value.to_lowercase();
+            DateRange::resolve(&value, Local::now().date_naive())
+                .ok_or("Enter a date or range, such as 2026-12-01..2026-12-05, or use today or last week.")?;
+            if value.contains(char::is_whitespace) { format!("\"{value}\"") } else { value }
+        }
+        Operator::Type => {
+            FileKind::parse_list(value).ok_or(operator.instruction())?;
+            value.into()
+        }
+        Operator::Size => {
+            let value: String = value.split_whitespace().collect();
+            SizeRange::parse(&value.to_lowercase()).ok_or("Enter a size such as >10mb, <500kb or 1mb..5mb.")?;
+            value
+        }
+        Operator::Content => {
+            if value.is_empty() || value.contains(['"', '\r', '\n']) {
+                return Err("Enter the words to find inside files, without quotation marks.");
+            }
+            format!("\"{value}\"")
+        }
         _ => return Err("Choose Files or Folders in the toolbar."),
     };
 
@@ -56,7 +82,7 @@ fn filter_expression(kind: &str, value: &str, query: &str) -> Result<String, &'s
     Ok(if query.is_empty() { predicate } else { format!("{query} {predicate}") })
 }
 
-pub(crate) fn update(ui: &SearchBar, text: &str) {
+pub(crate) fn update(ui: &SearchBar, text: &str, assist: &Assist, folder: Option<&Path>) {
     if !ui.get_native_backend() {
         return;
     }
@@ -95,9 +121,19 @@ pub(crate) fn update(ui: &SearchBar, text: &str) {
             }
         }
     }
+    let understood = assist::understand(text, folder, assist.exact(text));
+    let suggestions = if hint.is_empty() || completions.is_empty() {
+        let saved: Vec<_> = ui.get_saved_searches().iter().map(|search| search.expression.to_string()).filter(|text| !text.is_empty()).collect();
+        assist.suggest(text, &understood, &saved)
+    } else {
+        Vec::new()
+    };
+    ui.set_reworded(understood.reworded);
+    ui.set_search_suggestions(ModelRc::new(VecModel::from(suggestions)));
+    ui.set_query_note(if assist::unclear_date(text) { "Write dates as YYYY-MM-DD, for example 2026-12-01." } else { "" }.into());
+    ui.set_query_filters(ModelRc::new(VecModel::from(if understood.reworded { understood.chips } else { filter_actions(text) })));
     ui.set_syntax_hint(hint.into());
     ui.set_operator_suggestions(ModelRc::new(VecModel::from(completions)));
-    ui.set_query_filters(ModelRc::new(VecModel::from(filter_actions(text))));
     ui.set_visual_filter_actions(ModelRc::new(VecModel::from(filter_actions(&ui.get_visual_filters()))));
 }
 

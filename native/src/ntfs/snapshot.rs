@@ -28,7 +28,7 @@ use super::{invalid, Checkpoint, Namespace, Reader, Record};
 use crate::{
     folder::{make_entry, Exclusions},
     windows::Handle,
-    Entry, RootCoverage,
+    Entry, Metadata, RootCoverage,
 };
 
 pub(crate) mod disk;
@@ -342,7 +342,11 @@ fn relist_files(
         paths.push((id, Arc::<Path>::from(path)));
     }
 
-    let mut links = Vec::with_capacity(snapshot.links.len());
+    let mut known: HashMap<_, _> = snapshot.links.iter()
+        .filter(|link| !link.entry.is_directory && changes.parents.contains(&link.parent_id))
+        .map(|link| ((link.id, link.parent_id), &link.entry))
+        .collect();
+    let mut links = Vec::with_capacity(known.len() + 16);
     let mut buffer = vec![0_u64; 8192];
     for (expected_id, path) in paths {
         check_cancelled(&cancelled)?;
@@ -370,7 +374,7 @@ fn relist_files(
                     .flatten()
             })
             .collect();
-        list_directory(&handle, &mut buffer, |name, id, attributes| {
+        list_directory(&handle, &mut buffer, |name, id, attributes, metadata| {
             check_cancelled(&cancelled)?;
             let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
             if skipped.remove(name.as_os_str()) && !is_directory {
@@ -382,11 +386,16 @@ fn relist_files(
                 {
                     return Err(invalid("directory needs full scope reconciliation"));
                 }
-                links.push(ScopedLink {
-                    id,
-                    parent_id,
-                    entry: make_entry(&path, name, false),
-                });
+                // Keep the entry that searches already use, with its new date and size.
+                let entry = known.remove(&(id, parent_id)).filter(|entry| entry.name == name && entry.parent == path);
+                let entry = match entry {
+                    Some(entry) => {
+                        entry.update(metadata);
+                        entry.clone()
+                    }
+                    None => make_entry(&path, name, false, metadata),
+                };
+                links.push(ScopedLink { id, parent_id, entry });
             }
             Ok(())
         })?;
@@ -470,7 +479,7 @@ fn project(
                 progress(links.len() as u64);
             }
         }
-        list_directory(&handle, &mut directory_buffer, |name, id, attributes| {
+        list_directory(&handle, &mut directory_buffer, |name, id, attributes, metadata| {
             check_cancelled(&cancelled)?;
             let is_directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
             let path = parent.join(&name);
@@ -504,11 +513,17 @@ fn project(
                         && entry.name == name
                         && entry.is_directory == is_directory
                 })
-                .cloned()
-                .unwrap_or_else(|| {
+                .cloned();
+            let entry = match entry {
+                Some(entry) => {
+                    entry.update(metadata);
+                    entry
+                }
+                None => {
                     all_reused = false;
-                    make_entry(&parent, name, is_directory)
-                });
+                    make_entry(&parent, name, is_directory, metadata)
+                }
+            };
             let link = ScopedLink {
                 id,
                 parent_id,
@@ -576,7 +591,7 @@ fn open_directory(path: &Path, volume_serial: u32) -> io::Result<(Handle, u64)> 
 fn list_directory(
     handle: &Handle,
     buffer: &mut [u64],
-    mut visit: impl FnMut(OsString, u64, u32) -> io::Result<()>,
+    mut visit: impl FnMut(OsString, u64, u32, Metadata) -> io::Result<()>,
 ) -> io::Result<()> {
     loop {
         let bytes = size_of_val(buffer);
@@ -604,12 +619,14 @@ fn list_directory(
 
 fn parse_directory_batch(
     mut record: &[u8],
-    visit: &mut impl FnMut(OsString, u64, u32) -> io::Result<()>,
+    visit: &mut impl FnMut(OsString, u64, u32, Metadata) -> io::Result<()>,
 ) -> io::Result<()> {
     const NAME: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
     const LENGTH: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
     const ID: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
     const ATTRIBUTES: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes);
+    const MODIFIED: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, LastWriteTime);
+    const SIZE: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile);
     while record.len() >= NAME {
         let u32_at = |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
         let next = u32_at(0) as usize;
@@ -637,7 +654,10 @@ fn parse_directory_batch(
                 return Err(invalid("invalid NTFS directory entry name"));
             }
             let id = u64::from_le_bytes(record[ID..ID + 8].try_into().unwrap());
-            visit(name, id, u32_at(ATTRIBUTES))?;
+            let u64_at = |offset| u64::from_le_bytes(record[offset..offset + 8].try_into().unwrap());
+            let attributes = u32_at(ATTRIBUTES);
+            let size = if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 { 0 } else { u64_at(SIZE) };
+            visit(name, id, attributes, Metadata { modified: u64_at(MODIFIED), size })?;
         }
         if next == 0 {
             return Ok(());

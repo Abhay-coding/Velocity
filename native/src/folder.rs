@@ -9,7 +9,7 @@ use std::{
 
 use glob::{MatchOptions, Pattern};
 
-use crate::{Entry, RootCoverage, RootState};
+use crate::{Entry, Metadata as EntryMetadata, RootCoverage, RootState};
 
 #[derive(Clone)]
 pub(crate) struct Exclusions {
@@ -107,29 +107,33 @@ fn skip_entry(file_type: FileType, path: &Path) -> bool {
             && fs::symlink_metadata(path).map_or(true, |metadata| is_reparse_point(&metadata)))
 }
 
-pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool) -> Arc<Entry> {
-    entry_with_parent_key(parent, None, name, is_directory)
+pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool, metadata: EntryMetadata) -> Arc<Entry> {
+    entry_with_parent_key(parent, None, name, is_directory, metadata)
 }
 
 fn entry_with_parent_key(
     parent: &Arc<Path>,
     normalized_parent: Option<&Arc<str>>,
-    name: OsString,
+    mut name: OsString,
     is_directory: bool,
+    metadata: EntryMetadata,
 ) -> Arc<Entry> {
     let name_key = name.to_string_lossy().to_lowercase();
+    name.shrink_to_fit();
     let path_key = normalized_parent
         .filter(|_| !name_key.contains('\\'))
         .map_or_else(
-            || crate::path_key::PathKey::Full(path_key(&parent.join(&name))),
+            || crate::path_key::PathKey::Full(path_key(&parent.join(&name)).into()),
             |prefix| crate::path_key::PathKey::Shared(prefix.clone()),
         );
     Arc::new(Entry {
         parent: parent.clone(),
+        lowercase: (name.to_str() != Some(&name_key)).then(|| name_key.into()),
         name,
-        name_key,
         path_key,
         is_directory,
+        modified: metadata.modified.into(),
+        size: metadata.size.into(),
     })
 }
 
@@ -210,7 +214,7 @@ pub(crate) fn reconcile_files(
                     return None;
                 }
                 let key = normalized_parent_key(parent);
-                Some(entry_with_parent_key(&Arc::from(parent), Some(&key), entry.file_name(), false))
+                Some(entry_with_parent_key(&Arc::from(parent), Some(&key), entry.file_name(), false, EntryMetadata::from(&metadata)))
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             _ => return None,
@@ -227,7 +231,7 @@ pub(crate) fn reconcile_files(
         if index.is_multiple_of(4096) && cancelled() {
             return None;
         }
-        let (directory, name) = entry.path_key.directory_and_name(&entry.name_key);
+        let (directory, name) = entry.path_key.directory_and_name(entry.name_key());
         if replacements.get(directory).is_some_and(|files| files.contains_key(name)) {
             if entry.is_directory || !matched.insert((directory, name)) {
                 return None;
@@ -353,7 +357,9 @@ pub(crate) fn scan(
                     }
                 }
             }
-            entries.push(entry_with_parent_key(&parent, Some(&key), child.file_name(), file_type.is_dir()));
+            // Windows already returned these with the listing, so this reads nothing from the disk.
+            let metadata = child.metadata().map_or_else(|_| EntryMetadata::default(), |metadata| EntryMetadata::from(&metadata));
+            entries.push(entry_with_parent_key(&parent, Some(&key), child.file_name(), file_type.is_dir(), metadata));
             coverage.entries += 1;
             if coverage.entries.is_multiple_of(256) {
                 progress(coverage.entries);

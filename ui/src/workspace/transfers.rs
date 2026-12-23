@@ -431,7 +431,7 @@ impl Browser {
         });
     }
 
-    pub(super) fn active_folder(&self) -> Option<PathBuf> {
+    pub(crate) fn active_folder(&self) -> Option<PathBuf> {
         self.state.lock().unwrap().active().and_then(|tab| {
             tab.active()
                 .view()

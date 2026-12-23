@@ -180,7 +180,7 @@ impl PreviousNames {
         }
         let occupied: HashSet<_> = after
             .iter()
-            .map(|link| (link.parent_id, link.entry.name_key.as_str()))
+            .map(|link| (link.parent_id, link.entry.name_key()))
             .filter(|(parent, name)| {
                 candidates
                     .get(parent)
@@ -224,7 +224,7 @@ impl PreviousNames {
                 let target = &name.target;
                 if terms
                     .iter()
-                    .all(|term| term.matches(target))
+                    .all(|term| term.matches(target, target.name_key()))
                     || !terms.iter().all(|term| {
                         term.matches_previous_name(
                             &name.old_key,
@@ -309,7 +309,7 @@ mod tests {
         ScopedLink {
             id,
             parent_id: parent,
-            entry: make_entry(&Arc::from(Path::new(r"X:ixtures")), name.into(), false),
+            entry: make_entry(&Arc::from(Path::new(r"X:ixtures")), name.into(), false, Default::default()),
         }
     }
 

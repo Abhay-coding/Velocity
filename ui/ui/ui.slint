@@ -16,7 +16,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
-import { RenameField, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
+import { MenuButton, RenameField, WorkspaceMenu, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
 component HomeCard inherits Button {
@@ -205,6 +205,8 @@ struct SuggestionHighlights {
 
 struct SavedSearchItem {
     title: string,
+    // Everything it searches for as text, or nothing when it is only a folder.
+    expression: string,
     scope_label: string,
 }
 
@@ -225,20 +227,17 @@ struct QueryAction {
     description: string,
 }
 
-component QueryActions inherits ScrollView {
-    in property <[QueryAction]> actions;
-    in property <bool> remove-mark;
-    callback applied(string);
-    height: 36px * Theme.text-scale;
-    HorizontalLayout {
-        alignment: start;
-        spacing: 5px;
-        for action in root.actions: Button {
-            text: action.label + (root.remove-mark ? " ×" : "");
-            accessible-name: root.remove-mark ? "Remove " + action.label : action.description;
-            clicked => { root.applied(action.expression); }
-        }
-    }
+struct LocationItem {
+    path: string,
+    selected: bool,
+}
+
+// One filter the search understood. Clicking it anywhere removes it.
+component FilterChip inherits Button {
+    in property <QueryAction> action;
+    text: action.label + "  ×";
+    accessible-name: "Remove filter " + action.label;
+    compact: true; filter: true; active: true;
 }
 
 component SearchField inherits Rectangle {
@@ -609,8 +608,38 @@ export component SearchBar inherits VelocityWindow {
     property <int> active-filter-count: visual-filter-actions.length + query-filters.length + (project-scope == "" ? 0 : 1);
     in property <[QueryAction]> operator-suggestions: [];
     in property <string> syntax-hint;
-    in property <string> translated-query;
-    in property <string> translation-note;
+    in property <string> query-note;
+    in property <[QueryAction]> search-suggestions: [];
+    // The words were read as a request instead of a name.
+    in property <bool> reworded;
+    callback exact-requested();
+    in property <int> rank-index;
+    callback rank-requested(int);
+    in property <[LocationItem]> search-locations: [];
+    in property <string> location-label: "Everywhere";
+    in property <string> open-folder;
+    callback location-requested(int);
+    callback open-folder-scope();
+    in property <bool> remember-searches;
+    in property <[string]> recent-searches: [];
+    // 0 turns remembering on or off, 1 clears the list.
+    callback search-history-action(int);
+    in property <bool> content-enabled;
+    in property <bool> content-related;
+    in property <[string]> content-folders: [];
+    in property <string> content-status;
+    // 0 adds a folder, 1 removes one, 2 changes related words, 3 turns it off.
+    callback content-action(int, int);
+    property <bool> show-query-row: native-backend && !needs-folder && !launcher-view && (query != "" || visual-filters != "");
+    // 1 is the order menu and 2 the location menu.
+    property <int> search-menu;
+    property <length> search-menu-x;
+    property <length> search-menu-y;
+    function close-search-menu() { search-menu = 0; input.focus-input(); }
+    function accept-suggestion() {
+        if operator-suggestions.length > 0 { restore-search(operator-suggestions[0].expression, result-filter); }
+        else if search-suggestions.length > 0 { restore-search(search-suggestions[0].expression, result-filter); }
+    }
     in property <bool> searching;
     in property <bool> refreshing;
     in-out property <bool> selection-lost;
@@ -895,10 +924,6 @@ export component SearchBar inherits VelocityWindow {
         filters-open = false;
         restore-search(query, result-filter);
     }
-    function apply-translation() {
-        query = "";
-        restore-filters(translated-query);
-    }
     function resize-folder-tray(height: length) { folder-tray-height = clamp(height, 108px, folder-tray-limit); }
     function resize-saved-panel(width: length) { saved-panel-width = clamp(width, 264px, saved-panel-limit); }
     public function restore-search(text: string, kind: int) {
@@ -954,10 +979,16 @@ export component SearchBar inherits VelocityWindow {
         }
     }
 
+    // Set while new facts arrive for the results already on screen.
+    in property <bool> page-refreshed;
     changed search-results => {
-        selected = -1;
-        results.content-y = 0px;
-        if page-selection >= 0 { choose(page-selection); }
+        if page-refreshed {
+            selected = min(page-selection, search-results.length - 1);
+        } else {
+            selected = -1;
+            results.content-y = 0px;
+            if page-selection >= 0 { choose(page-selection); }
+        }
         if result-rename-path != "" && detail.path != result-rename-path { finish-result-rename(false); }
     }
 
@@ -1005,6 +1036,9 @@ export component SearchBar inherits VelocityWindow {
                     if event.modifiers.control && event.modifiers.shift && (event.text == "l" || event.text == "L") && project-scope != "" {
                         scope-requested(-1); return accept;
                     }
+                    if event.modifiers.alt && event.text == Key.RightArrow && show-query-row {
+                        accept-suggestion(); return accept;
+                    }
                     if quick-view {
                         if event.text == Key.DownArrow { choose-quick(quick-selected + 1); return accept; }
                         if event.text == Key.UpArrow { choose-quick(quick-selected - 1); return accept; }
@@ -1031,8 +1065,6 @@ export component SearchBar inherits VelocityWindow {
                     if event.text == Key.Return {
                         if needs-folder && !latest-pdf {
                             change-folder(-1);
-                        } else if translated-query != "" {
-                            apply-translation();
                         } else if has-selection {
                             if event.modifiers.control { result-opened-folder(detail.id); }
                             else { result-opened(detail.id); }
@@ -1109,6 +1141,27 @@ export component SearchBar inherits VelocityWindow {
                         if !filters-open { input.focus-input(); }
                     }
                 }
+                if native-backend && !needs-folder && !launcher-view: Button {
+                    text: location-label;
+                    accessible-name: "Where to search. Now: " + location-label;
+                    glyph: "M 8 15 C 5 11 3 9 3 6 A 5 5 0 1 1 13 6 C 13 9 11 11 8 15 Z M 10 6 A 2 2 0 1 1 6 6 A 2 2 0 1 1 10 6";
+                    filter: true; compact: true; hide-caption: !root.roomy;
+                    active: search-menu == 2 || location-label != "Everywhere";
+                    clicked => {
+                        search-menu-x = self.absolute-position.x; search-menu-y = self.absolute-position.y + self.height + 4px;
+                        search-menu = search-menu == 2 ? 0 : 2;
+                    }
+                }
+                if native-backend && !needs-folder && !launcher-view: Button {
+                    text: ["Newest", "Best match", "Name", "Largest"][rank-index];
+                    accessible-name: "Order of results. Now: " + self.text;
+                    glyph: "M 5 2 V 14 M 2 11 L 5 14 L 8 11 M 10 4 H 15 M 10 8 H 14 M 10 12 H 12";
+                    filter: true; compact: true; hide-caption: !root.roomy; active: search-menu == 1;
+                    clicked => {
+                        search-menu-x = self.absolute-position.x; search-menu-y = self.absolute-position.y + self.height + 4px;
+                        search-menu = search-menu == 1 ? 0 : 1;
+                    }
+                }
                 Text {
                     text: searching ? "Searching…" : table.header-height == 0px && !quick-view && !launcher-view ? result-summary : "";
                     color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
@@ -1147,26 +1200,108 @@ export component SearchBar inherits VelocityWindow {
                     clicked => { if root.tabs.length > 0 { root.begin-browsing(); } else { show-browsing-workspace(); } }
                 }
             }
+            // Always the same height, so results never jump while someone types.
+            if show-query-row: ScrollView {
+                height: max(30px, 28px * Theme.text-scale);
+                HorizontalLayout {
+                    alignment: start; spacing: 5px;
+                    for item in visual-filter-actions: FilterChip {
+                        action: item; clicked => { visual-filters = item.expression; refresh-search(); input.focus-input(); }
+                    }
+                    for item in query-filters: FilterChip {
+                        action: item; clicked => { restore-search(item.expression, result-filter); }
+                    }
+                    if reworded: Button {
+                        text: "Search exact words"; quiet: true; compact: true;
+                        accessible-name: "Search for these exact words instead of using filters";
+                        clicked => { exact-requested(); input.focus-input(); }
+                    }
+                    if (visual-filter-actions.length > 0 || query-filters.length > 0) && operator-suggestions.length + search-suggestions.length > 0: Rectangle {
+                        width: 9px;
+                        Rectangle { x: 4px; y: 6px; width: 1px; height: parent.height - 12px; background: Theme.divider; }
+                    }
+                    for item in operator-suggestions: Button {
+                        text: item.label; accessible-name: item.description; compact: true;
+                        clicked => { restore-search(item.expression, result-filter); }
+                    }
+                    for item in search-suggestions: Button {
+                        text: item.label; accessible-name: item.description + ": " + item.label; compact: true;
+                        clicked => { restore-search(item.expression, result-filter); }
+                    }
+                    if operator-suggestions.length + search-suggestions.length > 0 && root.roomy: HorizontalLayout {
+                        padding-left: 4px; spacing: 5px;
+                        VerticalLayout { alignment: center; ShortcutKey { text: "Alt+→"; } }
+                        Text { text: "Use the first"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    }
+                }
+            }
             if filters-open && !launcher-view: ScrollView {
                 height: max(40px, 38px * Theme.text-scale);
                 HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
+                    Button { text: "Type"; active: filter-kind == "type"; clicked => { open-filter("type", self.text); } }
+                    Button { text: "Size"; active: filter-kind == "size"; clicked => { open-filter("size", self.text); } }
                     Button { text: "File format"; active: filter-kind == "ext"; clicked => { open-filter("ext", self.text); } }
                     Button { text: "In folder"; active: filter-kind == "in"; clicked => { open-filter("in", self.text); } }
                     Button { text: "Exclude"; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
                     Button { text: "Modified"; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
+                    Button { text: "Text inside files"; active: filter-kind == "content"; clicked => { open-filter("content", self.text); } }
                 }
             }
             if filters-open && filter-kind != "" && !launcher-view: VerticalLayout {
                 spacing: 5px;
-                if filter-kind != "modified" || date-entry-open: HorizontalLayout {
+                if filter-kind == "type": ScrollView {
+                    height: max(32px, 30px * Theme.text-scale);
+                    HorizontalLayout {
+                        alignment: start; spacing: 6px;
+                        for item in [
+                            { label: "Images", kind: "image" }, { label: "Videos", kind: "video" }, { label: "Audio", kind: "audio" },
+                            { label: "Documents", kind: "document" }, { label: "PDFs", kind: "pdf" }, { label: "Spreadsheets", kind: "spreadsheet" },
+                            { label: "Presentations", kind: "presentation" }, { label: "Archives", kind: "archive" },
+                            { label: "Code", kind: "code" }, { label: "Programs", kind: "program" }
+                        ]: Button { text: item.label; quiet: true; clicked => { submit-filter("type", item.kind); } }
+                    }
+                }
+                if filter-kind == "content": HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: content-enabled ? content-status :
+                            "Off. Turn it on to find words inside documents, text and code. Velocity reads only the folders you choose and keeps the index on this PC.";
+                        color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; vertical-alignment: center;
+                        horizontal-stretch: 1; accessible-live-region: polite;
+                    }
+                    if !content-enabled: Button { text: "Choose a folder"; primary: true; clicked => { content-action(0, 0); } }
+                    if content-enabled: Button { text: "Add folder"; clicked => { content-action(0, 0); } }
+                    if content-enabled: Button {
+                        text: "Related words"; filter: true; active: content-related;
+                        accessible-name: "Also find words with a related meaning";
+                        clicked => { content-action(2, 0); }
+                    }
+                    if content-enabled: Button {
+                        text: "Turn off"; quiet: true; accessible-name: "Turn off content search and delete its index";
+                        clicked => { content-action(3, 0); }
+                    }
+                }
+                if filter-kind == "content" && content-enabled && content-folders.length > 0: ScrollView {
+                    height: max(30px, 28px * Theme.text-scale);
+                    HorizontalLayout {
+                        alignment: start; spacing: 5px;
+                        for folder[index] in content-folders: Button {
+                            text: folder + "  ×"; compact: true; accessible-name: "Stop looking inside " + folder;
+                            clicked => { content-action(1, index); }
+                        }
+                    }
+                }
+                if filter-kind != "type" && (filter-kind != "modified" || date-entry-open) && (filter-kind != "content" || content-enabled): HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
                     filter-edit := SearchField {
                         text <=> filter-value;
                         label: filter-label;
                         placeholder: filter-kind == "ext" ? "e.g. pdf" :
+                            filter-kind == "size" ? "e.g. >10mb, <500kb or 1mb..5mb" :
+                            filter-kind == "content" ? "Words or a phrase, e.g. payment terms" :
                             filter-kind == "in" ? "Folder name or full path" :
                             filter-kind == "exclude" ? "Text to exclude from names" : "Date or range, e.g. YYYY-MM-DD";
                         submitted => { submit-filter(filter-kind, filter-value); }
@@ -1176,6 +1311,14 @@ export component SearchBar inherits VelocityWindow {
                     }
                     Button { text: "Apply"; primary: true; clicked => { submit-filter(filter-kind, filter-value); } }
                     Button { text: "Cancel"; quiet: true; clicked => { close-filter(); } }
+                }
+                if filter-kind == "size": HorizontalLayout {
+                    alignment: start; spacing: 6px;
+                    Button { text: "Empty"; quiet: true; clicked => { submit-filter("size", "empty"); } }
+                    Button { text: "Under 1 MB"; quiet: true; clicked => { submit-filter("size", "small"); } }
+                    Button { text: "1 to 128 MB"; quiet: true; clicked => { submit-filter("size", "medium"); } }
+                    Button { text: "Over 128 MB"; quiet: true; clicked => { submit-filter("size", "large"); } }
+                    Button { text: "Over 1 GB"; quiet: true; clicked => { submit-filter("size", "huge"); } }
                 }
                 if filter-kind == "ext": HorizontalLayout {
                     alignment: start; spacing: 6px;
@@ -1307,30 +1450,13 @@ export component SearchBar inherits VelocityWindow {
                 text: quick-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
             }
-            if operator-suggestions.length > 0 && filter-kind == "" && !launcher-view: QueryActions {
-                actions: operator-suggestions;
-                applied(expression) => { restore-search(expression, result-filter); }
-            }
             if syntax-hint != "": Text {
                 text: syntax-hint; color: Theme.muted; font-size: 12px * Theme.text-scale;
                 wrap: word-wrap; accessible-live-region: polite;
             }
-            if filters-open && !launcher-view && visual-filter-actions.length > 0: QueryActions {
-                actions: visual-filter-actions; remove-mark: true;
-                applied(expression) => { visual-filters = expression; refresh-search(); }
-            }
-            if filters-open && !launcher-view && query-filters.length > 0: QueryActions {
-                actions: query-filters; remove-mark: true;
-                applied(expression) => { restore-search(expression, result-filter); }
-            }
-            if translation-note != "": Text {
-                text: translation-note; color: translated-query == "" ? Theme.danger : Theme.muted;
+            if query-note != "": Text {
+                text: query-note; color: Theme.muted;
                 font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite;
-            }
-            if translated-query != "": HorizontalLayout {
-                spacing: 5px;
-                alignment: start;
-                Button { text: "Apply filters"; clicked => { apply-translation(); } }
             }
 
             if event-coverage != "": Text {
@@ -1683,7 +1809,7 @@ export component SearchBar inherits VelocityWindow {
                                         }
                                     }
                                     for example[index] in [
-                                        { query: "PDFs in Downloads modified today", note: "Describe it in plain words" },
+                                        { query: "PDFs from last week larger than 1 MB", note: "Describe it in plain words" },
                                         { query: "ext:pdf;docx report", note: "Several file formats at once" },
                                         { query: "folder: project", note: "Folders only" },
                                         { query: "\"meeting notes\"", note: "An exact phrase" },
@@ -1757,9 +1883,9 @@ export component SearchBar inherits VelocityWindow {
                                 reduce-motion: Theme.reduce-motion;
                             }
                         }
-                        if translated-query == "": Text {
+                        Text {
                             text: latest-pdf ? (searching ? "Checking Downloads…" : failed ? status-text : "No PDF files found in Downloads.") : needs-folder ? "Where should Velocity search?" : searching ? "" : failed ?
-                                (syntax-hint != "" || translation-note != "" ? "Check the filter above." : status-text) :
+                                (syntax-hint != "" ? "Check the filter above." : status-text) :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 event-coverage != "" ? "No matching events in the observed time range." :
                                 index-scanning ? "Still indexing. Results will update as folders become ready." :
@@ -1878,7 +2004,7 @@ export component SearchBar inherits VelocityWindow {
                             Button {
                                 text: "Save search";
                                 primary: true;
-                                enabled: save-search-enabled && !failed && translated-query == ""
+                                enabled: save-search-enabled && !failed
                                     && (query != "" || visual-filters != "" || project-scope != "");
                                 clicked => { save-search(query); }
                             }
@@ -1886,16 +2012,45 @@ export component SearchBar inherits VelocityWindow {
                         Text {
                             text: saved-message != "" ? saved-message :
                                 saved-confirmation != "" ? saved-confirmation :
-                                translated-query != "" ? "Apply the suggested filters before saving." :
                                 failed ? "Fix the search before saving it." :
                                 query == "" && visual-filters == "" && project-scope == "" ?
                                     (saved-searches.length == 0 ? "No saved searches yet. Enter a search or apply a filter to save it." :
                                         "Run a saved search below, or enter a new search to save it.") :
-                                    "Save your search text, filters, and folder to run it again later.";
+                                    "Save your words, filters, folder and order. Dates like last week stay up to date.";
                             color: saved-message != "" ? Theme.danger : saved-confirmation != "" ? Theme.ink : Theme.muted;
                             wrap: word-wrap;
                             font-size: 12px * Theme.text-scale; accessible-live-region: polite;
                         }
+                        HorizontalLayout {
+                            height: max(30px, 28px * Theme.text-scale); spacing: 6px;
+                            Text {
+                                text: "Recent searches"; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
+                                vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                            }
+                            if remember-searches && recent-searches.length > 0: Button {
+                                text: "Clear"; quiet: true; compact: true; accessible-name: "Clear recent searches";
+                                clicked => { search-history-action(1); }
+                            }
+                            Button {
+                                text: remember-searches ? "On" : "Off"; filter: true; compact: true; active: remember-searches;
+                                accessible-name: "Remember recent searches on this PC";
+                                clicked => { search-history-action(0); }
+                            }
+                        }
+                        if recent-searches.length == 0: Text {
+                            text: remember-searches ? "Searches appear here after you open a result." : "Off. When on, searches are kept only on this PC.";
+                            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                        }
+                        for text[index] in recent-searches: Rectangle {
+                            visible: index < 5; height: index < 5 ? 28px * Theme.text-scale : 0px;
+                            MenuButton {
+                                width: parent.width; height: parent.height; text: text; accessible-name: "Search again for " + text;
+                                enabled: index < 5;
+                                clicked => { restore-search(text, result-filter); }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.divider; }
+                        if saved-searches.length == 0: Rectangle { vertical-stretch: 1; }
                         if saved-searches.length > 0: ListView {
                             min-height: 0px; vertical-stretch: 1;
                             accessible-role: list; accessible-label: "Saved searches";
@@ -2248,6 +2403,63 @@ export component SearchBar inherits VelocityWindow {
         }
     }
 
+    if search-menu != 0 && !root.browsing: TouchArea {
+        width: root.width; height: root.height; clicked => { close-search-menu(); }
+    }
+    if search-menu == 1 && !root.browsing: WorkspaceMenu {
+        x: min(search-menu-x, root.width - self.width - 8px); y: search-menu-y;
+        width: max(196px, 172px * Theme.text-scale); height: 4 * max(30px, 26px * Theme.text-scale) + 18px;
+        FocusScope {
+            key-pressed(event) => { if event.text == Key.Escape { close-search-menu(); return accept; } return reject; }
+            VerticalLayout {
+                padding: 6px; spacing: 2px;
+                for label[index] in ["Newest first", "Best match first", "Name A to Z", "Largest first"]: MenuButton {
+                    text: label; filter: true; active: rank-index == index;
+                    init => { if index == rank-index { self.focus-button(); } }
+                    clicked => { rank-requested(index); close-search-menu(); }
+                }
+            }
+        }
+    }
+    if search-menu == 2 && !root.browsing: WorkspaceMenu {
+        property <length> line: max(30px, 26px * Theme.text-scale);
+        x: min(search-menu-x, root.width - self.width - 8px); y: search-menu-y;
+        width: min(root.width - 16px, max(290px, 250px * Theme.text-scale));
+        height: (1 + (open-folder == "" ? 0 : 1) + min(8, search-locations.length)) * (line + 2px) + 19px;
+        FocusScope {
+            key-pressed(event) => { if event.text == Key.Escape { close-search-menu(); return accept; } return reject; }
+            VerticalLayout {
+                padding: 6px; spacing: 2px;
+                MenuButton {
+                    height: line;
+                    text: "Everywhere"; filter: true; active: location-label == "Everywhere" && project-scope == "";
+                    init => { self.focus-button(); }
+                    clicked => {
+                        if project-scope != "" { scope-requested(-1); }
+                        location-requested(-1); close-search-menu();
+                    }
+                }
+                if open-folder != "": MenuButton {
+                    height: line;
+                    text: "Current folder: " + open-folder; filter: true; active: project-scope == open-folder;
+                    clicked => { open-folder-scope(); close-search-menu(); }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                ListView {
+                    accessible-label: "Drives and folders to search";
+                    for item[index] in search-locations: Rectangle {
+                        height: line + 2px;
+                        MenuButton {
+                            width: parent.width; height: line;
+                            text: (item.selected ? "✓  " : "") + item.path; accessible-name: "Search in " + item.path;
+                            filter: true; active: item.selected;
+                            clicked => { location-requested(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if file-menu-open: FileMenu {
         x: 0px; y: 0px; width: root.width; height: root.height;
         items: explorer-commands; tools: explorer-tools; submenu: explorer-submenu; main: explorer-main; anchor-x: menu-x; anchor-y: menu-y;

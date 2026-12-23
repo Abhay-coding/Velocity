@@ -228,7 +228,7 @@ impl SnapshotFile {
             links.push(ScopedLink {
                 id: link.id,
                 parent_id: link.parent_id,
-                entry: make_entry(parent, name, link.directory),
+                entry: make_entry(parent, name, link.directory, Default::default()),
             });
         }
         sort_links(&mut links);

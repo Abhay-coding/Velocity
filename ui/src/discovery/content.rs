@@ -347,7 +347,9 @@ mod benchmark {
                     .search(SearchQuery {
                         scope: None,
                         text: "status-0999.txt".into(),
-                        newest_first: false,
+                        roots: Vec::new(),
+                        rank: Default::default(),
+                        only: None,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 10,

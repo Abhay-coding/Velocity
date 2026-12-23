@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+use crate::{file_kind::FileKind, index_provider::Ranking};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operator {
     Extension,
     Folder,
@@ -8,16 +10,24 @@ pub enum Operator {
     Files,
     Folders,
     Modified,
+    Type,
+    Size,
+    Content,
+    Sort,
 }
 
 impl Operator {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Extension,
         Self::Folder,
         Self::Exclude,
         Self::Files,
         Self::Folders,
         Self::Modified,
+        Self::Type,
+        Self::Size,
+        Self::Content,
+        Self::Sort,
     ];
 
     pub fn name(self) -> &'static str {
@@ -28,6 +38,10 @@ impl Operator {
             Self::Files => "file",
             Self::Folders => "folder",
             Self::Modified => "modified",
+            Self::Type => "type",
+            Self::Size => "size",
+            Self::Content => "content",
+            Self::Sort => "sort",
         }
     }
 
@@ -38,7 +52,11 @@ impl Operator {
             Self::Exclude => "Use exclude:draft or exclude:\"old draft\".",
             Self::Files => "Use file: to search files only.",
             Self::Folders => "Use folder: to search folders only.",
-            Self::Modified => "Use modified:YYYY-MM-DD or modified:YYYY-MM-DD..YYYY-MM-DD.",
+            Self::Modified => "Use modified:today, modified:\"last week\", modified:2026-03 or modified:2026-01-01..2026-03-31.",
+            Self::Type => "Use type:image, or video, audio, document, pdf, spreadsheet, presentation, archive, code, program or folder.",
+            Self::Size => "Use size:>10mb, size:<500kb, size:1mb..5mb, size:empty or size:large.",
+            Self::Content => "Use content:invoice or content:\"payment terms\" to look inside files.",
+            Self::Sort => "Use sort:newest, sort:relevance, sort:name or sort:size.",
         }
     }
 
@@ -50,13 +68,70 @@ impl Operator {
 
     pub fn label(self, argument: &str) -> String {
         match self {
-            Self::Extension => format!("Type {argument}"),
+            Self::Extension => format!("Format {}", argument.replace(';', ", ")),
             Self::Folder => format!("In {argument}"),
             Self::Exclude => format!("Exclude {argument}"),
             Self::Files => "Files only".into(),
             Self::Folders => "Folders only".into(),
-            Self::Modified => format!("Modified {argument}"),
+            Self::Modified => format!("Modified {}", modified_label(argument)),
+            Self::Type => FileKind::parse_list(argument).map_or_else(
+                || format!("Type {argument}"),
+                |kinds| kinds.into_iter().map(FileKind::label).collect::<Vec<_>>().join(", "),
+            ),
+            Self::Size => size_label(argument),
+            Self::Content => format!("Containing {argument}"),
+            Self::Sort => Ranking::parse(argument).map_or_else(|| format!("Sort {argument}"), |rank| rank.label().into()),
         }
+    }
+}
+
+fn modified_label(argument: &str) -> String {
+    for (mark, word) in [(">=", "since"), ("<=", "up to"), (">", "after"), ("<", "before")] {
+        if let Some(rest) = argument.strip_prefix(mark) {
+            return format!("{word} {}", rest.trim());
+        }
+    }
+    match argument.split_once("..") {
+        Some((from, "")) => format!("since {from}"),
+        Some(("", through)) => format!("up to {through}"),
+        Some((from, through)) => format!("{from} to {through}"),
+        None => argument.to_owned(),
+    }
+}
+
+fn size_label(argument: &str) -> String {
+    let readable = |size: &str| {
+        let size = size.trim().to_ascii_uppercase();
+        match size.find(|ch: char| ch.is_ascii_alphabetic()) {
+            Some(split) => format!("{} {}", size[..split].trim(), &size[split..]),
+            None => format!("{size} bytes"),
+        }
+    };
+    for (mark, word) in [(">=", "At least"), ("<=", "At most"), (">", "Larger than"), ("<", "Smaller than")] {
+        if let Some(rest) = argument.strip_prefix(mark) {
+            return format!("{word} {}", readable(rest));
+        }
+    }
+    if let Some((from, through)) = argument.split_once("..") {
+        return format!("{} to {}", readable(from), readable(through));
+    }
+    match argument.to_ascii_lowercase().as_str() {
+        "empty" => "Empty files".into(),
+        "tiny" => "Tiny files".into(),
+        "small" => "Under 1 MB".into(),
+        "medium" => "1 to 128 MB".into(),
+        "large" | "big" => "Over 128 MB".into(),
+        "huge" => "Over 1 GB".into(),
+        _ => format!("About {}", readable(argument)),
+    }
+}
+
+/// Joins a filter name and its value, with quotes when the value needs them.
+pub fn filter(operator: Operator, argument: &str) -> String {
+    if argument.contains(char::is_whitespace) {
+        format!("{}:\"{argument}\"", operator.name())
+    } else {
+        format!("{}:{argument}", operator.name())
     }
 }
 

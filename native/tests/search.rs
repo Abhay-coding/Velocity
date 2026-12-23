@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 use velocity_core::{IndexProvider, SearchQuery, VelocityError};
-use velocity_core::index_provider::SearchCompletion;
+use velocity_core::index_provider::{Ranking, SearchCompletion};
 use velocity_native::{FolderProvider, RootState};
 
 struct Fixture(PathBuf);
@@ -69,7 +69,7 @@ async fn newest_first_ranks_files_and_folders_before_paging() {
     provider.initialize().await.unwrap();
     for (offset, expected) in ["report-b.txt", "report-folder", "report-a.txt"].iter().enumerate() {
         let mut request = query("report", offset, 1);
-        request.newest_first = true;
+        request.rank = velocity_core::index_provider::Ranking::Newest;
         let page = provider.search(request).await.unwrap();
         assert_eq!(page.total_count, Some(3));
         assert_eq!(page.results[0].name, *expected);
@@ -224,7 +224,7 @@ async fn combines_folder_extension_and_exclusion_filters() {
 }
 
 #[tokio::test]
-async fn checks_modified_dates_at_query_time_and_keeps_pages_consistent() {
+async fn follows_modified_dates_and_keeps_pages_consistent() {
     use chrono::{Local, TimeZone};
     let fixture = Fixture::new();
     let set_date = |name: &str, date: (i32, u32, u32)| {
@@ -243,8 +243,10 @@ async fn checks_modified_dates_at_query_time_and_keeps_pages_consistent() {
         fixture.file(name);
         set_date(name, date);
     }
-    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
-    provider.initialize().await.unwrap();
+    let provider = Arc::new(FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap());
+    let monitor = provider.start_monitor();
+    wait_for(async || provider.status().searchable && !provider.status().scanning).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     let text = "ext:pdf in:Downloads modified:2024-02-01..2024-02-29";
     let first = provider.search(query(text, 0, 1)).await.unwrap();
     let second = provider.search(query(text, 1, 1)).await.unwrap();
@@ -254,12 +256,15 @@ async fn checks_modified_dates_at_query_time_and_keeps_pages_consistent() {
     assert_eq!(second.results[0].name, "last.pdf");
     assert!(second.results[0].modified.is_some());
     set_date("Downloads/later.pdf", (2024, 2, 15));
+    wait_for(async || provider.search(query(text, 0, 10)).await.unwrap().total_count == Some(3)).await;
     let changed = provider.search(query(text, 0, 10)).await.unwrap();
     assert_eq!(changed.total_count, Some(3));
     assert_ne!(changed.snapshot_revision, first.snapshot_revision);
     for invalid in ["2024-02-30", "01/02/2024", "2024-03-01..2024-02-29"] {
         assert!(matches!(provider.search(query(&format!("modified:{invalid}"), 0, 20)).await, Err(VelocityError::InvalidQuery(_))));
     }
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
 }
 
 #[cfg(windows)]
@@ -630,7 +635,9 @@ fn query(text: &str, offset: usize, max_results: usize) -> SearchQuery {
     SearchQuery {
         scope: None,
         text: text.into(),
-        newest_first: false,
+        roots: Vec::new(),
+        rank: Default::default(),
+        only: None,
         kind: Default::default(),
         offset,
         max_results,
@@ -766,7 +773,10 @@ async fn scope_query_order_and_paging() {
         "case:budget",
         "regex:budget",
         "custom-macro:",
-        "size:>10mb",
+        "size:bananas",
+        "type:sandwich",
+        "sort:sideways",
+        "modified:whenever",
         "\"budget",
     ] {
         assert!(
@@ -793,8 +803,8 @@ async fn warm_snapshot_search_uses_only_indexed_names() {
     .unwrap();
     let page = provider.search(query("old-search", 0, 10)).await.unwrap();
     assert_eq!(page.results[0].path, fixture.0.join("old-search-name.txt"));
-    assert_eq!(page.results[0].size, None);
-    assert_eq!(page.results[0].modified, None);
+    assert_eq!(page.results[0].size, Some("old-search-name.txt".len() as u64));
+    assert!(page.results[0].modified.is_some());
     provider.resume_indexing().await.unwrap();
     assert_eq!(
         provider
@@ -873,4 +883,121 @@ async fn windows_fixture_matches_manifest() {
             relative(&row.path, &root)
         );
     }
+}
+
+fn names(page: &velocity_core::index_provider::SearchResults) -> Vec<&str> {
+    page.results.iter().map(|row| row.name.as_str()).collect()
+}
+
+fn set_time(path: &Path, seconds: u64) {
+    fs::File::options().write(true).open(path).unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+}
+
+#[tokio::test]
+async fn every_ranking_keeps_one_global_order_across_pages() {
+    let fixture = Fixture::new();
+    for index in 0..40_u64 {
+        let name = format!("{}/{}-{index}.txt", index % 7, ["my report", "report", "annual report", "prereport"][index as usize % 4]);
+        fixture.file(&name);
+        let path = fixture.0.join(&name);
+        fs::write(&path, vec![b'x'; (index as usize * 37) % 11 * 100]).unwrap();
+        // Several files share a date, so ties have to be stable too.
+        set_time(&path, 1_700_000_000 + (index * 7 % 5) * 1000);
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    for rank in Ranking::ALL {
+        let mut request = query("report", 0, 100);
+        request.rank = rank;
+        let all = provider.search(request.clone()).await.unwrap();
+        assert_eq!(all.total_count, Some(40));
+        let mut paged = Vec::new();
+        for offset in (0..42).step_by(3) {
+            (request.offset, request.max_results) = (offset, 3);
+            let page = provider.search(request.clone()).await.unwrap();
+            assert_eq!(page.snapshot_revision, all.snapshot_revision);
+            assert_eq!(page.partial, offset + 3 < 40);
+            paged.extend(page.results.into_iter().map(|row| row.path));
+        }
+        assert_eq!(paged, all.results.iter().map(|row| row.path.clone()).collect::<Vec<_>>(), "{rank:?}");
+        let ordered = |key: fn(&velocity_core::SearchResult) -> u64| all.results.windows(2).all(|pair| key(&pair[0]) >= key(&pair[1]));
+        match rank {
+            Ranking::Newest => assert!(ordered(|row| row.modified.unwrap())),
+            Ranking::Size => assert!(ordered(|row| row.size.unwrap())),
+            Ranking::Name => assert!(all.results.windows(2).all(|pair| pair[0].name <= pair[1].name)),
+            Ranking::Relevance => {
+                assert!(all.results[..10].iter().all(|row| row.name.starts_with("report")));
+                assert!(all.results[30..].iter().all(|row| row.name.starts_with("prereport")));
+            }
+        }
+        let typed = provider.search(query(&format!("report sort:{}", rank.name()), 0, 100)).await.unwrap();
+        assert_eq!(names(&typed), names(&all));
+    }
+}
+
+#[tokio::test]
+async fn filters_by_kind_size_and_several_folders() {
+    let fixture = Fixture::new();
+    for (name, size) in [("a/photo.JPG", 2048), ("b/clip.mp4", 5000), ("c/letter.pdf", 0), ("c/table.xlsx", 1024), ("a/jpg", 10)] {
+        fixture.file(name);
+        fs::write(fixture.0.join(name), vec![b'x'; size]).unwrap();
+    }
+    let provider = FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap();
+    provider.initialize().await.unwrap();
+    for (text, expected) in [
+        ("type:image", vec!["photo.JPG"]),
+        ("type:image;video", vec!["clip.mp4", "photo.JPG"]),
+        ("type:folder", vec!["a", "b", "c"]),
+        ("type:document", vec!["letter.pdf"]),
+        ("size:empty", vec!["letter.pdf"]),
+        ("size:>1kb", vec!["clip.mp4", "photo.JPG"]),
+        ("size:1kb", vec!["table.xlsx"]),
+        ("modified:today type:spreadsheet", vec!["table.xlsx"]),
+        ("modified:<2001-01-01", vec![]),
+    ] {
+        let page = provider.search(query(text, 0, 20)).await.unwrap();
+        assert_eq!(names(&page), expected, "{text}");
+        assert_eq!(page.total_count, Some(expected.len()));
+    }
+    let mut request = query("", 0, 20);
+    request.roots = vec![fixture.0.join("a"), fixture.0.join("b")];
+    assert_eq!(names(&provider.search(request.clone()).await.unwrap()), ["clip.mp4", "jpg", "photo.JPG"]);
+    request.scope = Some(fixture.0.join("b"));
+    assert_eq!(names(&provider.search(request).await.unwrap()), ["clip.mp4"]);
+    let mut request = query("content:anything", 0, 20);
+    assert!(matches!(provider.search(request.clone()).await, Err(VelocityError::InvalidQuery(_))));
+    request.only = Some(Arc::new(vec![fixture.0.join("c/letter.pdf"), fixture.0.join("missing.txt"), fixture.0.join("a/PHOTO.jpg")]));
+    assert_eq!(names(&provider.search(request).await.unwrap()), ["letter.pdf", "photo.JPG"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn writes_move_files_up_without_a_new_snapshot() {
+    let fixture = Fixture::new();
+    for (name, seconds) in [("note-a.txt", 1_600_000_000), ("note-b.txt", 1_600_001_000), ("other.txt", 1_600_002_000)] {
+        fixture.file(name);
+        set_time(&fixture.0.join(name), seconds);
+    }
+    let provider = Arc::new(FolderProvider::new(vec![fixture.0.clone()], &[]).unwrap());
+    let monitor = provider.start_monitor();
+    wait_for(async || provider.status().searchable && !provider.status().scanning).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut request = query("note", 0, 10);
+    request.rank = Ranking::Newest;
+    let before = provider.search(request.clone()).await.unwrap();
+    assert_eq!(names(&before), ["note-b.txt", "note-a.txt"]);
+    let status = provider.status();
+    fs::write(fixture.0.join("other.txt"), "changed").unwrap();
+    wait_for(async || provider.status().metadata_revision != status.metadata_revision).await;
+    let same = provider.search(request.clone()).await.unwrap();
+    assert_eq!(same.snapshot_revision, before.snapshot_revision, "an unrelated write must not reload the list");
+    fs::write(fixture.0.join("note-a.txt"), "a longer note").unwrap();
+    wait_for(async || names(&provider.search(request.clone()).await.unwrap()) == ["note-a.txt", "note-b.txt"]).await;
+    let after = provider.search(request).await.unwrap();
+    assert_ne!(after.snapshot_revision, before.snapshot_revision);
+    assert_eq!(after.results[0].size, Some(13));
+    assert_eq!(provider.status().revision, status.revision, "a write must not rebuild the list");
+    provider.shutdown().await.unwrap();
+    monitor.await.unwrap();
 }

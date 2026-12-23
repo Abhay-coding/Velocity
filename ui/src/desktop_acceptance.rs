@@ -267,7 +267,9 @@ impl Run {
             .search(SearchQuery {
                 scope: None,
                 text: PREFIX.into(),
-                newest_first: false,
+                roots: Vec::new(),
+                rank: Default::default(),
+                only: None,
                 kind: Default::default(),
                 max_results: 0,
                 offset: 0,
@@ -338,10 +340,9 @@ impl Run {
             .await?;
             let observed = std::mem::take(&mut *self.observation.lock().unwrap());
             let (elapsed, during_rebuild, unknown_metadata) = observed.first_frame.unwrap();
-            if observed.stale_frames != 0 || !unknown_metadata {
-                return Err(failure(
-                    "An obsolete result painted or metadata was loaded eagerly",
-                ));
+            // The index holds each date and size, so the first frame already shows them.
+            if observed.stale_frames != 0 || unknown_metadata {
+                return Err(failure("An obsolete result painted or a row had no date and size"));
             }
             if !during_rebuild {
                 return Err(failure(
@@ -350,7 +351,7 @@ impl Run {
             }
             latencies.push(elapsed.as_micros());
             println!(
-                "trial={trial} first_paint_us={} rebuilding=true stale_frames=0 metadata=unknown",
+                "trial={trial} first_paint_us={} rebuilding=true stale_frames=0 metadata=indexed",
                 elapsed.as_micros()
             );
         }

@@ -251,7 +251,9 @@ fn query(text: &str) -> SearchQuery {
     SearchQuery {
         scope: None,
         text: text.into(),
-        newest_first: false,
+        roots: Vec::new(),
+        rank: Default::default(),
+        only: None,
         kind: Default::default(),
         max_results: usize::MAX,
         offset: 0,

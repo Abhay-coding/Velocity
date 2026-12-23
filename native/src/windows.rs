@@ -19,7 +19,8 @@ use windows_sys::Win32::{
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, ReadDirectoryChangesW,
         BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES,
-        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_SECURITY,
+        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+        FILE_NOTIFY_CHANGE_SECURITY, FILE_NOTIFY_CHANGE_SIZE,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     },
     System::{
@@ -121,6 +122,17 @@ pub(crate) fn watch(
     watch_with_buffer(root, stop, &mut [0u32; 8192], signal)
 }
 
+/// Report files whose contents changed. This needs its own watch, because the
+/// other one cannot tell a write from a change of permissions.
+pub(crate) fn watch_contents(
+    root: &Path,
+    stop: &AtomicBool,
+    signal: &mut dyn FnMut(Notice),
+) -> io::Result<()> {
+    let filters = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+    watch_filtered(root, stop, &mut vec![0u32; 16_384], filters, signal)
+}
+
 fn directory_id(handle: &Handle) -> io::Result<(u32, u32, u32)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
@@ -156,6 +168,21 @@ pub(crate) fn watch_with_buffer(
     buffer: &mut [u32],
     signal: &mut dyn FnMut(Notice),
 ) -> io::Result<()> {
+    let filters = FILE_NOTIFY_CHANGE_DIR_NAME
+        | FILE_NOTIFY_CHANGE_FILE_NAME
+        | FILE_NOTIFY_CHANGE_SECURITY
+        | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+    watch_filtered(root, stop, buffer, filters, signal)
+}
+
+fn watch_filtered(
+    root: &Path,
+    stop: &AtomicBool,
+    buffer: &mut [u32],
+    filters: u32,
+    signal: &mut dyn FnMut(Notice),
+) -> io::Result<()> {
+    let contents = filters & FILE_NOTIFY_CHANGE_LAST_WRITE != 0;
     let directory = open_directory(root)?;
     let identity = directory_id(&directory)?;
     let mut last_checked = Instant::now();
@@ -166,10 +193,6 @@ pub(crate) fn watch_with_buffer(
         return Err(io::Error::last_os_error());
     }
     let event = Handle(event);
-    let filters = FILE_NOTIFY_CHANGE_DIR_NAME
-        | FILE_NOTIFY_CHANGE_FILE_NAME
-        | FILE_NOTIFY_CHANGE_SECURITY
-        | FILE_NOTIFY_CHANGE_ATTRIBUTES;
     while !stop.load(Ordering::Acquire) {
         let mut request = OVERLAPPED {
             hEvent: event.0,
@@ -252,7 +275,7 @@ pub(crate) fn watch_with_buffer(
                 unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), size_of_val(buffer)) };
             bytes
                 .get(..transferred as usize)
-                .and_then(notification_paths)
+                .and_then(|records| notification_paths(records, contents))
                 .map_or(
                     Notice::Scan("directory attributes or permissions changed"),
                     Notice::Paths,
@@ -262,9 +285,9 @@ pub(crate) fn watch_with_buffer(
     Ok(())
 }
 
-fn notification_paths(mut records: &[u8]) -> Option<HashSet<PathBuf>> {
+fn notification_paths(mut records: &[u8], contents: bool) -> Option<HashSet<PathBuf>> {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ACTION_ADDED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME,
+        FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME,
         FILE_ACTION_RENAMED_OLD_NAME,
     };
     let mut paths = HashSet::new();
@@ -275,13 +298,13 @@ fn notification_paths(mut records: &[u8]) -> Option<HashSet<PathBuf>> {
         let length = u32::from_le_bytes(header[8..12].try_into().ok()?) as usize;
         if length == 0
             || !length.is_multiple_of(2)
-            || !matches!(
+            || !(contents && action == FILE_ACTION_MODIFIED || matches!(
                 action,
                 FILE_ACTION_ADDED
                     | FILE_ACTION_REMOVED
                     | FILE_ACTION_RENAMED_OLD_NAME
                     | FILE_ACTION_RENAMED_NEW_NAME
-            )
+            ))
         {
             return None;
         }

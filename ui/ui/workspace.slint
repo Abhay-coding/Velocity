@@ -95,14 +95,14 @@ export component RenameField inherits Rectangle {
     }
 }
 
-component WorkspaceMenu inherits Rectangle {
+export component WorkspaceMenu inherits Rectangle {
     background: Theme.chrome; border-radius: 10px; border-width: 1px; border-color: Theme.line;
     clip: true;
     TouchArea {}
     @children
 }
 
-component MenuButton inherits Button {
+export component MenuButton inherits Button {
     quiet: true; compact: true; fill-width: true; align-left: true;
     horizontal-stretch: 1;
 }

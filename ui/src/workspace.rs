@@ -346,7 +346,9 @@ impl Browser {
                             text: request.view.query,
                             max_results: 1_000,
                             offset: 0,
-                            newest_first: true,
+                            roots: Vec::new(),
+                            rank: velocity_core::index_provider::Ranking::Newest,
+                            only: None,
                             kind: SearchKind::All,
                         })
                         .await

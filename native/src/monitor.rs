@@ -36,14 +36,40 @@ struct Signals {
     provider: Arc<FolderProvider>,
     changed: Notify,
     dirty: Vec<Mutex<Pending>>,
+    written: Notify,
+    contents: Vec<Mutex<Written>>,
     stop: AtomicBool,
 }
+
+/// Files that were written to since the last update.
+#[derive(Default)]
+struct Written {
+    paths: HashSet<PathBuf>,
+    /// Windows dropped some notices, or there were too many to keep.
+    missed: bool,
+}
+
+const MAX_WRITTEN: usize = 4096;
+/// Collect writes for this long. A download reports hundreds each second.
+const WRITE_DELAY: Duration = Duration::from_millis(400);
+/// A busy drive can drop notices all day, so limit how often that causes a full walk.
+const MISSED_DELAY: Duration = Duration::from_secs(300);
 
 impl Signals {
     fn flag(&self, index: usize, root: &Path, reason: &str) {
         debug!(root = %root.display(), reason, "Folder needs reconciliation");
         *self.dirty[index].lock().unwrap() = Pending::Scan;
         self.changed.notify_one();
+    }
+
+    #[cfg(windows)]
+    fn wrote(&self, index: usize, paths: Option<HashSet<PathBuf>>) {
+        let mut written = self.contents[index].lock().unwrap();
+        match paths {
+            Some(paths) if written.paths.len() + paths.len() <= MAX_WRITTEN => written.paths.extend(paths),
+            _ => written.missed = true,
+        }
+        self.written.notify_one();
     }
 
     #[cfg(windows)]
@@ -91,12 +117,20 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
         provider: provider.clone(),
         changed: Notify::new(),
         dirty: roots.iter().map(|_| Mutex::default()).collect(),
+        written: Notify::new(),
+        contents: roots.iter().map(|_| Mutex::default()).collect(),
         stop: AtomicBool::new(false),
     });
     let _stop = StopOnDrop(signals.clone());
     let mut started = Vec::new();
     let mut polling = Vec::new();
     for (index, root) in roots.into_iter().enumerate() {
+        #[cfg(windows)]
+        {
+            let (root, signals) = (root.clone(), signals.clone());
+            let _ = std::thread::Builder::new().name("velocity-content-watch".into())
+                .spawn(move || watch_contents(&root, index, &signals));
+        }
         let (ready, signal) = oneshot::channel();
         let signals = signals.clone();
         #[cfg(windows)]
@@ -134,10 +168,14 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
     journal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut fallback_tick = tokio::time::interval(Duration::from_secs(2));
     fallback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut writes_due = None;
+    let mut walk_due = None;
+    let mut last_walk = None::<tokio::time::Instant>;
     loop {
         if provider.stop.load(Ordering::Acquire) {
             break;
         }
+        let now = tokio::time::Instant::now();
         tokio::select! {
             _ = provider.stopped.notified() => break,
             _ = signals.changed.notified() => {
@@ -149,6 +187,33 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
                     _ = provider.stopped.notified() => break,
                     _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
                 }
+            },
+            _ = signals.written.notified(), if writes_due.is_none() => {
+                writes_due = Some(now + WRITE_DELAY);
+                continue;
+            },
+            _ = tokio::time::sleep_until(writes_due.unwrap_or(now)), if writes_due.is_some() => {
+                writes_due = None;
+                let mut paths = Vec::new();
+                for (written, root) in signals.contents.iter().zip(provider.roots()) {
+                    let mut written = written.lock().unwrap();
+                    paths.extend(std::mem::take(&mut written.paths).into_iter().map(|path| root.join(path)));
+                    if written.missed && walk_due.is_none() {
+                        walk_due = Some(last_walk.map_or(now, |last| last + MISSED_DELAY).max(now));
+                    }
+                }
+                provider.refresh_metadata(paths).await;
+                continue;
+            },
+            _ = tokio::time::sleep_until(walk_due.unwrap_or(now)), if walk_due.is_some() => {
+                walk_due = None;
+                last_walk = Some(now);
+                for (index, (written, root)) in signals.contents.iter().zip(provider.roots()).enumerate() {
+                    if std::mem::take(&mut written.lock().unwrap().missed) {
+                        signals.flag(index, &root, "missed some file writes");
+                    }
+                }
+                continue;
             },
             _ = journal_tick.tick(), if cfg!(windows) && provider.ntfs_batch_bytes.is_some() => {},
             _ = fallback_tick.tick(), if !polling.is_empty() => {
@@ -270,7 +335,9 @@ mod tests {
                     .search(SearchQuery {
                         scope: None,
                         text: String::new(),
-                        newest_first: false,
+                        roots: Vec::new(),
+                        rank: Default::default(),
+                        only: None,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 100,
@@ -352,5 +419,29 @@ fn watch(
         reopen = true;
         // Do not spin when a share is offline or notifications are unsupported.
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(windows)]
+fn watch_contents(root: &Path, index: usize, signals: &Signals) {
+    let mut reopened = false;
+    while !signals.stop.load(Ordering::Acquire) {
+        // The other watch reports a missing folder and scans it when it is back.
+        let _ = crate::windows::watch_contents(root, &signals.stop, &mut |notice| match notice {
+            Notice::Registered => {
+                if std::mem::take(&mut reopened) {
+                    signals.wrote(index, None);
+                }
+            }
+            Notice::Paths(paths) => signals.wrote(index, Some(paths)),
+            Notice::Scan(_) => signals.wrote(index, None),
+        });
+        reopened = true;
+        for _ in 0..10 {
+            if signals.stop.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }

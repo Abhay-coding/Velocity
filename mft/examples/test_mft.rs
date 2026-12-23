@@ -118,7 +118,9 @@ async fn test_mft_provider() -> VelocityResult<()> {
             let query = SearchQuery {
                 scope: None,
                 text: "test".to_string(),
-                newest_first: false,
+                roots: Vec::new(),
+                rank: Default::default(),
+                only: None,
                 kind: Default::default(),
                 max_results: 10,
                 offset: 0,
@@ -135,7 +137,9 @@ async fn test_mft_provider() -> VelocityResult<()> {
             let query = SearchQuery {
                 scope: None,
                 text: "windows".to_string(),
-                newest_first: false,
+                roots: Vec::new(),
+                rank: Default::default(),
+                only: None,
                 kind: Default::default(),
                 max_results: 10,
                 offset: 0,
@@ -152,7 +156,9 @@ async fn test_mft_provider() -> VelocityResult<()> {
             let query = SearchQuery {
                 scope: None,
                 text: "program".to_string(),
-                newest_first: false,
+                roots: Vec::new(),
+                rank: Default::default(),
+                only: None,
                 kind: Default::default(),
                 max_results: 10,
                 offset: 0,

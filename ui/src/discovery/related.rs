@@ -6,7 +6,7 @@ use std::{
 use super::content::{verified_identity, visible_text, Hit, Index, MAX_HITS};
 
 // Small inspectable local baseline for the pilot. Keep expansion separate from exact search.
-fn term(word: &str) -> Option<&str> {
+pub(crate) fn term(word: &str) -> Option<&str> {
     Some(match word {
         "the" | "a" | "an" | "to" | "for" | "and" | "of" | "is" | "it" | "on" | "in" | "about"
         | "find" | "my" | "note" | "notes" | "where" | "how" | "we" | "our" | "with"

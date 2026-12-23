@@ -1,11 +1,13 @@
 mod folder;
 mod indexing_priority;
+mod loose;
 mod monitor;
-mod modified;
+mod names;
 #[cfg(windows)]
 pub mod ntfs;
 mod path_key;
 mod query;
+mod ranked;
 mod suggestions;
 #[cfg(windows)]
 mod windows;
@@ -30,12 +32,13 @@ use tracing::{debug, info};
 use velocity_core::{
     index_provider::{
         async_trait, EventQuery, IndexProvider, IndexStats, IndexingProgress, ProviderCapabilities,
-        SearchCompletion, SearchPageCallback, SearchQuery, SearchResult, SearchResults,
+        Ranking, SearchCompletion, SearchPageCallback, SearchQuery, SearchResult, SearchResults,
     },
     VelocityError, VelocityResult,
 };
 
 use folder::Exclusions;
+use names::Names;
 use monitor::Pending;
 use query::Term;
 
@@ -43,9 +46,38 @@ use query::Term;
 struct Entry {
     parent: Arc<Path>,
     name: OsString,
-    name_key: String,
+    /// The lowercase name. `None` when the name is already lowercase.
+    lowercase: Option<Box<str>>,
     path_key: path_key::PathKey,
     is_directory: bool,
+    /// Kept up to date in place, so a file that is written to does not need a new snapshot.
+    modified: AtomicU64,
+    size: AtomicU64,
+}
+
+/// A size and a date that came with a folder listing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Metadata {
+    modified: u64,
+    size: u64,
+}
+
+/// 100 nanosecond steps since 1601, which is how Windows stores times. Zero means unknown.
+const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
+fn index_time(unix_seconds: i64) -> u64 {
+    unix_seconds.saturating_mul(10_000_000).saturating_add(UNIX_EPOCH_TICKS).max(1) as u64
+}
+
+impl From<&std::fs::Metadata> for Metadata {
+    fn from(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(windows)]
+        let modified = std::os::windows::fs::MetadataExt::last_write_time(metadata);
+        #[cfg(not(windows))]
+        let modified = metadata.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |time| index_time(time.as_secs() as i64) + u64::from(time.subsec_nanos() / 100));
+        Self { modified, size: if metadata.is_dir() { 0 } else { metadata.len() } }
+    }
 }
 
 impl PartialEq for Entry {
@@ -57,6 +89,29 @@ impl PartialEq for Entry {
 impl Eq for Entry {}
 
 impl Entry {
+    fn name_key(&self) -> &str {
+        self.lowercase.as_deref().or_else(|| self.name.to_str()).unwrap_or_default()
+    }
+
+    fn modified(&self) -> u64 {
+        self.modified.load(Ordering::Relaxed)
+    }
+
+    fn size(&self) -> u64 {
+        self.size.load(Ordering::Relaxed)
+    }
+
+    /// Returns whether anything changed.
+    fn update(&self, metadata: Metadata) -> bool {
+        let modified = self.modified.swap(metadata.modified, Ordering::Relaxed);
+        let size = self.size.swap(metadata.size, Ordering::Relaxed);
+        (Metadata { modified, size }) != metadata
+    }
+
+    fn metadata(&self) -> Metadata {
+        Metadata { modified: self.modified(), size: self.size() }
+    }
+
     fn result(&self) -> SearchResult {
         let path = self.parent.join(&self.name);
         let extension = (!self.is_directory)
@@ -69,8 +124,8 @@ impl Entry {
             event: None,
             suggested_name: Vec::new(),
             path,
-            size: None,
-            modified: None,
+            size: (!self.is_directory && self.modified() != 0).then(|| self.size()),
+            modified: u64::try_from(self.modified() as i64 - UNIX_EPOCH_TICKS).ok().map(|ticks| ticks / 10_000_000),
             extension,
             is_directory: self.is_directory,
         }
@@ -165,6 +220,8 @@ impl RootCoverage {
 #[derive(Clone, Debug, Default)]
 pub struct NativeStatus {
     pub revision: u64,
+    /// Moves when a file's date or size changes without a new snapshot.
+    pub metadata_revision: u64,
     pub scanning: bool,
     pub paused: bool,
     pub searchable: bool,
@@ -177,6 +234,7 @@ pub struct NativeStatus {
 struct State {
     status: NativeStatus,
     entries: Arc<Vec<Arc<Entry>>>,
+    names: Option<Arc<Names>>,
     by_root: Vec<Arc<Vec<Arc<Entry>>>>,
     published_roots: Vec<RootCoverage>,
     last_updated: Option<u64>,
@@ -189,7 +247,6 @@ pub struct FolderProvider {
     paused: Arc<AtomicBool>,
     pause_epoch: Arc<AtomicU64>,
     rebuild: Arc<tokio::sync::Mutex<()>>,
-    narrowed: std::sync::Mutex<Option<Narrowed>>,
     low_impact: AtomicBool,
     stopped: tokio::sync::Notify,
     ntfs_batch_bytes: Option<usize>,
@@ -197,18 +254,6 @@ pub struct FolderProvider {
     snapshot_cache: Option<Arc<ntfs::disk::Cache>>,
     #[cfg(windows)]
     preferred_startup_path: Option<PathBuf>,
-}
-
-// One complete candidate set costs at most 256 KiB. Broader queries use the
-// full snapshot, so a retained set can never silently omit the next match.
-const MAX_NARROWED: usize = 65_536;
-
-struct Narrowed {
-    revision: u64,
-    scope: Option<PathBuf>,
-    kind: velocity_core::index_provider::SearchKind,
-    term: String,
-    indices: Arc<[u32]>,
 }
 
 impl FolderProvider {
@@ -263,7 +308,6 @@ impl FolderProvider {
             paused: Arc::default(),
             pause_epoch: Arc::default(),
             rebuild: Arc::default(),
-            narrowed: Default::default(),
             low_impact: AtomicBool::new(false),
             stopped: tokio::sync::Notify::new(),
             ntfs_batch_bytes: None,
@@ -315,6 +359,43 @@ impl FolderProvider {
 
     pub fn status(&self) -> NativeStatus {
         self.state.read().unwrap().status.clone()
+    }
+
+    /// Indexed files with one of `extensions` inside `folders`, with their date and size.
+    pub fn files_in(&self, folders: &[PathBuf], extensions: &[&str]) -> Vec<(PathBuf, u64, u64)> {
+        let Ok(scope) = Term::scopes(folders.iter().map(PathBuf::as_path)) else { return Vec::new() };
+        let kind = Term::Extension(extensions.iter().map(|extension| (*extension).to_owned()).collect());
+        let entries = self.state.read().unwrap().entries.clone();
+        entries.iter().filter(|entry| kind.matches(entry, entry.name_key()) && scope.matches(entry, entry.name_key()))
+            .map(|entry| (entry.parent.join(&entry.name), entry.modified(), entry.size())).collect()
+    }
+
+    /// Words that finish `prefix`, most common first, and folders whose name starts with it.
+    pub fn complete(&self, prefix: &str, limit: usize) -> (Vec<String>, Vec<String>) {
+        /// Names looked at. Everything with the prefix sits together, so this is enough to rank words.
+        const LOOK: usize = 4096;
+        let prefix = prefix.to_lowercase();
+        if prefix.chars().count() < 2 {
+            return Default::default();
+        }
+        let entries = self.state.read().unwrap().entries.clone();
+        let start = entries.partition_point(|entry| entry.name_key() < prefix.as_str());
+        let mut words = std::collections::HashMap::<&str, usize>::new();
+        let mut folders = Vec::new();
+        for entry in entries[start..].iter().take(LOOK).take_while(|entry| entry.name_key().starts_with(&prefix)) {
+            let name = entry.name_key();
+            let end = name[prefix.len()..].find(|ch: char| !ch.is_alphanumeric()).map_or(name.len(), |end| prefix.len() + end);
+            if end > prefix.len() {
+                *words.entry(&name[..end]).or_default() += 1;
+            }
+            if entry.is_directory && folders.len() < limit {
+                let name = entry.name.to_string_lossy().into_owned();
+                if !folders.contains(&name) { folders.push(name); }
+            }
+        }
+        let mut words: Vec<_> = words.into_iter().collect();
+        words.sort_unstable_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+        (words.into_iter().take(limit).map(|(word, _)| word.to_owned()).collect(), folders)
     }
 
     /// Replace the configured scope between monitor runs, retaining readable snapshots.
@@ -400,6 +481,30 @@ impl FolderProvider {
         tokio::spawn(monitor::monitor(self.clone()))
     }
 
+    /// Read the date and size of files that were written to. Returns whether any changed.
+    async fn refresh_metadata(&self, paths: Vec<PathBuf>) -> bool {
+        let guard = self.rebuild.clone().lock_owned().await;
+        let state = self.state.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let entries = state.read().unwrap().entries.clone();
+            let mut changed = false;
+            for path in paths {
+                let Some(entry) = position(&entries, &path).map(|index| &entries[index]) else { continue };
+                if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+                    if metadata.is_dir() == entry.is_directory {
+                        changed |= entry.update(Metadata::from(&metadata));
+                    }
+                }
+            }
+            if changed {
+                let mut state = state.write().unwrap();
+                state.status.metadata_revision = state.status.metadata_revision.wrapping_add(1);
+            }
+            changed
+        }).await.unwrap_or(false)
+    }
+
     async fn rebuild_roots(
         &self,
         dirty: Option<Vec<Pending>>,
@@ -439,6 +544,7 @@ impl FolderProvider {
             };
             let mut visited = HashSet::new();
             let mut changed = false;
+            let mut metadata_changed = false;
             #[cfg(windows)]
             let mut failed_journal_roots = Vec::<&Path>::new();
             #[cfg(windows)]
@@ -519,7 +625,11 @@ impl FolderProvider {
                                     if !next.same_projection(snapshot) {
                                         save.insert(index);
                                         let found: Vec<_> = next.entries().collect();
-                                        if *by_root[index] != found {
+                                        // A file that was deleted and created again is a new entry
+                                        // with an old name. Later updates must reach that new entry.
+                                        if by_root[index].len() != found.len()
+                                            || !by_root[index].iter().zip(&found).all(|(old, new)| Arc::ptr_eq(old, new))
+                                        {
                                             by_root[index] = Arc::new(found);
                                             changed = true;
                                         }
@@ -558,7 +668,7 @@ impl FolderProvider {
                                 if let Some(path) = &coverage[index].canonical { visited.insert(path.clone()); }
                                 coverage[index].entries = found.len() as u64;
                                 coverage[index].last_successful_update = now_unix();
-                                if *by_root[index] != found {
+                                if !adopt_metadata(&by_root[index], &found, &mut metadata_changed) {
                                     debug!(root = %root.display(), paths = paths.len(), "Updated changed files in the folder snapshot");
                                     by_root[index] = Arc::new(found);
                                     changed = true;
@@ -603,7 +713,12 @@ impl FolderProvider {
                 #[cfg(not(windows))]
                 let already_sorted = false;
                 if !already_sorted { found.sort_unstable_by(compare_entries); }
-                if *by_root[index] != found {
+                #[cfg(windows)]
+                let new_entries = coverage[index].ntfs.is_some();
+                #[cfg(not(windows))]
+                let new_entries = false;
+                // An NTFS snapshot keeps its own entries, so searches have to use the same ones.
+                if new_entries || !adopt_metadata(&by_root[index], &found, &mut metadata_changed) {
                     by_root[index] = Arc::new(found);
                     changed = true;
                 }
@@ -618,6 +733,10 @@ impl FolderProvider {
                 save.into_iter().map(|index| coverage[index].clone()).collect::<Vec<_>>()
             });
             publish(&state, coverage, by_root, changed, dirty.is_none(), cancelled, started);
+            if metadata_changed {
+                let mut state = state.write().unwrap();
+                state.status.metadata_revision = state.status.metadata_revision.wrapping_add(1);
+            }
             #[cfg(windows)]
             if !cancelled() {
                 if let (Some(cache), Some(roots)) = (snapshot_cache, cache_writes) {
@@ -656,6 +775,29 @@ fn recent_paths_prioritize_only_configured_whole_volumes() {
     assert_eq!(startup_restore_order(&roots[2..], Some(Path::new(r"D:\work\report.txt"))), [0]);
 }
 
+/// When both lists hold the same files, move the fresh dates and sizes into the
+/// published entries and return true.
+fn adopt_metadata(published: &[Arc<Entry>], found: &[Arc<Entry>], changed: &mut bool) -> bool {
+    if published != found {
+        return false;
+    }
+    for (entry, fresh) in published.iter().zip(found) {
+        *changed |= entry.update(fresh.metadata());
+    }
+    true
+}
+
+/// Find a path in a sorted snapshot.
+fn position(entries: &[Arc<Entry>], path: &Path) -> Option<usize> {
+    let wanted = folder::make_entry(&Arc::from(path.parent()?), path.file_name()?.to_owned(), false, Metadata::default());
+    let order = |entry: &Entry| {
+        entry.name_key().cmp(wanted.name_key())
+            .then_with(|| entry.path_key.compare(entry.name_key(), &wanted.path_key, wanted.name_key()))
+    };
+    let index = entries.partition_point(|entry| order(entry).is_lt());
+    entries.get(index).is_some_and(|entry| order(entry).is_eq()).then_some(index)
+}
+
 fn now_unix() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs())
 }
@@ -685,6 +827,15 @@ fn publish(
         entries.dedup();
         Arc::new(entries)
     });
+    let merged = merged.map(|entries: Arc<Vec<Arc<Entry>>>| {
+        let (old_entries, old_names) = {
+            let state = state.read().unwrap();
+            (state.entries.clone(), state.names.clone())
+        };
+        let previous = old_names.as_deref().map(|names| (names, old_entries.as_slice()));
+        let names = Names::build(&entries, previous).map(Arc::new);
+        (entries, names)
+    });
     let merge_us = merge_started.elapsed().as_micros();
     let publish_started = Instant::now();
     let mut state = state.write().unwrap();
@@ -708,10 +859,11 @@ fn publish(
     }
     state.status.searchable = searchable;
     state.published_roots = coverage;
-    let previous_snapshots = merged.map(|entries| {
+    let previous_snapshots = merged.map(|(entries, names)| {
         (
             std::mem::replace(&mut state.by_root, by_root),
             std::mem::replace(&mut state.entries, entries),
+            std::mem::replace(&mut state.names, names),
         )
     });
     state.status.indexed_entries = state.entries.len();
@@ -737,9 +889,9 @@ fn publish(
 }
 
 fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
-    a.name_key
-        .cmp(&b.name_key)
-        .then_with(|| a.path_key.compare(&a.name_key, &b.path_key, &b.name_key))
+    a.name_key()
+        .cmp(b.name_key())
+        .then_with(|| a.path_key.compare(a.name_key(), &b.path_key, b.name_key()))
         .then_with(|| a.parent.cmp(&b.parent))
         .then_with(|| a.name.cmp(&b.name))
 }
@@ -748,6 +900,7 @@ fn compare_entries(a: &Arc<Entry>, b: &Arc<Entry>) -> std::cmp::Ordering {
 async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQuery) -> VelocityResult<SearchResults> {
     let started = Instant::now();
     let scope = query.scope.as_deref().map(Term::scope).transpose()?;
+    let roots = (!query.roots.is_empty()).then(|| Term::scopes(query.roots.iter().map(PathBuf::as_path))).transpose()?;
     let (revision, sources) = {
         let state = state.read().unwrap();
         let sources = state.published_roots.iter().filter_map(|root| {
@@ -769,7 +922,8 @@ async fn search_events(state: &RwLock<State>, query: SearchQuery, event: EventQu
             observed.push(snapshot.activity.observation(&root));
             if query.kind.directory() != Some(true) {
                 matches.extend(snapshot.activity.matches(&root, snapshot.checkpoint.volume_serial, &event)
-                    .into_iter().filter(|(entry, _)| scope.as_ref().is_none_or(|term| term.matches(entry))));
+                    .into_iter().filter(|(entry, _)| scope.as_ref().is_none_or(|term| term.matches(entry, entry.name_key()))
+                        && roots.as_ref().is_none_or(|term| term.matches(entry, entry.name_key()))));
             }
         }
         matches.sort_by(|(left, _), (right, _)| compare_entries(left, right));
@@ -798,7 +952,6 @@ impl FolderProvider {
         query: SearchQuery,
         first_page: Option<SearchPageCallback>,
     ) -> VelocityResult<SearchCompletion> {
-        let previous = if query.offset == 0 { self.narrowed.lock().unwrap().take() } else { None };
         #[cfg(windows)]
         if let Some(event) = EventQuery::parse(&query.text)? {
             return search_events(&self.state, query, event).await.map(SearchCompletion::Page);
@@ -807,14 +960,23 @@ impl FolderProvider {
         EventQuery::reject_if_unsupported(&query.text)?;
         let started = Instant::now();
         let mut terms = Term::parse(&query.text)?;
-        let simple = matches!(terms.as_slice(), [Term::Name { quoted: false, .. }]);
+        if query.only.is_none() && Term::wants_content(&query.text) {
+            return Err(VelocityError::InvalidQuery(
+                "Turn on content search under Filters to look inside files.".into(),
+            ));
+        }
+        let rank = Term::ranking(&query.text).unwrap_or(query.rank);
         if let Some(scope) = query.scope.as_deref() {
             terms.insert(0, Term::scope(scope)?);
+        }
+        if !query.roots.is_empty() {
+            terms.insert(0, Term::scopes(query.roots.iter().map(PathBuf::as_path))?);
         }
         if let Some(directory) = query.kind.directory() {
             if terms.iter().any(|term| match term {
                 Term::Kind { directory: typed } => *typed != directory,
-                Term::Extension(_) => directory,
+                Term::Extension(_) | Term::Size(_) => directory,
+                Term::Type { extensions, folders } => if directory { !folders } else { extensions.is_empty() },
                 _ => false,
             }) {
                 let filter = if directory { "Folders" } else { "Files" };
@@ -826,7 +988,7 @@ impl FolderProvider {
         }
         #[cfg(windows)]
         let sources;
-        let (entries, revision) = {
+        let (entries, names, revision) = {
             let state = self.state.read().unwrap();
             if !state.status.searchable {
                 return Err(VelocityError::IndexProvider(if state.status.scanning {
@@ -843,29 +1005,8 @@ impl FolderProvider {
                         .then(|| (root.root.clone(), Arc::clone(snapshot)))
                 }).collect::<Vec<_>>();
             }
-            (Arc::clone(&state.entries), state.status.revision)
+            (Arc::clone(&state.entries), state.names.clone(), state.status.revision)
         };
-        let dates = terms.iter().filter_map(|term| match term {
-            Term::Modified(dates) => Some(*dates),
-            _ => None,
-        }).collect::<Vec<_>>();
-        if !dates.is_empty() {
-            return modified::search(&terms, &dates, &entries, revision, &query, started)
-                .await.map(SearchCompletion::Page);
-        }
-        #[cfg(windows)]
-        let simple = simple && sources.is_empty();
-        let cache_term = (simple && query.offset == 0 && entries.len() <= u32::MAX as usize
-            && query.text.len() <= 256).then(|| query.text.trim().to_lowercase());
-        let candidates = cache_term.as_ref().and_then(|term| {
-            let previous = previous.as_ref()?;
-            (previous.revision == revision
-                && previous.scope == query.scope
-                && previous.kind == query.kind
-                && term.len() > previous.term.len()
-                && term.starts_with(&previous.term))
-                .then(|| previous.indices.clone())
-        });
         #[cfg(windows)]
         let (terms, previous_names) = if sources.is_empty() {
             (terms, Vec::new())
@@ -887,104 +1028,60 @@ impl FolderProvider {
         };
         #[cfg(not(windows))]
         let previous_names: Vec<(usize, String)> = Vec::new();
-        let found_previous_names = !previous_names.is_empty();
-        let mut previous_names = previous_names.into_iter().peekable();
-        let mut total_count = 0;
-        let mut page = Vec::new();
-        let mut recent = Vec::new();
-        let mut first_page = first_page.filter(|_| !query.newest_first && query.offset == 0 && query.max_results > 0);
-        let mut delivered = false;
-        let mut complete_candidates = cache_term.as_ref().map(|_| Vec::new());
-        let mut visit = |index: usize, entry: &Entry| {
-            let previous_name = previous_names.next_if(|(position, _)| *position == index);
-            if previous_name.is_none() && !terms
-                .iter()
-                .all(|term| term.matches(entry))
-            {
-                return;
-            }
-            if let Some(indices) = complete_candidates.as_mut() {
-                if indices.len() == MAX_NARROWED {
-                    complete_candidates = None;
-                } else {
-                    indices.push(index as u32);
-                }
-            }
-            if query.newest_first && query.max_results > 0 {
-                recent.push((index, previous_name.map(|(_, name)| name)));
-            } else if total_count >= query.offset {
-                if total_count - query.offset < query.max_results {
-                    let mut result = entry.result();
-                    result.previous_name = previous_name.map(|(_, name)| name);
-                    page.push(result);
-                } else if let Some(deliver) = first_page.take() {
-                    deliver(SearchResults {
-                        results: std::mem::take(&mut page),
-                        snapshot_revision: Some(revision),
-                        total_count: None,
-                        query_time_ms: started.elapsed().as_millis() as u64,
-                        partial: true,
-                        observed: Vec::new(),
-                    });
-                    delivered = true;
-                }
-            }
-            total_count += 1;
+        let renamed: std::collections::HashMap<_, _> = previous_names.into_iter().collect();
+        let only = query.only.as_ref().map(|paths| {
+            let mut only: Vec<_> = paths.iter().filter_map(|path| position(&entries, path)).collect();
+            only.sort_unstable();
+            only.dedup();
+            only
+        });
+        let result = |index: usize| {
+            let mut result = entries[index].result();
+            result.previous_name = renamed.get(&index).cloned();
+            result
         };
-        if let Some(candidates) = &candidates {
-            for chunk in candidates.chunks(4096) {
-                for &index in chunk {
-                    visit(index as usize, &entries[index as usize]);
-                }
-                tokio::task::yield_now().await;
+        let mut first_page = first_page.filter(|_| query.offset == 0 && query.max_results > 0);
+        let mut delivered = false;
+        let scan = ranked::Scan {
+            entries: &entries,
+            names: names.as_deref().filter(|names| names.len() == entries.len()),
+            terms: &terms,
+            rank,
+            offset: query.offset,
+            limit: query.max_results,
+            only,
+            renamed: &renamed,
+        };
+        let uses_metadata = rank != Ranking::Name || terms.iter().any(Term::uses_metadata);
+        let found = scan.run(|rows| {
+            if let Some(deliver) = first_page.take().filter(|_| !uses_metadata) {
+                deliver(SearchResults {
+                    results: rows.iter().map(|&index| result(index)).collect(),
+                    snapshot_revision: Some(revision),
+                    total_count: None,
+                    query_time_ms: started.elapsed().as_millis() as u64,
+                    partial: true,
+                    observed: Vec::new(),
+                });
+                delivered = true;
             }
-        } else {
-            for (chunk_index, chunk) in entries.chunks(4096).enumerate() {
-                for (index, entry) in chunk.iter().enumerate() {
-                    visit(chunk_index * 4096 + index, entry);
-                }
-                // Cooperate with task cancellation without blocking other async work.
-                tokio::task::yield_now().await;
+        }).await;
+        let total_count = found.total;
+        // Pages only belong together while no match changed its date or size.
+        let revision = if uses_metadata { revision ^ found.fingerprint.rotate_left(17) } else { revision };
+        let mut page: Vec<_> = if delivered { Vec::new() } else { found.rows.iter().map(|&index| result(index)).collect() };
+        if total_count == 0 && query.offset == 0 && query.max_results > 0 && query.only.is_none() {
+            let names = names.as_deref().filter(|names| names.len() == entries.len());
+            page = suggestions::find(&terms, &entries, names, query.max_results).await;
+            if page.is_empty() {
+                page = loose::find(&terms, &entries, names, query.max_results.min(5)).await;
             }
-        }
-        if let Some((term, indices)) = cache_term.zip(complete_candidates) {
-            *self.narrowed.lock().unwrap() = Some(Narrowed {
-                revision, scope: query.scope.clone(), kind: query.kind, term, indices: indices.into(),
-            });
-        }
-        if total_count == 0 && query.offset == 0 && query.max_results > 0 {
-            page = suggestions::find(&terms, &entries, query.max_results).await;
-        }
-        if !recent.is_empty() {
-            let ranked_entries = entries.clone();
-            let (offset, limit) = (query.offset, query.max_results);
-            page = tokio::task::spawn_blocking(move || {
-                let mut ranked = std::collections::BTreeMap::new();
-                let capacity = offset.saturating_add(limit);
-                for (index, previous_name) in recent {
-                    let entry = &ranked_entries[index];
-                    let modified = std::fs::symlink_metadata(entry.parent.join(&entry.name))
-                        .ok().and_then(|meta| meta.modified().ok())
-                        .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok());
-                    ranked.insert((std::cmp::Reverse(modified), index), previous_name);
-                    if ranked.len() > capacity {
-                        ranked.pop_last();
-                    }
-                }
-                ranked.into_iter().skip(offset).map(|((modified, index), previous_name)| {
-                    let mut result = ranked_entries[index].result();
-                    result.modified = modified.0.map(|time| time.as_secs());
-                    result.previous_name = previous_name;
-                    result
-                }).collect()
-            }).await.map_err(|error| VelocityError::IndexProvider(error.to_string()))?;
         }
         debug!(
             matched = total_count,
             page = if delivered { query.max_results } else { page.len() },
             elapsed_us = started.elapsed().as_micros(),
-            checked_previous_names = found_previous_names,
-            candidate_count = candidates.as_ref().map(|indices| indices.len()),
+            checked_previous_names = !renamed.is_empty(),
             "Native search count ready"
         );
         if delivered {
@@ -1035,7 +1132,7 @@ impl IndexProvider for FolderProvider {
                 .iter()
                 .filter(|entry| !entry.is_directory)
                 .count() as u64,
-            total_size: 0,
+            total_size: state.entries.iter().map(|entry| entry.size()).sum(),
             index_size_bytes: 0,
             last_updated: state.last_updated,
             drives_indexed: state

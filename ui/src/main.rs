@@ -24,9 +24,11 @@ use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
 mod archives;
+mod assist;
 mod calendar;
 mod commands;
 mod config_recovery;
+mod content_index;
 mod desktop_appearance;
 mod discovery;
 mod disk_usage;
@@ -110,6 +112,11 @@ fn format_timestamp(unix_secs: u64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+
+fn depends_on_details(query: &SearchQuery) -> bool {
+    query.rank != velocity_core::index_provider::Ranking::Name
+        || ["modified:", "size:", "sort:"].iter().any(|filter| query.text.to_ascii_lowercase().contains(filter))
 }
 
 fn show_result_count(ui: &SearchBar, state: &SearchState) {
@@ -211,6 +218,30 @@ fn update_page(
     show_page(ui, state, selection);
 }
 
+/// Add the line that matched to rows found by their contents.
+async fn show_excerpts(
+    (weak, state): (slint::Weak<SearchBar>, Arc<Mutex<SearchState>>),
+    generation: i32,
+    phrases: Vec<String>,
+    paths: Vec<PathBuf>,
+    start: usize,
+) {
+    let Some(phrase) = phrases.into_iter().next() else { return };
+    let found = content_index::excerpts(paths, phrase).await;
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        if ui.get_search_generation() != generation { return; }
+        let mut state = state.lock().unwrap();
+        let rows = ui.get_search_results();
+        for (index, path, excerpt) in found {
+            let index = start + index;
+            if state.paths.get(index) != Some(&path) { continue; }
+            let Some(row) = state.page.get_mut(index) else { continue };
+            row.match_note = excerpt.into();
+            rows.set_row_data(index, row.clone());
+        }
+    });
+}
+
 fn receive_page(
     ui: &SearchBar,
     state: &mut SearchState,
@@ -237,7 +268,9 @@ fn receive_page(
                 results.results.truncate(retain);
                 results.partial |= results.total_count.is_some_and(|total| total > retain);
             }
+            ui.set_page_refreshed(refresh_limit.is_some());
             update_page(ui, state, results, 0, selection);
+            ui.set_page_refreshed(false);
         }
         Err(err) if refresh_limit.is_some() && !state.page.is_empty() && ui.get_event_coverage().is_empty() => {
             error!("Could not refresh search results: {err}");
@@ -573,7 +606,19 @@ fn main() -> VelocityResult<()> {
     ui.set_native_backend(native.is_some());
     query_help::wire(&ui);
     calendar::wire(&ui);
-    query_help::update(&ui, "");
+    let assist = assist::Assist::wire(
+        &ui,
+        native.clone(),
+        (!temporary && native.is_some()).then(|| folder_setup::settings_path("search-preferences.toml")).transpose()?,
+    );
+    let content = native.clone().map(|native| {
+        let settings = (!temporary).then(|| folder_setup::settings_path("content-search.toml")).transpose()?;
+        let folder = std::env::var_os("LOCALAPPDATA").filter(|_| !temporary)
+            .map(|local| PathBuf::from(local).join("Velocity").join("content"));
+        Ok::<_, VelocityError>(content_index::ContentIndex::open(native, settings, folder))
+    }).transpose()?;
+    content_index::wire(&ui, content.clone());
+    query_help::update(&ui, "", &assist, None);
     if temporary {
         ui.set_index_message("Temporary search session · Folder changes apply until you quit".into());
     }
@@ -671,7 +716,15 @@ fn main() -> VelocityResult<()> {
         &ui,
         state.clone(),
         (!temporary && native.is_some()).then(|| folder_setup::settings_path("saved-searches.toml")).transpose()?,
+        assist.clone(),
     );
+    let weak = ui.as_weak();
+    let folder_scope = project_scope.clone();
+    ui.on_open_folder_scope(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        project_search::set_scope(&ui, &folder_scope, Some(PathBuf::from(ui.get_open_folder().as_str())));
+        ui.invoke_refresh_search();
+    });
     let external_scope = project_scope.clone();
     let quick = native.as_ref().map(|provider| {
         let path = (!temporary).then(|| folder_setup::settings_path("history.toml")).transpose()?;
@@ -835,11 +888,17 @@ fn main() -> VelocityResult<()> {
     let refresh_paint = first_paint.clone();
     #[cfg(feature = "desktop-acceptance")]
     let typing_run = acceptance.clone();
+    let search_assist = assist.clone();
+    let search_content = content.clone();
     ui.on_search_requested(move |text, refresh| {
         let Some(ui) = weak.upgrade() else { return };
         ui.set_latest_pdf(false);
         let launcher_text = launcher.as_ref().and_then(|_| text.trim_start().strip_prefix('>'));
-        if !refresh { query_help::update(&ui, if launcher_text.is_some() { "" } else { text.as_str() }); }
+        let here = project_scope.borrow().clone()
+            .or_else(|| Some(PathBuf::from(ui.get_open_folder().as_str())).filter(|path| path.is_absolute()));
+        if !refresh {
+            query_help::update(&ui, if launcher_text.is_some() { "" } else { text.as_str() }, &search_assist, here.as_deref());
+        }
         let edited = Instant::now();
         let generation = ui.get_search_generation().wrapping_add(1);
         ui.set_search_generation(generation);
@@ -869,8 +928,6 @@ fn main() -> VelocityResult<()> {
         }
         ui.set_failed(false);
         ui.set_search_retry(false);
-        ui.set_translated_query("".into());
-        ui.set_translation_note("".into());
         ui.set_launcher_view(launcher_text.is_some());
         if let Some((launcher, query)) = launcher.as_ref().zip(launcher_text) {
             ui.set_refreshing(false);
@@ -890,35 +947,9 @@ fn main() -> VelocityResult<()> {
         }
         let text = text.trim();
         let scope = project_scope.borrow().clone();
-        if ui.get_native_backend() {
-            if let Some(translation) = plain_search::translate(text, scope.as_deref(), || chrono::Local::now().date_naive()) {
-                ui.set_searching(false);
-                ui.set_refreshing(false);
-                ui.set_status_text("".into());
-                match translation {
-                    Ok(translation) => {
-                        let dates = translation.dates;
-                        let note = if dates.from == dates.through {
-                            format!("Local date {}", dates.from)
-                        } else {
-                            format!("Local dates {} through {}", dates.from, dates.through)
-                        };
-                        ui.set_translated_query(translation.expression.into());
-                        ui.set_translation_note(note.into());
-                    }
-                    Err(message) => {
-                        ui.set_failed(true);
-                        ui.set_translation_note(message.into());
-                    }
-                }
-                return;
-            }
-        }
-        let text = if ui.get_native_backend() && text.eq_ignore_ascii_case("PDFs in Downloads") {
-            "ext:pdf in:Downloads"
-        } else {
-            text
-        };
+        let understood = ui.get_native_backend()
+            .then(|| assist::understand(text, here.as_deref(), search_assist.exact(text)).query);
+        let text = understood.as_deref().unwrap_or(text);
         let effective_query = query_help::combine(text, &ui.get_visual_filters());
         if effective_query.chars().count() < 2 && (scope.is_none() || !effective_query.is_empty()) {
             ui.set_status_text(
@@ -944,7 +975,9 @@ fn main() -> VelocityResult<()> {
             text: effective_query,
             max_results,
             offset: 0,
-            newest_first: true,
+            roots: search_assist.roots(),
+            rank: search_assist.rank(),
+            only: None,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,
@@ -959,6 +992,7 @@ fn main() -> VelocityResult<()> {
         }
         let provider = search_provider.clone();
         let weak = weak.clone();
+        let content = search_content.clone();
 
         let result_state = callback_state.clone();
         let first_paint = first_paint.clone();
@@ -976,6 +1010,15 @@ fn main() -> VelocityResult<()> {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
+            let phrases = content_index::phrases(&query.text);
+            if let Some(content) = content.filter(|_| !phrases.is_empty()) {
+                query.only = content.find(phrases.clone()).await;
+                // Later pages use the same files.
+                if let Some(shown) = result_state.lock().unwrap().query.as_mut().filter(|shown| shown.text == query.text) {
+                    shown.only = query.only.clone();
+                }
+            }
+            let excerpts = (weak.clone(), result_state.clone());
             let count_target = (weak.clone(), result_state.clone());
             let deliver_page = move |outcome, complete| {
                 let (weak, result_state, first_paint) = (weak.clone(), result_state.clone(), first_paint.clone());
@@ -1027,7 +1070,11 @@ fn main() -> VelocityResult<()> {
                 provider.search(query).await.map(SearchCompletion::Page)
             };
             match outcome {
-                Ok(SearchCompletion::Page(page)) => deliver_page(Ok(page), true),
+                Ok(SearchCompletion::Page(page)) => {
+                    let paths = page.results.iter().map(|row| row.path.clone()).collect();
+                    deliver_page(Ok(page), true);
+                    show_excerpts(excerpts, generation, phrases, paths, 0).await;
+                }
                 Err(error) => deliver_page(Err(error), true),
                 Ok(SearchCompletion::Count { revision, total }) => {
                     let (weak, result_state) = count_target;
@@ -1070,6 +1117,7 @@ fn main() -> VelocityResult<()> {
         };
         let offset = state.page.len();
         query.offset = offset;
+        let phrases = content_index::phrases(&query.text);
         let generation = ui.get_search_generation();
         ui.set_loading_next_page(true);
         ui.set_status_text("".into());
@@ -1085,6 +1133,9 @@ fn main() -> VelocityResult<()> {
                 }
                 result => result.map(|page| (page, offset)),
             };
+            let paths = outcome.as_ref().map(|(page, _)| page.results.iter().map(|row| row.path.clone()).collect()).unwrap_or_default();
+            let start = outcome.as_ref().map_or(0, |(_, start)| *start);
+            let excerpts = (weak.clone(), page_state.clone());
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if ui.get_search_generation() != generation || !ui.get_loading_next_page() {
                     return;
@@ -1099,6 +1150,7 @@ fn main() -> VelocityResult<()> {
                     }
                 }
             });
+            show_excerpts(excerpts, generation, phrases, paths, start).await;
         }));
     });
 
@@ -1109,6 +1161,11 @@ fn main() -> VelocityResult<()> {
         let native = native.clone();
         let displayed_state = state.clone();
         let revision = std::cell::Cell::new(0);
+        let seen_details = std::cell::Cell::new((0, 0));
+        let detail_refresh = std::cell::Cell::new(Instant::now());
+        let assist = assist.clone();
+        let content = content.clone();
+        let folder_browser = browser.clone();
         timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(200),
@@ -1180,15 +1237,29 @@ fn main() -> VelocityResult<()> {
                         .lock()
                         .unwrap()
                         .is_some_and(|(_, edited)| edited.elapsed() < Duration::from_secs(1));
-                if revision.get() != status.revision
+                assist.show_locations(&ui, &status.roots.iter().filter(|root| root.state != RootState::Skipped).map(|root| root.root.clone()).collect::<Vec<_>>());
+                let open_folder = folder_browser.active_folder().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+                if ui.get_open_folder() != open_folder.as_str() { ui.set_open_folder(open_folder.into()); }
+                let content_files = content.as_ref().map_or(0, |content| content_index::show(&ui, content));
+                // New dates, sizes or contents only matter to searches that depend on them.
+                let details = (status.metadata_revision, content_files);
+                let details_changed = seen_details.get() != details && detail_refresh.get().elapsed() >= Duration::from_secs(3)
+                    && ui.window().is_visible()
+                    && displayed_state.lock().unwrap().query.as_ref().is_some_and(|query| {
+                        (seen_details.get().0 != details.0 && depends_on_details(query))
+                            || (seen_details.get().1 != details.1 && !content_index::phrases(&query.text).is_empty())
+                    });
+                if (revision.get() != status.revision || details_changed)
                     && !ui.get_searching()
                     && !ui.get_refreshing()
                     && !ui.get_loading_next_page()
                     && !awaiting_paint
                 {
                     revision.set(status.revision);
+                    seen_details.set(details);
+                    detail_refresh.set(Instant::now());
                     let displayed_revision = displayed_state.lock().unwrap().snapshot_revision;
-                    if displayed_revision != Some(status.revision) {
+                    if details_changed || displayed_revision != Some(status.revision) {
                         ui.invoke_refresh_live_results();
                     }
                 }
@@ -1310,6 +1381,7 @@ fn main() -> VelocityResult<()> {
         let weak = ui.as_weak();
         let state = state.clone();
         let quick = quick.clone();
+        let assist = assist.clone();
         let open = move |id: i32| {
             let result = {
                 let state = state.lock().unwrap();
@@ -1323,6 +1395,7 @@ fn main() -> VelocityResult<()> {
                     ui.invoke_clear_selection();
                     return;
                 }
+                assist.remember(&ui, ui.get_query_text().as_str());
                 if directory && !parent {
                     folder_browser.open_tab(&ui, path, ui.get_dark());
                     return;

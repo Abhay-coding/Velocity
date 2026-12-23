@@ -67,7 +67,9 @@ fn query(text: &str, max_results: usize) -> SearchQuery {
     SearchQuery {
         scope: None,
         text: text.to_owned(),
-        newest_first: false,
+        roots: Vec::new(),
+        rank: Default::default(),
+        only: None,
         kind: Default::default(),
         max_results,
         offset: 0,

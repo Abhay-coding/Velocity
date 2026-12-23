@@ -1095,16 +1095,12 @@ async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     let from = monday.checked_sub_days(Days::new(7)).unwrap();
     let through = monday.pred_opt().unwrap();
     let manual = format!("ext:pdf in:\"Downloads\" modified:{from}..{through}");
-    let expected = manual.clone();
     let natural = Instant::now();
     search(ui, "PDFs in Downloads modified last week").await?;
-    ui_wait(ui, "the plain query previewing the local date range", move |ui| {
-        ui.get_translated_query().as_str() == expected && ui.get_translation_note().contains("Local dates")
-    }).await?;
-    press(ui, Key::Return).await?;
     ui_wait(ui, "the plain query applying all three filters", |ui| {
         ui.get_result_summary() == "1 result" && ui.get_detail().name == "last-week.pdf"
-            && ui.get_visual_filter_actions().row_count() == 3 && ui.get_query_text().is_empty()
+            && ui.get_reworded() && ui.get_query_filters().iter().map(|chip| chip.label.to_string())
+                .eq(["PDFs", "In Downloads", "Modified last week"].map(str::to_owned))
     }).await?;
     let natural_ms = natural.elapsed().as_millis();
     let manual_start = Instant::now();
@@ -1118,11 +1114,15 @@ async fn verify_plain_filters(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     println!("Local date filter matched the same file in {natural_ms} ms through plain language and {} ms through manual syntax", manual_start.elapsed().as_millis());
     search(ui, "PDFs in Downloads modified 01/12/2026").await?;
     ui_wait(ui, "ambiguous dates getting an unambiguous format hint", |ui| {
-        ui.get_translated_query().is_empty() && ui.get_translation_note().contains("YYYY-MM-DD")
+        ui.get_query_note().contains("YYYY-MM-DD")
     }).await?;
     search(ui, "Videos in Downloads modified yesterday").await?;
-    ui_wait(ui, "unsupported phrases getting actionable help", |ui| {
-        ui.get_translated_query().is_empty() && ui.get_translation_note().contains("Try PDFs")
+    ui_wait(ui, "other kinds of files being understood too", |ui| {
+        ui.get_query_note().is_empty() && ui.get_query_filters().row_count() == 3 && ui.get_result_summary() == "0 results"
+    }).await?;
+    on_ui(ui, |ui| ui.invoke_exact_requested()).await?;
+    ui_wait(ui, "the exact words being searched instead", |ui| {
+        !ui.get_reworded() && ui.get_query_filters().row_count() == 0
     }).await?;
     Ok(())
 }

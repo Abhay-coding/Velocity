@@ -3,13 +3,15 @@ use std::{ops::Range, sync::Arc};
 use memchr::memmem::Finder;
 use velocity_core::index_provider::{NameSpan, SearchResult};
 
-use crate::{query::Term, Entry};
+use crate::{names::Names, query::Term, Entry};
 
 const MAX_SUGGESTIONS: usize = 5;
+const CHUNK: usize = 16_384;
 
 pub(crate) async fn find(
     terms: &[Term],
     entries: &[Arc<Entry>],
+    packed: Option<&Names>,
     limit: usize,
 ) -> Vec<SearchResult> {
     let mut names = Vec::new();
@@ -28,17 +30,29 @@ pub(crate) async fn find(
     }
     let limit = limit.min(MAX_SUGGESTIONS);
     let mut best = Vec::with_capacity(limit + 1);
-    for chunk in entries.chunks(1024) {
-        for entry in chunk {
-            if !filters
-                .iter()
-                .all(|term| term.matches(entry))
-            {
-                continue;
-            }
-            let Some(score) = score(&names, entry, |_| {}) else {
+    // A close name holds at least one half of every word, so look for those halves first.
+    let anchors = names.iter().filter_map(|(_, fuzzy)| fuzzy.as_ref()).max_by_key(|fuzzy| fuzzy.letters.len())
+        .map(|fuzzy| &fuzzy.anchors);
+    let mut candidates = Vec::new();
+    for start in (0..entries.len()).step_by(CHUNK) {
+        let range = start..(start + CHUNK).min(entries.len());
+        candidates.clear();
+        if let Some((packed, anchors)) = packed.zip(anchors) {
+            for anchor in anchors { packed.find(anchor, range.clone(), |index| candidates.push(index)); }
+            candidates.sort_unstable();
+            candidates.dedup();
+        } else {
+            candidates.extend(range);
+        }
+        for &index in &candidates {
+            let entry = &entries[index];
+            let name = packed.map_or_else(|| entry.name_key(), |names| names.get(index));
+            let Some(score) = score(&names, name, || entry.is_directory, |_| {}) else {
                 continue;
             };
+            if !filters.iter().all(|term| term.matches(entry, name)) {
+                continue;
+            }
             // The snapshot is already sorted by filename and path for ties.
             let position = best.partition_point(|(quality, _)| *quality <= score);
             if position < limit {
@@ -51,7 +65,7 @@ pub(crate) async fn find(
     best.into_iter()
         .map(|(_, entry)| {
             let mut ranges = Vec::new();
-        let _ = score(&names, entry, |range| ranges.push(range));
+            let _ = score(&names, entry.name_key(), || entry.is_directory, |range| ranges.push(range));
             let mut result = entry.result();
             result.suggested_name = highlight(&result.name, &ranges);
             result
@@ -63,11 +77,17 @@ type NameTerm<'a> = (&'a Finder<'static>, Option<FuzzyName<'a>>);
 
 fn score(
     names: &[NameTerm<'_>],
-    entry: &Entry,
+    name: &str,
+    // Reading the entry is the slow part, so ask only when the name is close.
+    is_directory: impl Fn() -> bool,
     mut matched: impl FnMut(Range<usize>),
 ) -> Option<(u8, usize, usize)> {
-    let name = entry.name_key.as_str();
-    let stem = if entry.is_directory {
+    if names.iter().any(|(finder, fuzzy)| {
+        !fuzzy.as_ref().is_some_and(|fuzzy| fuzzy.possible(name)) && finder.find(name.as_bytes()).is_none()
+    }) {
+        return None;
+    }
+    let stem = if is_directory() {
         name
     } else {
         name.rsplit_once('.')
@@ -126,12 +146,12 @@ impl<'a> FuzzyName<'a> {
         })
     }
 
+    fn possible(&self, name: &str) -> bool {
+        self.anchors.iter().any(|anchor| anchor.find(name.as_bytes()).is_some())
+    }
+
     fn best_word(&self, stem: &str) -> Option<WordMatch> {
-        if !self
-            .anchors
-            .iter()
-            .any(|anchor| anchor.find(stem.as_bytes()).is_some())
-        {
+        if !self.possible(stem) {
             return None;
         }
         let mut start = 0;
@@ -244,7 +264,7 @@ fn byte_index(text: &str, index: usize) -> usize {
         .map_or(text.len(), |(offset, _)| offset)
 }
 
-fn highlight(name: &str, ranges: &[Range<usize>]) -> Vec<NameSpan> {
+pub(crate) fn highlight(name: &str, ranges: &[Range<usize>]) -> Vec<NameSpan> {
     let mut spans: Vec<NameSpan> = Vec::new();
     let mut start = 0;
     for ch in name.chars() {

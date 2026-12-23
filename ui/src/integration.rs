@@ -257,7 +257,9 @@ async fn handle(
                         scope,
                         max_results: limit,
                         offset: 0,
-                        newest_first: false,
+                        roots: Vec::new(),
+                        rank: Default::default(),
+                        only: None,
                         kind: SearchKind::All,
                     })
                     .await?,

@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use velocity_core::{index_provider::SearchKind, VelocityError, VelocityResult};
+use velocity_core::{index_provider::{Ranking, SearchKind}, VelocityError, VelocityResult};
 
 use crate::{folder_setup, SavedSearchItem, SearchBar, SearchState};
 
@@ -26,6 +26,10 @@ struct SavedSearch {
     filters: String,
     kind: SearchKind,
     scope: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rank: Option<Ranking>,
 }
 
 impl SavedSearch {
@@ -73,6 +77,9 @@ impl SavedSearches {
                     || "All indexed folders".into(),
                     |path| path.display().to_string(),
                 );
+                let location = if search.scope.is_some() || search.roots.is_empty() { location } else {
+                    search.roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>().join(", ")
+                };
                 let kind = match search.kind {
                     SearchKind::All => "All types",
                     SearchKind::Files => "Files",
@@ -84,7 +91,12 @@ impl SavedSearches {
                     label.push_str(" · ");
                     label.push_str(&operator.label(argument));
                 }
-                SavedSearchItem { title: search.title().into(), scope_label: label.into() }
+                if let Some(rank) = search.rank {
+                    label.push_str(" · ");
+                    label.push_str(rank.label());
+                }
+                let expression = if search.query.is_empty() { String::new() } else { crate::query_help::combine(&search.query, &search.filters) };
+                SavedSearchItem { title: search.title().into(), expression: expression.into(), scope_label: label.into() }
             })
             .collect::<Vec<_>>();
         ui.set_saved_searches(ModelRc::new(VecModel::from(items)));
@@ -95,6 +107,7 @@ pub(crate) fn wire(
     ui: &SearchBar,
     state: Arc<Mutex<SearchState>>,
     path: Option<PathBuf>,
+    assist: Rc<crate::assist::Assist>,
 ) -> Rc<RefCell<Option<PathBuf>>> {
     let scope = Rc::new(RefCell::new(None::<PathBuf>));
     let saved = match path.as_deref().map(SavedSearches::load).transpose() {
@@ -136,6 +149,7 @@ pub(crate) fn wire(
     let weak = ui.as_weak();
     let load_scope = scope.clone();
     let searches = saved.clone();
+    let load_assist = assist.clone();
     ui.on_load_search(move |index| {
         let Some(ui) = weak.upgrade() else { return };
         let searches = searches.borrow();
@@ -145,6 +159,8 @@ pub(crate) fn wire(
         ui.set_saved_confirmation("".into());
         ui.invoke_close_saved_panel();
         set_scope(&ui, &load_scope, search.scope.clone());
+        load_assist.set_roots(&ui, search.roots.clone());
+        if let Some(rank) = search.rank { load_assist.set_rank(&ui, rank); }
         ui.set_visual_filters(search.filters.as_str().into());
         ui.invoke_restore_search(search.query.as_str().into(), kind_index(search.kind));
     });
@@ -172,6 +188,8 @@ pub(crate) fn wire(
                 _ => SearchKind::All,
             },
             scope: save_scope.borrow().clone(),
+            roots: assist.roots(),
+            rank: Some(assist.rank()),
         };
         let mut next = searches.borrow().clone();
         if next.searches.contains(&search) {
@@ -248,6 +266,8 @@ mod tests {
             filters: "ext:pdf".into(),
             kind: SearchKind::Files,
             scope: Some(PathBuf::from(r"C:\Acme")),
+            roots: vec![PathBuf::from("D:/")],
+            rank: Some(Ranking::Size),
         };
         searches.remember(search.clone());
         searches.remember(search.clone());
@@ -255,5 +275,8 @@ mod tests {
         let loaded = SavedSearches::load(&path).unwrap();
         fs::remove_file(&path).unwrap();
         assert!(loaded.searches == [search]);
+        // Searches saved by an earlier version have no order or locations.
+        let old: SavedSearches = toml::from_str("[[searches]]\nquery = \"budget\"\nkind = \"All\"\n").unwrap();
+        assert!(old.searches[0].rank.is_none() && old.searches[0].roots.is_empty());
     }
 }
