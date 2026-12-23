@@ -1482,6 +1482,7 @@ fn main() -> VelocityResult<()> {
 
     info!("Starting Velocity Search");
     ui.show()?;
+    ui.global::<FileDesk>().invoke_window_shown();
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
         integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone());
         if let integration::Startup::Folder(folder) = startup {
@@ -1637,6 +1638,7 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
+    ui.global::<FileDesk>().invoke_window_shown();
     ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,

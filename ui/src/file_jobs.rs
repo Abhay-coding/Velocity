@@ -710,6 +710,21 @@ fn find_destination(
     ))
 }
 
+/// Moves an item back into a folder on its own drive. It gets another name when its own is taken.
+pub(crate) fn put_back(item: &Path, folder: &Path, name: &OsStr) -> Result<PathBuf> {
+    let _parents = pin_folders(folder)?;
+    for _ in 0..10 {
+        let target = available_output(folder, name)?;
+        match publish(item, &target) {
+            Ok(()) => return Ok(target),
+            // Someone else took the name after the check.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).context("Could not restore this item"),
+        }
+    }
+    anyhow::bail!("Could not find an unused name")
+}
+
 pub(crate) fn available_output(folder: &Path, name: &OsStr) -> io::Result<PathBuf> {
     find_destination(folder, name, Conflict::KeepBoth)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "No unused destination"))

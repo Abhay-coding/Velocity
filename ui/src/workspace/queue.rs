@@ -51,6 +51,8 @@ pub(super) struct Request {
     pub verify: bool,
     /// Clears a cut from the clipboard after everything moved.
     pub cut: Option<u32>,
+    /// A temporary folder that lives as long as the job does.
+    pub hold: Option<tempfile::TempDir>,
 }
 
 /// What one item of a job still needs.
@@ -84,6 +86,7 @@ pub(super) struct Job {
     policy: Option<Conflict>,
     pub verify: bool,
     cut: Option<u32>,
+    _hold: Option<tempfile::TempDir>,
     cancel: Arc<AtomicBool>,
     sample: (Instant, u64),
 }
@@ -209,6 +212,7 @@ impl Queue {
             policy: request.policy,
             verify: request.verify,
             cut: request.cut,
+            _hold: request.hold,
             cancel: Arc::default(),
             sample: (Instant::now(), 0),
         };
@@ -614,7 +618,7 @@ mod tests {
             path
         }
         fn start(&self, kind: Kind, paths: Vec<PathBuf>, folder: &Path, policy: Option<Conflict>) -> i32 {
-            let request = Request { kind, paths, folder: Some(folder.into()), policy, verify: false, cut: None };
+            let request = Request { kind, paths, folder: Some(folder.into()), policy, verify: false, cut: None, hold: None };
             self.queue.add(request, self.runtime.handle(), self.report.clone())
         }
         fn end(&self) -> Finished {

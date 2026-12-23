@@ -1,3 +1,4 @@
+import { FileDesk } from "files.slint";
 import { FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ArchiveWindow, ArchiveRow } from "archives.slint";
@@ -1393,6 +1394,7 @@ export component SearchBar inherits VelocityWindow {
                             height: row-height;
                             property <bool> marked: index < marked-results.length && marked-results[index];
                             property <bool> ctrl-click;
+                            property <bool> dragged;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path
                                 + (item.match_note == "" ? "" : ", " + item.match_note)
@@ -1466,10 +1468,17 @@ export component SearchBar inherits VelocityWindow {
                             row := TouchArea {
                                 mouse-cursor: pointer;
                                 pointer-event(event) => {
-                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
+                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; dragged = false; }
                                     if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { pick-result(index); open-result-menu(row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
                                 }
-                                clicked => { pick-result(index); result-keys.focus(); if ctrl-click { mark-result(item.id); } }
+                                moved => {
+                                    if self.pressed && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                        dragged = true;
+                                        if !marked { pick-result(index); }
+                                        FileDesk.drag-results();
+                                    }
+                                }
+                                clicked => { if dragged { return; } pick-result(index); result-keys.focus(); if ctrl-click { mark-result(item.id); } }
                                 double-clicked => { if !ctrl-click { choose(index); result-opened(item.id); } }
                             }
                             if result-rename-path != "" && item.path == result-rename-path: RenameField {

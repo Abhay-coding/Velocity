@@ -89,6 +89,7 @@ impl Browser {
             FileCommand::Cut => self.place_on_clipboard(ui, true),
             FileCommand::Paste => self.paste(ui, None),
             FileCommand::Rename => self.begin_rename(ui),
+            FileCommand::Delete if self.in_bin() => self.bin_action(ui, 1),
             FileCommand::Delete => {
                 let files = self.selected_files();
                 if files.is_empty() {

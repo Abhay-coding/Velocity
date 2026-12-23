@@ -589,7 +589,7 @@ impl Browser {
             if paths.is_empty() {
                 return;
             }
-            let request = Request { kind: Kind::Recycle, paths, folder: None, policy: None, verify: false, cut: None };
+            let request = Request { kind: Kind::Recycle, paths, folder: None, policy: None, verify: false, cut: None, hold: None };
             this.enqueue(&ui, request);
         });
         let weak = ui.as_weak();
@@ -780,7 +780,7 @@ impl Browser {
             return;
         }
         let verify = ui.get_verify_copy();
-        self.enqueue(ui, Request { kind, paths, folder: Some(folder), policy, verify, cut });
+        self.enqueue(ui, Request { kind, paths, folder: Some(folder), policy, verify, cut, hold: None });
     }
 
     fn reverse_transfer(&self, ui: &WorkspaceWindow, redo: bool) {

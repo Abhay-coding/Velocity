@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -32,6 +33,7 @@ mod clipboard;
 mod context_menu;
 mod convert;
 mod dock;
+mod drag;
 #[cfg(test)]
 mod explorer_habits;
 mod file_commands;
@@ -39,6 +41,7 @@ mod model;
 mod photos;
 mod places;
 mod queue;
+mod recycle_bin;
 mod search_menu;
 pub(crate) use places::home_folder;
 mod sessions;
@@ -48,7 +51,7 @@ use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspac
 use sessions::Sessions;
 
 #[cfg(feature = "desktop-acceptance")]
-pub(crate) use thumbnails::REQUESTS as THUMBNAIL_REQUESTS;
+pub(crate) use {drag::rehearse, thumbnails::REQUESTS as THUMBNAIL_REQUESTS};
 
 thread_local! {
     static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
@@ -87,7 +90,10 @@ pub(crate) struct Browser {
     thumbnails: thumbnails::Thumbnails,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
     renaming: Arc<Mutex<Option<PathBuf>>>,
+    asking: Rc<RefCell<Option<Answer>>>,
 }
+
+type Answer = Box<dyn FnOnce(&Browser, &WorkspaceWindow)>;
 
 impl Browser {
     pub(crate) fn new(
@@ -132,6 +138,7 @@ impl Browser {
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
             review_plan: Arc::default(),
             renaming: Arc::default(),
+            asking: Rc::default(),
             places: Arc::default(),
             services,
             detached,
@@ -152,6 +159,8 @@ impl Browser {
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
+        browser.wire_drag(ui);
+        browser.wire_questions(ui);
         // The primary window routes commands and close requests for both views in main.
         if detached.is_none() {
             return browser;
@@ -173,6 +182,33 @@ impl Browser {
             slint::CloseRequestResponse::HideWindow
         });
         browser
+    }
+
+    fn wire_questions(&self, ui: &WorkspaceWindow) {
+        let desk = ui.global::<crate::FileDesk>();
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_answer(move |yes| {
+            let action = this.asking.borrow_mut().take();
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<crate::FileDesk>().set_question("".into());
+            if let Some(action) = action.filter(|_| yes) {
+                action(&this, &ui);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_bin_action(move |action| {
+            if let Some(ui) = weak.upgrade() {
+                this.bin_action(&ui, action);
+            }
+        });
+    }
+
+    /// Asks before something that cannot be undone. Cancel has the focus.
+    fn ask(&self, ui: &WorkspaceWindow, text: &str, button: &str, action: impl FnOnce(&Browser, &WorkspaceWindow) + 'static) {
+        *self.asking.borrow_mut() = Some(Box::new(action));
+        let desk = ui.global::<crate::FileDesk>();
+        desk.set_question_button(button.into());
+        desk.set_question(text.into());
     }
 
     fn release_window(&self) {
@@ -241,6 +277,7 @@ impl Browser {
                 }
             });
         }
+        ui.global::<crate::FileDesk>().invoke_window_shown();
         if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
             unsafe {
                 if IsIconic(hwnd) != 0 {
@@ -1091,7 +1128,9 @@ impl Browser {
             return;
         };
         if shell {
-            if folder {
+            if self.in_bin() {
+                ui.set_action_notice("Restore this item to open it".into());
+            } else if folder {
                 self.navigate(ui, |pane| {
                     let name = pane.entries[index].row.name.to_string();
                     pane.visit_location(Location::Namespace { name, address: display(&path) });
@@ -1221,10 +1260,7 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
     let visit = tab.active().view();
     let (name, address) = match &visit.location {
         Location::Folder { path } => (
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            folder_name(path),
             display(path),
         ),
         Location::Namespace { name, address } => (name.clone(), address.clone()),
@@ -1244,6 +1280,10 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
 
 fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 fn crumbs(path: &Path) -> Vec<&Path> {
@@ -1301,6 +1341,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let scope = match &visit.location {
         Location::Indexed => "Indexed search",
         Location::Computer => "Drives and devices",
+        location if location.is_bin() => "Recycle Bin",
         Location::Namespace { .. } => "Windows collection",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
@@ -1359,6 +1400,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
+        bin: visit.location.is_bin(),
         recursive: visit.recursive,
         loading: pane.loading(),
         descending: pane.descending,

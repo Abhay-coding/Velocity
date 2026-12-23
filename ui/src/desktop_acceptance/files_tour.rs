@@ -1,0 +1,222 @@
+//! Drives the file manager in the real app, checks the result on disk and saves pictures.
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use slint::{ComponentHandle, LogicalSize, Model, Weak};
+use tokio::time::sleep;
+use velocity_core::VelocityResult;
+
+use super::{failure, on_ui, ui_wait};
+use crate::{workspace::rehearse, FileDesk, SearchBar};
+
+struct Tour<'a> {
+    ui: &'a Weak<SearchBar>,
+    root: PathBuf,
+    shots: PathBuf,
+}
+
+fn ensure(ok: bool, message: &str) -> VelocityResult<()> {
+    ok.then_some(()).ok_or_else(|| failure(message))
+}
+
+async fn until(what: &str, mut ready: impl FnMut() -> bool) -> VelocityResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        ensure(Instant::now() < deadline, &format!("Waited too long for {what}"))?;
+        sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+impl Tour<'_> {
+    async fn shot(&self, name: &str) -> VelocityResult<()> {
+        sleep(Duration::from_millis(400)).await;
+        let path = self.shots.join(format!("{name}.png"));
+        on_ui(self.ui, move |ui| {
+            let Ok(picture) = ui.window().take_snapshot() else { return false };
+            image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok()
+        })
+        .await?
+        .then_some(())
+        .ok_or_else(|| failure(&format!("Could not capture {name}")))
+    }
+
+    async fn go(&self, folder: PathBuf) -> VelocityResult<()> {
+        let place = folder.to_string_lossy().into_owned();
+        let wanted = place.clone();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        ui_wait(self.ui, "the folder", move |ui| {
+            let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
+            pane.location == wanted.as_str() && !pane.loading
+        })
+        .await
+    }
+
+    async fn pick(&self, name: &str) -> VelocityResult<()> {
+        let wanted = name.to_owned();
+        let found = on_ui(self.ui, move |ui| {
+            let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
+            let row = pane.rows.iter().position(|row| row.name == wanted.as_str());
+            if let Some(row) = row {
+                ui.invoke_pick_row(row as i32, false, false);
+            }
+            row.is_some()
+        })
+        .await?;
+        ensure(found, &format!("{name} is not listed"))
+    }
+
+    /// Holds files over the window, moving until the wanted target is below. Then drops them, or leaves.
+    async fn drag(&self, files: Vec<PathBuf>, own: bool, wanted: (i32, i32, i32), shot: &str, drop: bool) -> VelocityResult<String> {
+        let (enter, held) = (files.clone(), files.clone());
+        on_ui(self.ui, move |ui| rehearse::enter(&ui, enter, own)).await?;
+        let mut spot = None;
+        let (width, height) = on_ui(self.ui, |ui| {
+            let size = ui.window().size().to_logical(ui.window().scale_factor());
+            (size.width, size.height)
+        })
+        .await?;
+        let mut y = 40.;
+        while spot.is_none() && y < height {
+            spot = on_ui(self.ui, move |ui| {
+                let desk = ui.global::<FileDesk>();
+                let mut x = 30.;
+                while x < width {
+                    rehearse::over(&ui, x, y);
+                    if (desk.get_drop_kind(), desk.get_drop_slot(), desk.get_drop_index()) == wanted {
+                        return Some((x + 20., y + 5.));
+                    }
+                    x += 60.;
+                }
+                None
+            })
+            .await?;
+            y += 10.;
+        }
+        let Some((x, y)) = spot else { return Err(failure(&format!("No drop target {wanted:?}"))) };
+        on_ui(self.ui, move |ui| rehearse::over(&ui, x, y)).await?;
+        let hint = on_ui(self.ui, |ui| ui.global::<FileDesk>().get_drop_hint().to_string()).await?;
+        if !shot.is_empty() {
+            self.shot(shot).await?;
+        }
+        on_ui(self.ui, move |ui| if drop { rehearse::drop_files(&ui, held, x, y) } else { rehearse::leave(&ui) }).await?;
+        Ok(hint)
+    }
+
+    async fn row(&self, name: &str) -> VelocityResult<i32> {
+        let wanted = name.to_owned();
+        on_ui(self.ui, move |ui| ui.get_first().rows.iter().position(|row| row.name == wanted.as_str()))
+            .await?
+            .map(|row| row as i32)
+            .ok_or_else(|| failure(&format!("{name} is not listed")))
+    }
+
+    async fn dragging(&self) -> VelocityResult<()> {
+        let work = self.root.join("Work");
+        std::fs::create_dir_all(work.join("Archive"))?;
+        std::fs::create_dir_all(work.join("Clients"))?;
+        for name in ["Budget 2026.xlsx", "Meeting notes.md", "Site plan.pdf", "Invoice 114.pdf", "Team photo.jpg"] {
+            std::fs::write(work.join(name), format!("Contents of {name}"))?;
+        }
+        self.go(work.clone()).await?;
+        let target = self.row("Clients").await?;
+        let hint = self.drag(vec![work.join("Site plan.pdf")], true, (1, 0, target), "drag-to-folder", true).await?;
+        ensure(hint == "Move Site plan.pdf to Clients", &hint)?;
+        until("the move", || work.join("Clients/Site plan.pdf").exists() && !work.join("Site plan.pdf").exists()).await?;
+
+        // From another app, out of the temporary folder: always a copy, even after the source is deleted.
+        sleep(Duration::from_millis(600)).await;
+        let foreign = self.root.join("from another app.txt");
+        std::fs::write(&foreign, "foreign")?;
+        let target = self.row("Archive").await?;
+        let hint = self.drag(vec![foreign.clone()], false, (1, 0, target), "", true).await?;
+        ensure(hint.starts_with("Copy "), &hint)?;
+        std::fs::remove_file(&foreign)?;
+        until("the copy", || std::fs::read(work.join("Archive/from another app.txt")).is_ok_and(|text| text == b"foreign")).await?;
+
+        // Nothing may happen when a folder is held over itself.
+        sleep(Duration::from_millis(600)).await;
+        let target = self.row("Clients").await?;
+        let hint = self.drag(vec![work.join("Clients")], true, (1, 0, target), "", true).await?;
+        ensure(hint.is_empty() && work.join("Clients").is_dir(), "A folder was dropped into itself")?;
+
+        // Resting on a tab opens it.
+        on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+        self.go(work.join("Archive")).await?;
+        let (first, now) = on_ui(self.ui, |ui| (ui.get_tabs().row_data(0).unwrap().id, ui.get_active_tab())).await?;
+        ensure(first != now, "The second tab did not open")?;
+        let hint = self.drag(vec![work.join("Invoice 114.pdf")], true, (3, 0, first), "drag-to-tab", false).await?;
+        ensure(hint.is_empty(), "Its own folder is no target")?;
+        Ok(())
+    }
+
+    async fn recycle_bin(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Deleted from here");
+        std::fs::create_dir_all(&folder)?;
+        let names = ["velocity-tour report.txt", "velocity-tour photo.jpg", "velocity-tour old.txt"];
+        let files: Vec<_> = names.iter().map(|name| folder.join(name)).collect();
+        for file in &files {
+            std::fs::write(file, "tour")?;
+        }
+        rehearse::recycle(files.clone());
+        ensure(files.iter().all(|file| !file.exists()), "The files did not leave")?;
+        on_ui(self.ui, |ui| ui.invoke_enter_address("shell:RecycleBinFolder".into())).await?;
+        ui_wait(self.ui, "the Recycle Bin", |ui| ui.get_first().bin && !ui.get_first().loading).await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_filter("velocity-tour".into(), false)).await?;
+        ui_wait(self.ui, "deleted files", |ui| !ui.get_first().loading && ui.get_first().rows.row_count() >= 3).await?;
+        self.pick(names[0]).await?;
+        self.shot("recycle-bin").await?;
+        // The old name is taken, so the restored file gets another one.
+        std::fs::write(&files[0], "newer")?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_bin_action(0)).await?;
+        until("the restored file", || folder.join("velocity-tour report (2).txt").exists()).await?;
+        ensure(std::fs::read(&files[0])? == b"newer", "Restoring replaced a file")?;
+        for (name, yes) in [(names[1], false), (names[1], true), (names[2], true)] {
+            ui_wait(self.ui, "the list", |ui| !ui.get_first().loading && !ui.get_transfer_busy() && ui.get_first().rows.row_count() > 0).await?;
+            self.pick(name).await?;
+            on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_bin_action(1)).await?;
+            ui_wait(self.ui, "the question", |ui| !ui.global::<FileDesk>().get_question().is_empty()).await?;
+            if !yes {
+                self.shot("recycle-bin-question").await?;
+            }
+            let before = on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await?;
+            on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_answer(yes)).await?;
+            if yes {
+                ui_wait(self.ui, "the deletion", move |ui| !ui.get_first().loading && ui.get_first().rows.row_count() < before).await?;
+            } else {
+                sleep(Duration::from_millis(300)).await;
+                ensure(on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await? == before, "Cancel deleted something")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    let shots = PathBuf::from(std::env::var_os("VELOCITY_PREVIEW_SHOTS").ok_or_else(|| failure("No picture folder"))?);
+    std::fs::create_dir_all(&shots)?;
+    let tour = Tour { ui, root: root.to_owned(), shots };
+    let only = std::env::var("VELOCITY_FILES_ONLY").unwrap_or_default();
+    on_ui(ui, |ui| {
+        ui.window().set_size(LogicalSize::new(1180., 760.));
+        ui.set_dark(true);
+        ui.invoke_open_home_folder("Downloads".into());
+    })
+    .await?;
+    ui_wait(ui, "a folder tab", |ui| ui.get_browsing() && !ui.get_first().loading).await?;
+    sleep(Duration::from_millis(400)).await;
+    macro_rules! stage {
+        ($name:ident) => {
+            if only.is_empty() || only.split(',').any(|name| name == stringify!($name)) {
+                let started = Instant::now();
+                tour.$name().await?;
+                println!("{} passed in {:?}", stringify!($name), started.elapsed());
+            }
+        };
+    }
+    stage!(dragging);
+    stage!(recycle_bin);
+    Ok(())
+}

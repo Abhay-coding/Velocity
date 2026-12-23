@@ -10,6 +10,8 @@ pub(super) enum Choice {
     Options,
     Convert(convert::Format),
     File(FileCommand),
+    /// 0 restore, 1 delete permanently, 2 empty the Recycle Bin.
+    Bin(i32),
     Properties,
     Refresh,
     Open,
@@ -65,6 +67,17 @@ impl Browser {
                 target
             };
             ui.set_confirm_recycle(false);
+            if browser.in_bin() {
+                let rows = vec![
+                    (Choice::Bin(0), "Restore", "undo", true, false),
+                    (Choice::Bin(1), "Delete permanently", "delete", true, false),
+                ];
+                browser.show_menu(&ui, &rows, 0, -1, rows.len());
+                let files = browser.selected_files();
+                *request.borrow_mut() =
+                    Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), files, rows));
+                return;
+            }
             let files = browser.selected_files();
             let (rows, submenu, main) = browser.file_rows(
                 &ui,
@@ -120,6 +133,7 @@ impl Browser {
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::File(command) => ui.invoke_file_command(command),
                 Choice::Refresh => ui.invoke_refresh(),
+                Choice::Bin(action) => browser.bin_action(&ui, action),
                 Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
                 _ => {}
             }
@@ -228,6 +242,13 @@ impl Browser {
 
     /// The menu for the empty space around the files.
     fn folder_menu(&self, ui: &WorkspaceWindow) -> Vec<Row> {
+        if self.in_bin() {
+            return vec![
+                (Choice::Bin(2), "Empty Recycle Bin", "delete", true, false),
+                (Choice::File(FileCommand::SelectAll), "Select all", "select", true, true),
+                (Choice::Refresh, "Refresh", "refresh", true, false),
+            ];
+        }
         let folder = self.active_folder().is_some();
         let ready = folder && !ui.get_transfer_busy();
         ui.invoke_refresh_transfer_state();

@@ -67,6 +67,12 @@ impl Browser {
             }
         });
         let (this, weak) = (menu.clone(), ui.as_weak());
+        ui.global::<crate::FileDesk>().on_drag_results(move || {
+            if let Some(ui) = weak.upgrade() {
+                super::drag::begin(&ui, this.targets(&ui).files);
+            }
+        });
+        let (this, weak) = (menu.clone(), ui.as_weak());
         ui.on_finish_result_rename(move |save| {
             if let Some(ui) = weak.upgrade() {
                 this.finish_rename(&ui, save);
@@ -182,7 +188,7 @@ impl SearchMenu {
                     }
                 });
             }
-            Choice::Options | Choice::Refresh => {}
+            Choice::Bin(_) | Choice::Options | Choice::Refresh => {}
         }
     }
 

@@ -1,5 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
+import { FileIcon } from "file-menu.slint";
 
 // state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled
 export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool }
@@ -14,6 +15,28 @@ export global FileDesk {
     in property <float> transfer-portion;
     in-out property <bool> transfers-open;
     callback transfer-action(int, int);
+
+    // Drag and drop. kind: 0 nothing, 1 a row, 2 the folder of a pane, 3 a tab, 4 a place
+    in property <bool> dropping;
+    in property <bool> drop-ok;
+    in property <string> drop-hint;
+    in property <length> drop-y;
+    in-out property <int> drop-kind;
+    in-out property <int> drop-slot;
+    in-out property <int> drop-index;
+    callback drag-out(int, int);
+    callback drag-results();
+    callback window-shown();
+    public function drop-at(kind: int, slot: int, index: int) {
+        if dropping { drop-kind = kind; drop-slot = slot; drop-index = index; }
+    }
+
+    // One question at a time. Nothing happens until it is answered.
+    in property <string> question;
+    in property <string> question-button;
+    callback answer(bool);
+    // 0 restore, 1 delete permanently, 2 empty the Recycle Bin
+    callback bin-action(int);
     callback may-quit() -> bool;
 }
 
@@ -107,5 +130,70 @@ export component TransferPanel inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// Lets a tab or a place receive dragged files.
+export component DropSpot inherits TouchArea {
+    in property <int> kind;
+    in property <int> index;
+    pointer-event(event) => { if event.kind == PointerEventKind.move { FileDesk.drop-at(kind, 0, index); } }
+    Rectangle {
+        visible: FileDesk.drop-ok && FileDesk.drop-kind == kind && FileDesk.drop-index == index;
+        border-radius: 7px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
+    }
+}
+
+export component DropHint inherits Rectangle {
+    width: min(self.max-hint, hint.preferred-width + 28px); height: 32px * Theme.text-scale;
+    in property <length> max-hint: 420px;
+    border-radius: self.height / 2; background: Theme.accent;
+    hint := Text {
+        x: 14px; width: parent.width - 28px; height: parent.height;
+        text: FileDesk.drop-hint; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 600;
+        overflow: elide; vertical-alignment: center; horizontal-alignment: center;
+        accessible-live-region: polite;
+    }
+}
+
+export component Question inherits Rectangle {
+    callback closed();
+    background: Theme.scrim;
+    TouchArea { }
+    function reply(yes: bool) { FileDesk.answer(yes); closed(); }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { reply(false); }
+            return accept;
+        }
+        Rectangle {
+            width: min(parent.width - 40px, 410px * Theme.text-scale); height: card.preferred-height;
+            background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line;
+            card := VerticalLayout {
+                width: parent.width; padding: 18px; spacing: 16px;
+                Text {
+                    text: FileDesk.question; color: Theme.ink; font-size: 14px * Theme.text-scale; wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    Button { text: "Cancel"; primary: true; init => { self.focus-button(); } clicked => { reply(false); } }
+                    Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
+                }
+            }
+        }
+    }
+}
+
+export component BinBar inherits Rectangle {
+    in property <bool> chosen;
+    in property <bool> filled;
+    height: max(38px, 34px * Theme.text-scale);
+    HorizontalLayout {
+        padding: 5px; padding-left: 9px; padding-right: 9px; spacing: 6px;
+        Button { text: "Restore"; primary: chosen; compact: true; glyph: FileIcon.path("undo"); enabled: chosen && !FileDesk.job-running; clicked => { FileDesk.bin-action(0); } }
+        Button { text: "Delete permanently"; compact: true; enabled: chosen && !FileDesk.job-running; clicked => { FileDesk.bin-action(1); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Empty Recycle Bin"; compact: true; enabled: filled && !FileDesk.job-running; clicked => { FileDesk.bin-action(2); } }
     }
 }

@@ -40,6 +40,8 @@ use crate::{SearchBar, WorkspaceWindow};
 pub(super) mod selection_preview;
 #[path = "preview_tour.rs"]
 mod preview_tour;
+#[path = "files_tour.rs"]
+mod files_tour;
 #[path = "workspace_browsing.rs"]
 mod workspace_browsing;
 #[path = "command_palette.rs"]
@@ -80,6 +82,15 @@ pub(crate) fn start_controls(
     menu: &Menu,
     hotkey: Option<&crate::hotkey::Registration>,
 ) -> VelocityResult<Option<JoinHandle<VelocityResult<()>>>> {
+    if let Some(files) = std::env::var_os("VELOCITY_FILES_ACCEPTANCE") {
+        let ui = ui.as_weak();
+        return Ok(Some(runtime.spawn(async move {
+            let result = files_tour::verify(&ui, Path::new(&files)).await;
+            if let Err(error) = &result { println!("FAILED {error}"); }
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
     if let Some(files) = std::env::var_os("VELOCITY_PREVIEW_ACCEPTANCE") {
         let ui = ui.as_weak();
         return Ok(Some(runtime.spawn(async move {

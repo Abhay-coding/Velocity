@@ -375,6 +375,13 @@ impl Pane {
         )
     }
 
+    /// Selected items of the Recycle Bin.
+    pub fn chosen_deleted(&self) -> Vec<PathBuf> {
+        let listed: HashSet<_> = self.entries.iter().map(|entry| entry.path.as_path()).collect();
+        let cursor = self.selected().map(|index| self.entries[index].path.as_path());
+        self.view().marks.paths(|path| listed.contains(path), cursor)
+    }
+
     /// Finds the next item whose name starts with the typed text, wrapping at the end.
     pub fn jump(&self, typed: &str) -> Option<usize> {
         let typed = typed.to_lowercase();
@@ -842,6 +849,9 @@ mod tests {
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    if request.view.location.is_bin() {
+        return super::recycle_bin::list(request);
+    }
     if let Location::Namespace { address, .. } = &request.view.location {
         return super::places::namespace(request, address);
     }
