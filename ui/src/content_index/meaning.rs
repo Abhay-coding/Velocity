@@ -329,7 +329,8 @@ mod tests {
     /// others. They were not used to make the table or to choose the limits.
     #[test]
     fn finds_reworded_documents() {
-        let (pairs, others) = include_str!("meaning_pairs.txt").split_once("\n\n").unwrap();
+        let texts = include_str!("meaning_pairs.txt").replace("\r\n", "\n");
+        let (pairs, others) = texts.split_once("\n\n").unwrap();
         let pairs: Vec<_> = pairs.lines().map(|line| line.split_once('|').unwrap()).collect();
         let mut meanings = Meanings::default();
         for text in pairs.iter().map(|pair| pair.1).chain(others.lines()) { meanings.add("", text); }
