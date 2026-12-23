@@ -1,6 +1,7 @@
-//! Reads the words of PDFs with the text reader that comes with Windows.
+//! Reads the words of PDFs, older Office files and RTF with the text readers that come
+//! with Windows. Microsoft Office is not needed.
 //!
-//! PDFs are untrusted, so a helper process opens them. One helper reads many
+//! These files are untrusted, so a helper process opens them. One helper reads many
 //! files, and a file that crashes or stalls it only costs that file.
 use std::{
     io::{self, BufReader, Read, Write},
@@ -15,20 +16,24 @@ use windows::{
     core::{Interface, GUID, HSTRING, PWSTR},
     Win32::{
         Storage::IndexServer::{
-            IFilter, CHUNK_TEXT, FILTER_S_LAST_TEXT, IFILTER_INIT_CANON_PARAGRAPHS, IFILTER_INIT_CANON_SPACES, STAT_CHUNK,
+            IFilter, CHUNK_TEXT, FILTER_S_LAST_TEXT, IFILTER_INIT_APPLY_INDEX_ATTRIBUTES, IFILTER_INIT_CANON_PARAGRAPHS, IFILTER_INIT_CANON_SPACES, IFILTER_INIT_DISABLE_EMBEDDED,
+            STAT_CHUNK,
         },
-        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ, STGM_SHARE_DENY_NONE},
+        System::Com::{CoCreateInstance, IPersistStream, CLSCTX_INPROC_SERVER, STGM_READ, STGM_SHARE_DENY_NONE},
         UI::Shell::{PropertiesSystem::IInitializeWithStream, SHCreateStreamOnFileEx},
     },
 };
 
 use super::worker::Process;
 
-/// The reader inside Windows.Data.Pdf.dll, never whatever PDFs are registered to.
-const WINDOWS_READER: GUID = GUID::from_u128(0x6c337b26_3e38_4f98_813b_fba18bab64f5);
-/// Text kept from one PDF, in bytes.
+/// The readers inside Windows.Data.Pdf.dll, offfilt.dll and rtffilt.dll, never whatever
+/// other programs have registered for these files.
+const PDF: GUID = GUID::from_u128(0x6c337b26_3e38_4f98_813b_fba18bab64f5);
+const OFFICE: GUID = GUID::from_u128(0xf07f3920_7b8c_11cf_9be8_00aa004b9986);
+const RTF: GUID = GUID::from_u128(0xe2403e98_663b_4df6_b234_687789db8560);
+/// Text kept from one file, in bytes.
 const MOST: usize = 2_000_000;
-/// Starts every page after the first.
+/// Starts every page or slide after the first, and every sheet before its name.
 pub(crate) const PAGE: char = '\x0c';
 const FAILED: u32 = u32::MAX;
 
@@ -38,14 +43,14 @@ struct Running {
     _process: Process,
 }
 
-/// Starts its helper with the first PDF and closes it when dropped.
-pub(crate) struct PdfText {
+/// Starts its helper with the first file and closes it when dropped.
+pub(crate) struct WindowsText {
     limit: Duration,
     running: Option<Running>,
 }
 
-impl PdfText {
-    /// A PDF that takes longer than `limit` gives the text read until then.
+impl WindowsText {
+    /// A file that takes longer than `limit` gives the text read until then.
     pub fn new(limit: Duration) -> Self {
         Self { limit, running: None }
     }
@@ -58,10 +63,10 @@ impl PdfText {
         request.extend(name.as_bytes());
         let sent = running.input.write_all(&request).and_then(|()| running.input.flush());
         match sent.ok().and_then(|()| running.answers.recv_timeout(self.limit + Duration::from_secs(2)).ok()) {
-            Some(answer) => answer.context("Windows could not read this PDF"),
+            Some(answer) => answer.context("Windows could not read this file"),
             None => {
                 self.running = None;
-                bail!("The PDF reader stopped")
+                bail!("The text reader stopped")
             }
         }
     }
@@ -130,17 +135,39 @@ pub(super) fn serve(limit: &str) -> Result<()> {
     Ok(())
 }
 
+/// The first bytes decide, because a .doc file is often RTF inside.
+fn kind(path: &Path) -> Result<GUID> {
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) { return Ok(PDF); }
+    let mut start = [0; 8];
+    std::fs::File::open(path)?.read_exact(&mut start)?;
+    Ok(match start {
+        [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] => OFFICE,
+        [b'{', b'\\', b'r', b't', b'f', ..] => RTF,
+        _ => bail!("Not an Office or RTF file"),
+    })
+}
+
 fn text(path: &Path, limit: Duration) -> Result<String> {
     let started = Instant::now();
     let mut text = String::new();
     let mut pages = 0;
     unsafe {
         let stream = SHCreateStreamOnFileEx(&HSTRING::from(path.as_os_str()), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, false, None)?;
-        let filter: IFilter = CoCreateInstance(&WINDOWS_READER, None, CLSCTX_INPROC_SERVER)?;
-        filter.cast::<IInitializeWithStream>()?.Initialize(&stream, STGM_READ.0)?;
+        let kind = kind(path)?;
+        let filter: IFilter = CoCreateInstance(&kind, None, CLSCTX_INPROC_SERVER)?;
+        if let Ok(open) = filter.cast::<IInitializeWithStream>() {
+            open.Initialize(&stream, STGM_READ.0)?;
+        } else {
+            filter.cast::<IPersistStream>()?.Load(&stream)?;
+        }
+        let start = IFILTER_INIT_CANON_PARAGRAPHS.0 | IFILTER_INIT_CANON_SPACES.0;
+        // The older readers give nothing without the first of these. The second keeps
+        // them from starting other readers for embedded files.
+        let start = if kind == PDF { start } else { start | IFILTER_INIT_APPLY_INDEX_ATTRIBUTES.0 | IFILTER_INIT_DISABLE_EMBEDDED.0 };
         let mut flags = 0;
-        let ready = filter.Init((IFILTER_INIT_CANON_PARAGRAPHS.0 | IFILTER_INIT_CANON_SPACES.0) as u32, &[], &mut flags);
-        ensure!(ready >= 0, "Windows cannot read this PDF: {ready:#x}");
+        // Without a list of properties, the pointer has to be null.
+        let ready = (Interface::vtable(&filter).Init)(filter.as_raw(), start as u32, 0, std::ptr::null(), &mut flags);
+        ensure!(ready >= 0, "Windows cannot read this file: {ready:#x}");
         let mut buffer = vec![0_u16; 16 * 1024];
         while text.len() < MOST && started.elapsed() < limit {
             let mut chunk = STAT_CHUNK::default();
@@ -148,7 +175,8 @@ fn text(path: &Path, limit: Duration) -> Result<String> {
             if next < 0 { break; }
             // The other chunks are properties, such as the author.
             if chunk.flags != CHUNK_TEXT { continue; }
-            if pages > 0 { text.push(PAGE); }
+            // Only the PDF reader gives one piece for each page.
+            if pages > 0 && kind == PDF { text.push(PAGE); }
             pages += 1;
             let mut page = String::new();
             while page.len() < MOST {
@@ -160,8 +188,8 @@ fn text(path: &Path, limit: Duration) -> Result<String> {
             }
             // A page arrives as one line. Sentences are easier to show and compare.
             let mut length = 0;
-            for ch in page.chars() {
-                let ends = ch == '\n' || ch == ' ' && length > 20 && text.ends_with(['.', '!', '?']);
+            for ch in page.replace("\r\n", "\n").chars() {
+                let ends = matches!(ch, '\n' | '\r' | '\x0b') || ch == ' ' && length > 20 && text.ends_with(['.', '!', '?']);
                 text.push(if ends { '\n' } else if ch == PAGE { ' ' } else { ch });
                 length = if ends { 0 } else { length + 1 };
             }

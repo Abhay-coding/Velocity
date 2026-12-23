@@ -95,7 +95,7 @@ Velocity indexes the folders you choose on your PC. Try these queries with the n
 | `folder: studio` | Folders whose names contain “studio” |
 | `ext:pdf in:"Client Work" exclude:draft` | PDFs under Client Work with drafts excluded |
 
-Or describe it: `PDFs in Downloads from last week`, `videos larger than 200 MB`. Velocity turns the words into filters you can remove with a click, forgives typing mistakes and works without an online service. Searching inside documents and PDFs is available when you turn it on.
+Or describe it: `PDFs in Downloads from last week`, `videos larger than 200 MB`. Velocity turns the words into filters you can remove with a click, forgives typing mistakes and works without an online service. Searching inside documents, PDFs, slides, spreadsheets and text is available when you turn it on.
 
 [Everything search understands](docs/intelligent-search.md)
 

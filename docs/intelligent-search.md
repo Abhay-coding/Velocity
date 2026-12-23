@@ -62,9 +62,21 @@ The location button limits a search to the folder that is open, or to any of the
 
 This is off until you choose a folder. Open **Filters → Text inside files** and select **Choose a folder**. Velocity then reads documents in that folder in the background, at low priority, and follows changes.
 
-- **What is read:** plain text, Markdown, CSV, code and settings files up to 4 MB, DOCX, XLSX, PPTX, ODT and ODS files up to 32 MB, and PDFs up to 256 MB. Files that exist only in the cloud are skipped, because reading them would download them.
-- **PDFs:** the PDF reader built into Windows does the work, in a separate process that cannot start programs, so a damaged file cannot stop Velocity. Results show the page. Scanned pages without text, and PDFs that need a password, cannot be searched. Some PDFs store headings without spaces between the words, and those headings may not be found. Reading stops after 10 seconds or 2 MB of text in one PDF, and the part read until then is searchable.
-- **Matches:** files that contain all the words in that order. The last word may be unfinished. Results show the matching line.
+- **What is read:** see the table below. Files that exist only in the cloud are skipped, because reading them would download them.
+
+| Files | Formats | Results show |
+| :--- | :--- | :--- |
+| PDF, up to 256 MB | PDF | Page |
+| Presentations, up to 256 MB | PPTX, PPTM, PPSX, PPSM, POTX and ODP, with speaker notes | Slide |
+| Spreadsheets, up to 256 MB | XLSX, XLSM, XLTX, XLTM and ODS, with numbers and dates as they are shown | Sheet name |
+| Documents, up to 256 MB | DOCX, DOCM, DOTX, DOTM and ODT | Line |
+| Older Office files and RTF, up to 256 MB | PPT, PPS, POT, DOC, DOT, XLS, XLT and RTF | Matching text |
+| Books, up to 256 MB | EPUB without copy protection | Matching text |
+| Text, up to 4 MB | Plain text, Markdown, CSV, logs, subtitles, web pages, notebooks, settings and about 60 kinds of code file | Line |
+
+- **PDFs, older Office files and RTF:** readers built into Windows do the work, in a separate process that cannot start programs, so a damaged file cannot stop Velocity. Microsoft Office is not needed. Reading stops after 10 seconds or 2 MB of text in one file, and the part read until then is searchable.
+- **Not found:** scanned pages without text, text inside pictures and charts, and files that need a password. Some PDFs store headings without spaces between the words, and those headings may not be found. In large workbooks, the first 20,000 rows of each sheet are read. Hidden sheets are left out.
+- **Matches:** files that contain all the words in that order. The last word may be unfinished. Results show the matching text and where it is.
 - **Memory:** the index stops growing at 192 MB and says so.
 - **Turning it off:** **Turn off** stops the work and deletes the stored index at once. A folder you remove is dropped from the index as well.
 
@@ -73,7 +85,7 @@ This is off until you choose a folder. Open **Filters → Text inside files** an
 **By meaning** also finds files that say the same thing in other words. A search for “car repair” finds “The automobile was fixed by the mechanic”. It is off until you select it next to the folder controls.
 
 - **Your words count too:** files with several of your words rank higher, in any order and with other endings, so “repairs invoice” finds “Invoice for the repair”. This also works for names and other languages.
-- **Order:** files that contain the exact phrase come first, then up to 50 similar files with the closest first. Ordering by name or size mixes them. Similar files show **Similar, line …** or **Similar, page …** with the nearest text.
+- **Order:** files that contain the exact phrase come first, then up to 50 similar files with the closest first. Ordering by name or size mixes them. Similar files show **Similar** with the nearest text.
 - **Any PC:** it uses a 3.8 MB table inside the app and an ordinary processor. There is no model to download, no graphics card is used and nothing leaves the PC.
 - **Size:** each file adds up to 1 KB to the index, within the same 192 MB limit.
 - **Turning it off:** selecting it again deletes what it stored and keeps the word index.

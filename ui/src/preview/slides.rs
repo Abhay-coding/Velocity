@@ -94,6 +94,24 @@ fn hex(value: &str) -> Option<Color> {
     Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
 }
 
+fn in_order(main: &Node, links: &[(String, String, String)]) -> Vec<String> {
+    let find = |id: &str| links.iter().find(|link| link.0 == id).map(|link| join("ppt/presentation.xml", &link.1));
+    main.child("sldIdLst").into_iter().flat_map(|list| &list.children)
+        .filter_map(|slide| find(slide.get("r:id")?)).take(2_000).collect()
+}
+
+/// The parts with the text of each slide and its notes, as people see them in PowerPoint.
+pub(crate) fn text_parts(zip: &mut Zip) -> Result<Vec<Vec<String>>> {
+    let main = Node::parse(&part(zip, "ppt/presentation.xml")?)?;
+    let links = relations(zip, "ppt/_rels/presentation.xml.rels");
+    Ok(in_order(main.child("presentation").context("No presentation")?, &links).into_iter().map(|slide| {
+        let (folder, name) = slide.rsplit_once('/').unwrap_or(("", &slide));
+        let notes = relations(zip, &format!("{folder}/_rels/{name}.rels")).into_iter()
+            .find(|link| link.2.ends_with("/notesSlide")).map(|link| join(&slide, &link.1));
+        std::iter::once(slide.clone()).chain(notes).collect()
+    }).collect())
+}
+
 impl Deck {
     pub fn open(file: File) -> Result<Self> {
         let mut zip = archive(file)?;
@@ -103,9 +121,7 @@ impl Deck {
         let side = |name, usual| size.and_then(|size| size.number(name)).filter(|side| (100_000. ..60_000_000.).contains(side)).unwrap_or(usual);
         let (width, height) = (side("cx", 12_192_000.), side("cy", 6_858_000.));
         let links = relations(&mut zip, "ppt/_rels/presentation.xml.rels");
-        let find = |id: &str| links.iter().find(|link| link.0 == id).map(|link| join("ppt/presentation.xml", &link.1));
-        let slides: Vec<String> = main.child("sldIdLst").into_iter().flat_map(|list| &list.children)
-            .filter_map(|slide| find(slide.get("r:id")?)).take(2_000).collect();
+        let slides = in_order(main, &links);
         ensure!(!slides.is_empty(), "No slides");
         let mut deck = Self { zip, width, height, slides, colors: HashMap::new(), fonts: ["Segoe UI".into(), "Segoe UI".into()], layers: HashMap::new() };
         let theme = links.iter().find(|link| link.2.ends_with("/theme")).map_or("ppt/theme/theme1.xml".into(), |link| join("ppt/presentation.xml", &link.1));

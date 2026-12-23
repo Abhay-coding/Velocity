@@ -200,8 +200,10 @@ fn table(input: &str, delimiter: u8, clipped: bool) -> Option<Content> {
     Some(Content::Tables { tables: Arc::new(vec![Table::new(String::new(), rows, true)]), clipped, note: String::new() })
 }
 
-pub(super) fn cell(value: &str) -> String {
-    value.chars().take(200).map(|ch| match ch {
+pub(super) fn cell(value: &str) -> String { clean(value, 200) }
+
+pub(super) fn clean(value: &str, letters: usize) -> String {
+    value.chars().take(letters).map(|ch| match ch {
         '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
         ch if ch.is_control() => ' ',
         ch => ch,

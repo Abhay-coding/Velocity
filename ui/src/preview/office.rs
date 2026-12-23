@@ -5,9 +5,9 @@ use std::{fs::File, io::{BufReader, Read}};
 use anyhow::{ensure, Result};
 use quick_xml::{events::{BytesStart, Event}, Reader};
 
-use super::{document::Answer, styled::{self, cell, escape}, Line, Table};
+use super::{document::Answer, styled::{self, cell, clean, escape}, Line, Table};
 
-pub(super) type Zip = zip::ZipArchive<BufReader<File>>;
+pub(crate) type Zip = zip::ZipArchive<BufReader<File>>;
 
 const PART: u64 = 64 * 1024 * 1024;
 const LINES: usize = 2_000;
@@ -15,27 +15,32 @@ const ROWS: usize = 1_000;
 const COLUMNS: usize = 60;
 const SHEETS: usize = 12;
 
-pub(super) fn archive(file: File) -> Result<Zip> {
+/// How much of a workbook to read.
+pub(crate) struct Limits { sheets: usize, rows: usize, letters: usize }
+const PREVIEW: Limits = Limits { sheets: SHEETS, rows: ROWS, letters: 200 };
+pub(crate) const SEARCH: Limits = Limits { sheets: 200, rows: 20_000, letters: 32_767 };
+
+pub(crate) fn archive(file: File) -> Result<Zip> {
     let zip = zip::ZipArchive::new(BufReader::new(file))?;
     ensure!(zip.len() <= 20_000, "Too many parts");
     Ok(zip)
 }
 
 /// A decompression bomb stops at the part limit.
-pub(super) fn part(zip: &mut Zip, name: &str) -> Result<Vec<u8>> {
+pub(crate) fn part(zip: &mut Zip, name: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     zip.by_name(name)?.take(PART + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= PART, "Document part exceeds the preview limit");
     Ok(bytes)
 }
 
-pub(super) fn attribute(tag: &BytesStart, name: &[u8]) -> Option<String> {
+pub(crate) fn attribute(tag: &BytesStart, name: &[u8]) -> Option<String> {
     tag.attributes().flatten().find(|item| item.key.local_name().as_ref() == name)
         .and_then(|item| String::from_utf8(item.value.into_owned()).ok())
         .map(|value| quick_xml::escape::unescape(&value).map(|value| value.into_owned()).unwrap_or(value))
 }
 
-pub(super) fn entity(entity: &quick_xml::events::BytesRef) -> String {
+pub(crate) fn entity(entity: &quick_xml::events::BytesRef) -> String {
     if let Ok(Some(ch)) = entity.resolve_char_ref() {
         return ch.into();
     }
@@ -208,7 +213,7 @@ fn column(reference: &str) -> Option<usize> {
     value.checked_sub(1)
 }
 
-pub(super) fn relations(zip: &mut Zip, name: &str) -> Vec<(String, String, String)> {
+pub(crate) fn relations(zip: &mut Zip, name: &str) -> Vec<(String, String, String)> {
     let Ok(xml) = part(zip, name) else { return Vec::new() };
     let mut reader = Reader::from_reader(xml.as_slice());
     let mut buffer = Vec::new();
@@ -232,7 +237,7 @@ pub(super) fn relations(zip: &mut Zip, name: &str) -> Vec<(String, String, Strin
     links
 }
 
-fn shared(xml: &[u8]) -> Vec<String> {
+fn shared(xml: &[u8], letters: usize) -> Vec<String> {
     let mut reader = Reader::from_reader(xml);
     let mut buffer = Vec::new();
     let (mut strings, mut value, mut reading) = (Vec::new(), String::new(), false);
@@ -240,9 +245,9 @@ fn shared(xml: &[u8]) -> Vec<String> {
         match event {
             Event::Start(tag) => match tag.local_name().as_ref() { b"si" => value.clear(), b"t" => reading = true, b"rPh" => reading = false, _ => {} },
             Event::Empty(tag) if tag.local_name().as_ref() == b"si" => strings.push(String::new()),
-            Event::Text(text) if reading && value.len() < 800 => value.push_str(&text.decode().unwrap_or_default()),
+            Event::Text(text) if reading && value.len() < letters * 4 => value.push_str(&text.decode().unwrap_or_default()),
             Event::GeneralRef(name) if reading => value.push_str(&entity(&name)),
-            Event::End(tag) => match tag.local_name().as_ref() { b"t" => reading = false, b"si" => strings.push(cell(&value)), _ => {} },
+            Event::End(tag) => match tag.local_name().as_ref() { b"t" => reading = false, b"si" => strings.push(clean(&value, letters)), _ => {} },
             Event::Eof => break,
             _ => {}
         }
@@ -253,9 +258,17 @@ fn shared(xml: &[u8]) -> Vec<String> {
 }
 
 pub(super) fn workbook(file: File) -> Result<Answer> {
-    let mut zip = archive(file)?;
-    let xml = part(&mut zip, "xl/workbook.xml")?;
-    let links = relations(&mut zip, "xl/_rels/workbook.xml.rels");
+    let mut tables = Vec::new();
+    let clipped = sheets(&mut archive(file)?, &PREVIEW, |name, rows| { tables.push(Table::new(name, rows, false)); true })?;
+    ensure!(!tables.is_empty(), "No worksheets");
+    Ok(Answer { tables, clipped, ..Answer::default() })
+}
+
+/// Gives each visible sheet to `each` in order until it returns false, and returns
+/// whether something was left out.
+pub(crate) fn sheets(zip: &mut Zip, limits: &Limits, mut each: impl FnMut(String, Vec<Vec<String>>) -> bool) -> Result<bool> {
+    let xml = part(zip, "xl/workbook.xml")?;
+    let links = relations(zip, "xl/_rels/workbook.xml.rels");
     let mut sheets = Vec::new();
     let mut reader = Reader::from_reader(xml.as_slice());
     let mut buffer = Vec::new();
@@ -273,21 +286,19 @@ pub(super) fn workbook(file: File) -> Result<Answer> {
         }
         buffer.clear();
     }
-    let strings = part(&mut zip, "xl/sharedStrings.xml").map(|xml| shared(&xml)).unwrap_or_default();
-    let formats = Formats::read(&part(&mut zip, "xl/styles.xml").unwrap_or_default());
-    let mut clipped = sheets.len() > SHEETS;
-    let mut tables = Vec::new();
-    for (name, target) in sheets.into_iter().take(SHEETS) {
-        let Ok(xml) = part(&mut zip, &format!("xl/{target}")) else { continue };
-        let (rows, more) = sheet(&xml, &strings, &formats);
+    let strings = part(zip, "xl/sharedStrings.xml").map(|xml| shared(&xml, limits.letters)).unwrap_or_default();
+    let formats = Formats::read(&part(zip, "xl/styles.xml").unwrap_or_default());
+    let mut clipped = sheets.len() > limits.sheets;
+    for (name, target) in sheets.into_iter().take(limits.sheets) {
+        let Ok(xml) = part(zip, &format!("xl/{target}")) else { continue };
+        let (rows, more) = sheet(&xml, &strings, &formats, limits);
         clipped |= more;
-        tables.push(Table::new(name, rows, false));
+        if !each(name, rows) { return Ok(true); }
     }
-    ensure!(!tables.is_empty(), "No worksheets");
-    Ok(Answer { tables, clipped, ..Answer::default() })
+    Ok(clipped)
 }
 
-fn sheet(xml: &[u8], strings: &[String], formats: &Formats) -> (Vec<Vec<String>>, bool) {
+fn sheet(xml: &[u8], strings: &[String], formats: &Formats, limits: &Limits) -> (Vec<Vec<String>>, bool) {
     let mut reader = Reader::from_reader(xml);
     let mut buffer = Vec::new();
     let mut rows = Vec::<Vec<String>>::new();
@@ -297,7 +308,7 @@ fn sheet(xml: &[u8], strings: &[String], formats: &Formats) -> (Vec<Vec<String>>
             Event::Start(tag) => match tag.local_name().as_ref() {
                 b"row" => {
                     let number = attribute(&tag, b"r").and_then(|row| row.parse::<usize>().ok()).unwrap_or(rows.len() + 1);
-                    if number > ROWS || rows.len() >= ROWS { return (rows, true); }
+                    if number > limits.rows || rows.len() >= limits.rows { return (rows, true); }
                     rows.resize(number.max(rows.len() + 1), Vec::new());
                     at = 0;
                 }
@@ -310,7 +321,7 @@ fn sheet(xml: &[u8], strings: &[String], formats: &Formats) -> (Vec<Vec<String>>
                 b"v" | b"t" => reading = true,
                 _ => {}
             },
-            Event::Text(text) if reading && value.len() < 800 => value.push_str(&text.decode().unwrap_or_default()),
+            Event::Text(text) if reading && value.len() < limits.letters * 4 => value.push_str(&text.decode().unwrap_or_default()),
             Event::GeneralRef(name) if reading => value.push_str(&entity(&name)),
             Event::End(tag) => match tag.local_name().as_ref() {
                 b"v" | b"t" => reading = false,
@@ -322,7 +333,7 @@ fn sheet(xml: &[u8], strings: &[String], formats: &Formats) -> (Vec<Vec<String>>
                                 "s" => value.parse::<usize>().ok().and_then(|index| strings.get(index)).cloned().unwrap_or_default(),
                                 "b" => if value == "1" { "TRUE".into() } else { "FALSE".into() },
                                 "" | "n" => formats.show(&value, style),
-                                _ => cell(&value),
+                                _ => clean(&value, limits.letters),
                             };
                         }
                     }
@@ -346,7 +357,7 @@ mod tests {
     fn sheets_keep_positions_dates_and_percentages() {
         let formats = Formats { styles: vec![0, 14, 9], custom: vec![] };
         let xml = br#"<sheetData><row r="2"><c r="B2" t="s"><v>1</v></c><c r="D2" s="1"><v>45000</v></c><c r="E2" s="2"><v>0.125</v></c></row><row r="99999999"><c><v>1</v></c></row></sheetData>"#;
-        let (rows, clipped) = sheet(xml, &["a".into(), "b".into()], &formats);
+        let (rows, clipped) = sheet(xml, &["a".into(), "b".into()], &formats, &PREVIEW);
         assert_eq!(rows, [vec![], vec![String::new(), "b".into(), String::new(), "2023-03-15".into(), "12.5%".into()]]);
         assert!(clipped, "Far rows must not allocate the space before them");
     }

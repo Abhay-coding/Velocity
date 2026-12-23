@@ -110,6 +110,10 @@ pub(super) async fn verify(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     ui_wait(ui, "the page of a PDF with that phrase", |ui| ui.get_result_summary() == "1 result"
         && ui.get_search_results().iter().all(|row| row.match_note.starts_with("Page 2 "))).await?;
     capture(ui, &output, "content-pdf").await?;
+    look(ui, "content:\"harbour tour\"").await?;
+    ui_wait(ui, "the slide with that phrase", |ui| ui.get_result_summary() == "1 result"
+        && ui.get_search_results().iter().all(|row| row.match_note.starts_with("Slide 2 "))).await?;
+    capture(ui, &output, "content-slide").await?;
     look(ui, "content:\"database migration\"").await?;
     ui_wait(ui, "no literal match", |ui| ui.get_result_summary() == "0 results").await?;
     on_ui(ui, |ui| ui.invoke_content_action(2, 0)).await?;

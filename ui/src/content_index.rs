@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use velocity_core::query_syntax::{tokenize, Operator};
 use velocity_native::FolderProvider;
 
-use crate::{folder_setup, preview::pdf_text::{PdfText, PAGE}, SearchBar};
+use crate::{folder_setup, preview::windows_text::WindowsText, SearchBar};
 
 mod extract;
 mod meaning;
@@ -44,8 +44,8 @@ const CLOSE_SHARE: f32 = 0.6;
 const MAX_CLOSE: usize = 50;
 /// What a file gains for having all the words of a request, in any order.
 const SAME_WORDS: f32 = 0.5;
-/// The most time to spend on one PDF.
-const PDF_LIMIT: Duration = Duration::from_secs(10);
+/// The most time Windows may spend on reading one file.
+const READ_LIMIT: Duration = Duration::from_secs(10);
 /// Changes are collected for this long between updates.
 const PAUSE: Duration = Duration::from_secs(8);
 
@@ -234,7 +234,7 @@ impl ContentIndex {
         };
         let mut builder = fresh();
         let mut left = waiting.len();
-        let mut pdf = PdfText::new(PDF_LIMIT);
+        let mut reader = WindowsText::new(READ_LIMIT);
         self.report(left, false, false);
         for (path, (modified, size)) in waiting {
             if self.stopped(run) { return; }
@@ -243,7 +243,7 @@ impl ContentIndex {
                 self.report(left, true, true);
                 return;
             }
-            match extract::text(&path, &mut pdf) {
+            match extract::text(&path, &mut reader) {
                 Ok(text) => builder.add(path, modified, size, &text),
                 Err(error) => {
                     tracing::debug!(%error, "Left a document out of the content index");
@@ -267,7 +267,7 @@ impl ContentIndex {
     fn learn(&self, run: u64) -> bool {
         let parts: Vec<_> = self.parts.read().unwrap().iter().filter(|part| part.meanings().is_none()).cloned().collect();
         let mut left: usize = parts.iter().map(|part| part.docs.len()).sum();
-        let mut pdf = PdfText::new(PDF_LIMIT);
+        let mut reader = WindowsText::new(READ_LIMIT);
         for part in parts {
             if self.memory() > MAX_MEMORY { return !self.settings().related; }
             let mut meanings = Meanings::default();
@@ -275,7 +275,7 @@ impl ContentIndex {
                 if self.stopped(run) || !self.settings().related { return true; }
                 if left.is_multiple_of(100) { self.report(left, false, false); }
                 left -= 1;
-                match part.live(index).then(|| extract::text(&doc.path, &mut pdf)) {
+                match part.live(index).then(|| extract::text(&doc.path, &mut reader)) {
                     Some(Ok(text)) => meanings.add(&segment::name(&doc.path), &text),
                     _ => meanings.skip(),
                 }
@@ -488,9 +488,9 @@ pub(crate) fn phrases(query: &str) -> Vec<String> {
 pub(crate) async fn excerpts(paths: Vec<PathBuf>, phrase: String, close: bool) -> Vec<(usize, PathBuf, String)> {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
-        let mut pdf = PdfText::new(Duration::from_secs(1));
+        let mut reader = WindowsText::new(Duration::from_secs(1));
         paths.into_iter().enumerate().take_while(|_| started.elapsed() < Duration::from_secs(2))
-            .filter_map(|(index, path)| excerpt(&path, &phrase, close, &mut pdf).map(|text| (index, path, text))).collect()
+            .filter_map(|(index, path)| excerpt(&path, &phrase, close, &mut reader).map(|text| (index, path, text))).collect()
     }).await.unwrap_or_default()
 }
 
@@ -593,20 +593,20 @@ fn matching(part: &Segment, wanted: &[String]) -> Vec<u32> {
     found
 }
 
-/// PDFs take a moment to read, so the ones just shown are kept while someone types.
+/// Files read by Windows take a moment, so the ones just shown are kept while someone types.
 static SHOWN: Mutex<Vec<(PathBuf, fs::Metadata, Arc<str>)>> = Mutex::new(Vec::new());
 const MAX_SHOWN: usize = 8 * 1024 * 1024;
 
-fn shown(path: &Path, pdf: &mut PdfText) -> Option<Arc<str>> {
-    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) {
-        return extract::text(path, pdf).ok().map(Arc::from);
+fn shown(path: &Path, reader: &mut WindowsText) -> Option<Arc<str>> {
+    if !extract::slow(path) {
+        return extract::text(path, reader).ok().map(Arc::from);
     }
     let now = fs::symlink_metadata(path).ok()?;
     let mut kept = SHOWN.lock().unwrap();
     kept.retain(|(name, then, _)| name != path || (then.len(), then.modified().ok()) == (now.len(), now.modified().ok()));
     if let Some((.., text)) = kept.iter().find(|item| item.0 == path) { return Some(text.clone()); }
     drop(kept);
-    let text: Arc<str> = extract::text(path, pdf).ok()?.into();
+    let text: Arc<str> = extract::text(path, reader).ok()?.into();
     let mut kept = SHOWN.lock().unwrap();
     kept.push((path.to_owned(), now, text.clone()));
     while kept.iter().map(|item| item.2.len()).sum::<usize>() > MAX_SHOWN { kept.remove(0); }
@@ -615,9 +615,9 @@ fn shown(path: &Path, pdf: &mut PdfText) -> Option<Arc<str>> {
 
 /// The first line that holds the phrase, read from the file as it is now. With `close`,
 /// a file without the phrase shows the line that is nearest in meaning.
-pub(crate) fn excerpt(path: &Path, text: &str, close: bool, pdf: &mut PdfText) -> Option<String> {
+pub(crate) fn excerpt(path: &Path, text: &str, close: bool, reader: &mut WindowsText) -> Option<String> {
     let wanted: Vec<_> = words(text).collect();
-    let body = shown(path, pdf)?;
+    let body = shown(path, reader)?;
     let exact = body.lines().enumerate().find(|(_, line)| {
         let line: Vec<_> = words(line).collect();
         line.windows(wanted.len().max(1)).any(|window| window.iter().zip(&wanted).enumerate().all(|(index, (left, right))| {
@@ -641,19 +641,20 @@ pub(crate) fn excerpt(path: &Path, text: &str, close: bool, pdf: &mut PdfText) -
         }
         None => return None,
     };
-    let place = if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) {
-        format!("page {}", 1 + body.lines().take(number + 1).map(|line| line.matches(PAGE).count()).sum::<usize>())
-    } else {
-        format!("line {}", number + 1)
+    let place = extract::place(path, &body, number);
+    let label = match (similar, place) {
+        (true, Some(place)) => format!("Similar, {place} · "),
+        (true, None) => "Similar · ".into(),
+        (false, Some(place)) => place[..1].to_uppercase() + &place[1..] + " · ",
+        (false, None) => String::new(),
     };
-    let label = if similar { format!("Similar, {place}") } else { place[..1].to_uppercase() + &place[1..] };
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = line.trim_start_matches(['-', '*', '#', '>', ' ']);
     let lower = line.to_lowercase();
     let at = wanted.first().and_then(|word| lower.find(word.as_str())).map_or(0, |at| lower[..at].chars().count());
     let from = at.saturating_sub(24);
     let piece: String = line.chars().skip(from).take(96).filter(|ch| !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
-    Some(format!("{label} · {}{piece}", if from > 0 { "…" } else { "" }))
+    Some(format!("{label}{}{piece}", if from > 0 { "…" } else { "" }))
 }
 
 #[cfg(test)]
@@ -777,12 +778,12 @@ mod tests {
     #[test]
     fn shows_the_line_that_matched() {
         let folder = tempfile::tempdir().unwrap();
-        let mut pdf = PdfText::new(Duration::ZERO);
+        let mut reader = WindowsText::new(Duration::ZERO);
         let path = folder.path().join("a.txt");
         fs::write(&path, "one\ntwo\nThe Payment terms are net 30").unwrap();
-        assert_eq!(excerpt(&path, "payment ter", false, &mut pdf).unwrap(), "Line 3 · The Payment terms are net 30");
-        assert!(excerpt(&path, "missing", false, &mut pdf).is_none());
-        assert_eq!(excerpt(&path, "invoice due", true, &mut pdf).unwrap(), "Similar, line 3 · The Payment terms are net 30");
+        assert_eq!(excerpt(&path, "payment ter", false, &mut reader).unwrap(), "Line 3 · The Payment terms are net 30");
+        assert!(excerpt(&path, "missing", false, &mut reader).is_none());
+        assert_eq!(excerpt(&path, "invoice due", true, &mut reader).unwrap(), "Similar, line 3 · The Payment terms are net 30");
     }
 
     #[test]
@@ -873,18 +874,40 @@ mod tests {
         fs::write(at("b.pdf"), b"%PDF-1.7\nnot really").unwrap();
         fs::write(at("c.pdf"), b"").unwrap();
         fs::write(at("Größe 東京.PDF"), pdf(&["Second file"])).unwrap();
-        let mut reader = PdfText::new(Duration::from_secs(5));
+        let mut reader = WindowsText::new(Duration::from_secs(5));
         assert!(extract::text(&at("b.pdf"), &mut reader).is_err());
         assert!(extract::text(&at("c.pdf"), &mut reader).is_err());
         assert!(extract::text(&at("missing.pdf"), &mut reader).is_err());
         let text = extract::text(&at("a.pdf"), &mut reader).unwrap();
-        assert!(text.contains("Minutes of the meeting.") && text.matches(PAGE).count() == 2, "{text:?}");
+        assert!(text.contains("Minutes of the meeting.") && text.matches('\x0c').count() == 2, "{text:?}");
         assert_eq!(extract::text(&at("Größe 東京.PDF"), &mut reader).unwrap().trim(), "Second file");
         assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 3 · The payment terms are net 30.");
         assert_eq!(excerpt(&at("a.pdf"), "pay the bill", true, &mut reader).unwrap(), "Similar, page 3 · The payment terms are net 30.");
+        // Word often saved RTF with a .doc name. Accents arrive intact.
+        fs::write(at("d.doc"), br"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}\f0 Gr\'f6\'dfe\par The payment terms are net 30.\par}").unwrap();
+        assert_eq!(extract::text(&at("d.doc"), &mut reader).unwrap(), "Größe\nThe payment terms are net 30.\n\n");
+        assert_eq!(excerpt(&at("d.doc"), "payment terms", false, &mut reader).unwrap(), "The payment terms are net 30.");
+        for (name, body) in [("e.ppt", &b"PK\x03\x04 not old"[..]), ("f.xls", b""), ("g.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 damaged")] {
+            fs::write(at(name), body).unwrap();
+            assert!(extract::text(&at(name), &mut reader).is_err(), "{name}");
+        }
         // A changed file is read again.
         fs::write(at("a.pdf"), pdf(&["Payment terms are now net 60 days."])).unwrap();
         assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 1 · Payment terms are now net 60 days.");
+    }
+
+    /// Prints where `VELOCITY_TEXT_PHRASE` is in each file of the folder `VELOCITY_TEXT_TRIAL`.
+    #[test]
+    #[ignore = "needs a built app and a folder of documents"]
+    fn reads_a_folder() {
+        let Some(folder) = std::env::var_os("VELOCITY_TEXT_TRIAL") else { return };
+        let phrase = std::env::var("VELOCITY_TEXT_PHRASE").unwrap_or_default();
+        let mut reader = WindowsText::new(READ_LIMIT);
+        for file in fs::read_dir(folder).unwrap().flatten() {
+            let started = std::time::Instant::now();
+            let letters = extract::text(&file.path(), &mut reader).map(|text| text.chars().count());
+            println!("{:<16} {:>6.1} ms {letters:?} {:?}", file.file_name().to_string_lossy(), started.elapsed().as_secs_f64() * 1e3, excerpt(&file.path(), &phrase, false, &mut reader));
+        }
     }
 
     /// cargo test --release -p velocity-ui measure_content -- --ignored --nocapture
