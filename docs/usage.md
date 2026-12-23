@@ -150,7 +150,9 @@ The usual keys work in the file list:
 | Go back | <kbd>Backspace</kbd> or <kbd>Alt</kbd> + <kbd>←</kbd> |
 | Jump to a name | Start typing it |
 
-The bar above the files has the same actions, followed by Sort, View, Split and Preview. Files cut or copied in File Explorer paste in Velocity, and the other way around. Pasting never replaces a file: a copy with the same name gets a number. Undo covers copied and moved files, renames and new folders. It does not cover moved or copied folders, or items in the Recycle Bin, which you restore from there. A folder can only be moved within the same drive.
+The bar above the files has the same actions, followed by Sort, View, Split and Preview. Files cut or copied in File Explorer paste in Velocity, and the other way around. If a name is taken, Velocity asks before anything changes.
+
+[Transfers, drag and drop, batch rename, tags, favorites and the custom toolbar](file-management.md)
 
 In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
 
@@ -172,27 +174,27 @@ Search and folder tabs share one window. Select a folder result and press <kbd>E
 
 Choose **Compact** for a smaller search window. **Expand** restores the previous size. Opening a folder also restores the full window. This mode is separate from the optional app launcher that uses queries starting with `>`.
 
-Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 10,000 listed items show a partial-listing status.
+Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 100,000 items show a partial-listing status.
 
 Use the breadcrumbs or Back, Forward, and Up to navigate. <kbd>Ctrl</kbd> + <kbd>L</kbd> edits the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> opens the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches tabs, and <kbd>Ctrl</kbd> + <kbd>W</kbd> closes the current tab. <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> reopens a closed tab. From **Tabs**, you can reorder, duplicate, detach, or open an indexed search tab.
 
-Choose **Filter** or press <kbd>Ctrl</kbd> + <kbd>F</kbd> to enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 100,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
+Choose **Filter** or press <kbd>Ctrl</kbd> + <kbd>F</kbd> to enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 500,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
 
 Choose **Split** for two independent locations and <kbd>F6</kbd> to switch between them. **Show in other pane** selects the current result in its containing folder while keeping the search or folder view you started from.
 
-Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. After restarting Velocity, choose **Browse**, open **Workspaces** and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
+Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. The tabs of the last session reopen by themselves. To open a saved workspace, choose **Browse**, open **Workspaces** and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
 
 ### Commands and file selection
 
-Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change an action’s binding. Velocity rejects chords already in use or reserved for navigation.
+Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change or remove an action’s binding. Velocity rejects chords already in use or reserved for navigation.
 
 Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open the file menu. **F2**, **Delete**, **Ctrl+C**, **Ctrl+X** and **Ctrl+Z** also work on a focused result. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too. In a folder, hold <kbd>Ctrl</kbd> with the arrow keys to move without losing the marked items.
 
 ### Folder views and places
 
-Use **View** to switch between Details, Grid, Compact, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. Grid loads supported local image thumbnails as they come into view and keeps an icon for offline files. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
+Use **View** to switch between Details, List, Grid, Thumbnails, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. Grid loads supported local image thumbnails as they come into view and keeps an icon for offline files. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
 
-The **Places** sidebar brings together Home, Downloads, your pinned folders, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Recycle Bin entries are read-only. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
+The **Places** sidebar brings together Home, Downloads, your favorites, your tags, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
 
 [Windows workspace validation and benchmark results](benchmarks/2026-12-07-phase-7-workspace.md)
 

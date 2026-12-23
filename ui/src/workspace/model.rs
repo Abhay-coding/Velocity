@@ -16,7 +16,10 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
-const MAX_ITEMS: usize = 10_000;
+/// More rows than this are cut off, and the pane says so.
+const MAX_ITEMS: usize = 100_000;
+/// A filter over subfolders stops looking after this many items.
+const MAX_SCAN: usize = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReadKey {
@@ -951,7 +954,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             scanned += 1;
-            if entries.len() == MAX_ITEMS || scanned > 100_000 {
+            if entries.len() == MAX_ITEMS || scanned > MAX_SCAN {
                 partial = true;
                 break 'scan;
             }

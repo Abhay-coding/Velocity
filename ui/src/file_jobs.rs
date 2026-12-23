@@ -247,7 +247,23 @@ pub(crate) struct TransferControl<'a> {
     pub problems: Option<&'a Mutex<Vec<Problem>>>,
     /// Moves a file out of the way before another one takes its name.
     pub set_aside: fn(&Path, Identity, &AtomicBool) -> Result<()>,
+    /// Lets the files of one job share their working folder. Making one for each of thousands is slow.
+    pub staging: Option<&'a Staging>,
 }
+
+/// The working folder of a job, with the folder it lies in.
+#[derive(Default)]
+pub(crate) struct Staging(Mutex<Option<(PathBuf, tempfile::TempDir)>>);
+
+impl Staging {
+    fn take(&self, folder: &Path) -> Option<tempfile::TempDir> {
+        let (place, staging) = self.0.lock().unwrap().take()?;
+        (place == folder).then_some(staging)
+    }
+}
+
+/// Working folders for undone files, one in each folder.
+type Parking = std::collections::HashMap<PathBuf, std::sync::Arc<tempfile::TempDir>>;
 
 impl<'a> TransferControl<'a> {
     pub(crate) fn new(cancel: &'a AtomicBool) -> Self {
@@ -259,6 +275,7 @@ impl<'a> TransferControl<'a> {
             progress: None,
             problems: None,
             set_aside: |path, identity, cancel| recycle_verified(path, Some(identity), cancel),
+            staging: None,
         }
     }
 
@@ -507,7 +524,7 @@ pub(crate) struct Receipt {
     destination: PathBuf,
     transfer: Transfer,
     fingerprint: Identity,
-    saved: Option<tempfile::TempDir>,
+    saved: Option<std::sync::Arc<tempfile::TempDir>>,
     undone: bool,
     new_folder: bool,
 }
@@ -603,15 +620,20 @@ pub(crate) fn transfer_with_options(
     };
     let fingerprint = match transfer {
         Transfer::Copy => {
-            let staging = tempfile::Builder::new()
-                .prefix(".velocity-copy-")
-                .tempdir_in(folder)?;
+            let staging = match control.staging.and_then(|shared| shared.take(folder)) {
+                Some(staging) => staging,
+                None => tempfile::Builder::new().prefix(".velocity-copy-").tempdir_in(folder)?,
+            };
             let item = staging.path().join("item");
             copy_entry(source, &item, folder, control, &mut Manifest::new(), 0)?;
             control.check()?;
             let output_identity = file_identity(&item)?;
             make_room()?;
             publish(&item, &destination)?;
+            // Only an empty folder goes to the next file. After an error it is removed with its content.
+            if let Some(shared) = control.staging {
+                *shared.0.lock().unwrap() = Some((folder.to_owned(), staging));
+            }
             output_identity
         }
         Transfer::Move => {
@@ -779,6 +801,11 @@ impl Receipt {
     }
 
     pub(crate) fn toggle(&mut self) -> Result<()> {
+        self.toggle_with(&mut Parking::new())
+    }
+
+    /// Items that are undone together share the folders in `parking`.
+    pub(crate) fn toggle_with(&mut self, parking: &mut Parking) -> Result<()> {
         if self.new_folder {
             return self.toggle_folder();
         }
@@ -787,18 +814,17 @@ impl Receipt {
             (Transfer::Move, false) => (&self.destination, &self.source),
             (Transfer::Move, true) => (&self.source, &self.destination),
             (Transfer::Copy, undone) => {
-                if self.saved.is_none() {
-                    self.saved = Some(
-                        tempfile::Builder::new()
-                            .prefix(".velocity-undo-")
-                            .tempdir_in(
-                                self.destination
-                                    .parent()
-                                    .context("Destination has no parent")?,
-                            )?,
-                    );
-                }
-                parked = self.saved.as_ref().unwrap().path().join("item");
+                let folder = self.destination.parent().context("Destination has no parent")?;
+                let place = match (&self.saved, parking.get(folder)) {
+                    (Some(place), _) | (None, Some(place)) => place.clone(),
+                    (None, None) => {
+                        let place = std::sync::Arc::new(tempfile::Builder::new().prefix(".velocity-undo-").tempdir_in(folder)?);
+                        parking.insert(folder.to_owned(), place.clone());
+                        place
+                    }
+                };
+                parked = place.path().join(self.destination.file_name().context("The file has no name")?);
+                self.saved = Some(place);
                 if undone {
                     (&parked, &self.destination)
                 } else {
@@ -1453,7 +1479,7 @@ impl OrganizePlan {
             Identity::read(directories.last().context("Missing destination folder")?)?.volume;
         let mut files = Vec::new();
         let mut output_names = std::collections::HashSet::new();
-        for path in paths.into_iter().take(10_000) {
+        for path in paths {
             let Some(name) = path.file_name().and_then(OsStr::to_str) else {
                 continue;
             };
@@ -1706,4 +1732,96 @@ mod plan_tests {
         assert_eq!(fs::read(PathBuf::from(format!(r"\\?\{}", to.display())).join(copied).join("deep.txt")).unwrap(), b"deep");
     }
 
+    #[test]
+    fn files_of_one_job_share_working_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        for name in ["a.txt", "b.txt", "locked.txt", "c.txt"] {
+            fs::write(from.join(name), name).unwrap();
+        }
+        let hidden = || fs::read_dir(&to).unwrap().flatten().filter(|item| item.file_name().to_string_lossy().starts_with(".velocity-")).count();
+        let cancel = AtomicBool::new(false);
+        let staging = Staging::default();
+        let control = TransferControl { staging: Some(&staging), ..TransferControl::new(&cancel) };
+        let lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(from.join("locked.txt")).unwrap()
+        };
+        let mut receipts = Vec::new();
+        for name in ["a.txt", "b.txt", "locked.txt", "c.txt"] {
+            match transfer_with_options(&from.join(name), &to, Transfer::Copy, Conflict::Skip, &control) {
+                Ok(done) => receipts.push(done.unwrap().1.unwrap()),
+                Err(_) => assert_eq!(name, "locked.txt"),
+            }
+            assert!(hidden() <= 1);
+        }
+        drop((staging, lock));
+        assert_eq!((receipts.len(), hidden()), (3, 0));
+
+        let mut parking = Parking::new();
+        receipts.iter_mut().for_each(|receipt| receipt.toggle_with(&mut parking).unwrap());
+        assert_eq!((hidden(), fs::read_dir(&to).unwrap().count()), (1, 1));
+        receipts.iter_mut().for_each(|receipt| receipt.toggle().unwrap());
+        assert_eq!(fs::read(to.join("b.txt")).unwrap(), b"b.txt");
+        drop((receipts, parking));
+        assert_eq!((hidden(), fs::read_dir(&to).unwrap().count()), (0, 3));
+    }
+
+    /// Runs a Windows tool that a test depends on.
+    fn tool(name: &str, args: &[&OsStr]) -> bool {
+        std::process::Command::new(name).args(args).output().is_ok_and(|output| output.status.success())
+    }
+
+    #[test]
+    fn a_folder_without_access_is_reported_and_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        fs::create_dir_all(from.join("locked")).unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(from.join("open.txt"), "open").unwrap();
+        fs::write(from.join("locked/secret.txt"), "secret").unwrap();
+        let locked = from.join("locked");
+        assert!(tool("icacls", &[locked.as_os_str(), "/deny".as_ref(), "*S-1-1-0:(RD)".as_ref()]));
+        let cancel = AtomicBool::new(false);
+        let problems = Mutex::new(Vec::new());
+        let control = TransferControl { set_aside: aside, problems: Some(&problems), ..TransferControl::new(&cancel) };
+        let result = transfer_with_options(&from, &to, Transfer::Copy, Conflict::Skip, &control);
+        assert!(tool("icacls", &[locked.as_os_str(), "/remove:d".as_ref(), "*S-1-1-0".as_ref()]));
+        result.unwrap();
+        let problems = problems.lock().unwrap();
+        assert!(problems.iter().any(|problem| problem.source.ends_with("locked")), "{problems:?}");
+        assert_eq!(fs::read(to.join("from/open.txt")).unwrap(), b"open");
+        assert_eq!(fs::read(from.join("locked/secret.txt")).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn a_drive_that_goes_away_loses_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (disk, here) = (root.path().join("disk"), root.path().join("here"));
+        fs::create_dir_all(disk.join("album")).unwrap();
+        fs::create_dir(&here).unwrap();
+        fs::write(disk.join("album/one.txt"), "one").unwrap();
+        fs::write(here.join("mine.txt"), "mine").unwrap();
+        let letter = (b'G'..=b'Y').rev().map(|letter| format!("{}:", char::from(letter))).find(|drive| !Path::new(&format!("{drive}\\")).exists());
+        let Some(drive) = letter.filter(|drive| tool("subst", &[drive.as_ref(), disk.as_os_str()])) else {
+            println!("Skipped. No drive letter is free");
+            return;
+        };
+        let away = PathBuf::from(format!("{drive}\\"));
+        let cancel = AtomicBool::new(false);
+        let control = TransferControl { set_aside: aside, ..TransferControl::new(&cancel) };
+        let copied = transfer_with_options(&away.join("album"), &here, Transfer::Copy, Conflict::Skip, &control).is_ok();
+        assert!(tool("subst", &[drive.as_ref(), "/D".as_ref()]));
+        let from_lost = transfer_with_options(&away.join("album"), &here, Transfer::Move, Conflict::KeepBoth, &control);
+        let to_lost = transfer_with_options(&here.join("mine.txt"), &away, Transfer::Move, Conflict::Skip, &control);
+        assert!(copied && from_lost.is_err() && to_lost.is_err());
+        assert_eq!(fs::read(disk.join("album/one.txt")).unwrap(), b"one");
+        assert_eq!(fs::read(here.join("mine.txt")).unwrap(), b"mine");
+        // Neither attempt leaves a half-finished copy behind.
+        let mut names: Vec<_> = fs::read_dir(&here).unwrap().map(|item| item.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["album", "mine.txt"]);
+    }
 }

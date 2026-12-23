@@ -247,6 +247,11 @@ impl Browser {
 
     /// Called after the event loop ends.
     pub(crate) fn stop_transfers(&self) {
+        // Undone copies wait in hidden folders, which go away with the history.
+        if let Ok(mut history) = self.services.transfers.history.try_lock() {
+            history.undo.clear();
+            history.redo.clear();
+        }
         self.services.transfers.queue.shut_down();
     }
 
@@ -735,11 +740,12 @@ impl Browser {
             return;
         };
         match clipboard::get() {
-            Some((paths, cut)) => {
+            Ok(Some((paths, cut))) => {
                 let kind = if cut.is_some() { Kind::Move } else { Kind::Copy };
                 self.start_transfer(ui, paths, folder, kind, policy, cut);
             }
-            None => ui.set_action_notice("The clipboard contains no files".into()),
+            Ok(None) => ui.set_action_notice("The clipboard contains no files".into()),
+            Err(_) => ui.set_action_notice("Another app is using the clipboard. Try to paste again".into()),
         }
     }
 
@@ -776,11 +782,12 @@ impl Browser {
             let mut changed = Vec::new();
             let mut unchanged = Vec::new();
             let mut errors = Vec::new();
+            let mut parking = Default::default();
             if let Some(mut operation) = entries.pop() {
                 while let Some(mut receipt) = operation.pop() {
                     if cancel.load(Ordering::Acquire) {
                         unchanged.push(receipt);
-                    } else if let Err(error) = receipt.toggle() {
+                    } else if let Err(error) = receipt.toggle_with(&mut parking) {
                         errors.push(format!("{error:#}"));
                         unchanged.push(receipt);
                     } else {

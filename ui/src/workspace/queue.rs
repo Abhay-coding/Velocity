@@ -348,7 +348,9 @@ impl Queue {
             return Finished { id, message: String::new(), folders: vec![], arrived: vec![], moved: vec![], receipts: vec![], ended: false };
         };
         let problems = Mutex::new(Vec::new());
+        let staging = file_jobs::Staging::default();
         let control = TransferControl {
+            staging: Some(&staging),
             pause: Some(&paused),
             verify,
             progress: Some(&progress),
@@ -453,6 +455,8 @@ impl Queue {
             }
             self.edit(id, |job| job.left = job.left.saturating_sub(1));
         }
+        // Gone before the job counts as finished, also when the app is closing.
+        drop(staging);
         self.close(id, &problems, &mut outcome);
         outcome
     }

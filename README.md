@@ -61,7 +61,7 @@ Read PDFs, slides, Office files, code and archives, look closely at photos, and 
 
 [![Two folders open side by side](docs/screenshots/split-panes.png)](docs/screenshots/split-panes.png)
 
-Open folders in tabs, split a tab into two panes, and copy or move files between them. Collect files from different places on the Shelf, then save the workspace to return to it later.
+Open folders in tabs, split a tab into two panes, and copy or move files between them. Collect files from different places on the Shelf, then save the workspace to return to it later. [See how transfers, tags, batch rename and the Recycle Bin work](docs/file-management.md).
 
 ### Looks right in dark and light
 

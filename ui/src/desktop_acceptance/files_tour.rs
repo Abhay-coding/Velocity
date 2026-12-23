@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, CommandState, CopyFinder, FileCommand, FileDesk, PlaceDesk, SearchBar, TagDesk};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PlaceDesk, SearchBar, TagDesk};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -447,6 +447,190 @@ impl Tour<'_> {
         self.shot("tag-view").await
     }
 
+    async fn toolbar(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("Brief.txt"), "brief")?;
+        self.go(folder.clone()).await?;
+        self.pick("Brief.txt").await?;
+        self.shot("toolbar-default").await?;
+        on_ui(self.ui, |ui| command(&ui, "Customize toolbar")).await?;
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<BarDesk>();
+            desk.invoke_add("tags".into());
+            desk.invoke_add("terminal".into());
+            // Terminal moves to the front, and the first divider goes.
+            for index in (1..desk.get_items().row_count()).rev() {
+                desk.invoke_change(index as i32, 0);
+            }
+            desk.invoke_change(2, 2);
+        })
+        .await?;
+        self.shot("toolbar-customize").await?;
+        let ids = on_ui(self.ui, |ui| ui.global::<BarDesk>().get_items().iter().map(|item| item.id.to_string()).collect::<Vec<_>>()).await?;
+        ensure(ids[..3] == ["terminal", "new_folder", "cut"] && ids.last().is_some_and(|id| id == "tags"), &format!("Toolbar: {ids:?}"))?;
+        on_ui(self.ui, |ui| ui.global::<BarDesk>().set_open(false)).await?;
+        self.shot("toolbar-custom").await?;
+        // A narrow window keeps the first commands as icons.
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(620., 620.))).await?;
+        self.shot("toolbar-narrow").await?;
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(1180., 760.))).await?;
+
+        // A new key for an everyday command works at once, and the old one stops.
+        on_ui(self.ui, |ui| {
+            command(&ui, "Keyboard shortcuts");
+            let palette = ui.global::<CommandState>();
+            palette.set_query("New folder".into());
+            palette.invoke_filter("New folder".into());
+        })
+        .await?;
+        self.shot("shortcut-list").await?;
+        on_ui(self.ui, |ui| ui.global::<CommandState>().invoke_choose(0)).await?;
+        self.shot("shortcut-capture").await?;
+        let (old, new) = on_ui(self.ui, |ui| {
+            let palette = ui.global::<CommandState>();
+            palette.invoke_key_input(slint::platform::Key::F7.into(), false, false, false, false);
+            let old = palette.invoke_key_input("N".into(), true, false, true, false);
+            (old, palette.invoke_key_input(slint::platform::Key::F7.into(), false, false, false, false))
+        })
+        .await?;
+        ensure(!old && new, "The new shortcut was not used")?;
+        until("the new folder", || folder.join("New folder").is_dir()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_finish_rename(false);
+            ui.global::<BarDesk>().invoke_reset();
+            command(&ui, "Keyboard shortcuts");
+            let palette = ui.global::<CommandState>();
+            palette.set_query("Restore all".into());
+            palette.invoke_filter("Restore all".into());
+            palette.invoke_choose(0);
+            palette.set_open(false);
+        })
+        .await?;
+        let back = on_ui(self.ui, |ui| ui.global::<BarDesk>().get_items().row_count()).await?;
+        ensure(back == 14, "The default toolbar did not come back")
+    }
+
+    /// Waits for something in the window and returns how long it took, and the longest time the window was busy.
+    async fn timed(&self, what: &str, ready: impl Fn(&SearchBar) -> bool + Clone + Send + 'static) -> VelocityResult<(Duration, Duration)> {
+        let (started, mut slowest) = (Instant::now(), Duration::ZERO);
+        loop {
+            let (asked, ready) = (Instant::now(), ready.clone());
+            let done = on_ui(self.ui, move |ui| ready(&ui)).await?;
+            slowest = slowest.max(asked.elapsed());
+            if done {
+                return Ok((started.elapsed(), slowest));
+            }
+            ensure(started.elapsed() < Duration::from_secs(60), &format!("Waited too long for {what}"))?;
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn large_folder(&self) -> VelocityResult<()> {
+        const FILES: usize = 30_000;
+        const SOME: usize = 3_000;
+        let (many, target) = (self.root.join("Thirty thousand"), self.root.join("Copies"));
+        std::fs::create_dir_all(&many)?;
+        std::fs::create_dir_all(&target)?;
+        for number in 0..FILES {
+            std::fs::write(many.join(format!("Record {number:05}.txt")), "x")?;
+        }
+        let place = many.to_string_lossy().into_owned();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        let opened = self.timed("the large folder", |ui| ui.get_first().rows.row_count() == FILES && !ui.get_first().loading).await?;
+        println!("{FILES} files: opened in {:?}, longest wait for the window {:?}", opened.0, opened.1);
+        let started = Instant::now();
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::SelectAll)).await?;
+        println!("{FILES} files: selected in {:?}", started.elapsed());
+        self.shot("large-folder").await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_filter("2999".into(), false)).await?;
+        let filtered = self.timed("the filter", |ui| ui.get_first().rows.row_count() == 13 && !ui.get_first().loading).await?;
+        println!("{FILES} files: filtered in {:?}, longest wait {:?}", filtered.0, filtered.1);
+
+        // Thousands of files are copied and then taken back with one undo.
+        for number in SOME..FILES {
+            std::fs::remove_file(many.join(format!("Record {number:05}.txt")))?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_clear_filter()).await?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        self.timed("the shorter list", |ui| ui.get_first().rows.row_count() == SOME && !ui.get_first().loading).await?;
+        // Copied to the other pane, so the clipboard of the user stays as it is.
+        on_ui(self.ui, |ui| {
+            ui.invoke_toggle_split();
+            ui.invoke_activate_pane(1);
+        })
+        .await?;
+        self.go(target.clone()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_activate_pane(0);
+            ui.invoke_file_command(FileCommand::SelectAll);
+            ui.invoke_transfer_selection(false, false);
+        })
+        .await?;
+        let count = |folder: &Path| std::fs::read_dir(folder).map_or(0, |items| items.flatten().filter(|item| !item.file_name().to_string_lossy().starts_with(".velocity-")).count());
+        let (started, mut slowest) = (Instant::now(), Duration::ZERO);
+        while count(&target) < SOME || on_ui(self.ui, |ui| ui.global::<FileDesk>().get_job_running()).await? {
+            let asked = Instant::now();
+            on_ui(self.ui, |ui| ui.get_active_tab()).await?;
+            slowest = slowest.max(asked.elapsed());
+            if started.elapsed() > Duration::from_secs(60) {
+                let notice = on_ui(self.ui, |ui| ui.get_action_notice().to_string()).await?;
+                return Err(failure(&format!("{} of {SOME} copied. {notice}", count(&target))));
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        println!("{SOME} files: copied in {:?}, longest wait {slowest:?}", started.elapsed());
+        self.shot("thousands-copied").await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        let undone = Instant::now();
+        while count(&target) > 0 {
+            ensure(undone.elapsed() < Duration::from_secs(70), &format!("{} left after undo", count(&target)))?;
+            sleep(Duration::from_millis(20)).await;
+        }
+        println!("{SOME} files: undone in {:?}", undone.elapsed());
+        ensure(count(&many) == SOME, "The originals changed")
+    }
+
+    async fn hard_places(&self) -> VelocityResult<()> {
+        let tool = |name: &str, args: &[&std::ffi::OsStr]| std::process::Command::new(name).args(args).output().is_ok_and(|output| output.status.success());
+        let locked = self.root.join("No access");
+        std::fs::create_dir_all(&locked)?;
+        ensure(tool("icacls", &[locked.as_os_str(), "/deny".as_ref(), "*S-1-1-0:(RD)".as_ref()]), "Could not deny access")?;
+        let place = locked.to_string_lossy().into_owned();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        let shown = ui_wait(self.ui, "the refusal", |ui| ui.get_first().problem.contains("denied")).await;
+        let picture = self.shot("no-access").await;
+        ensure(tool("icacls", &[locked.as_os_str(), "/remove:d".as_ref(), "*S-1-1-0".as_ref()]), "Could not restore access")?;
+        shown?;
+        picture?;
+
+        let disk = self.root.join("Travel drive");
+        std::fs::create_dir_all(&disk)?;
+        std::fs::write(disk.join("Itinerary.txt"), "plan")?;
+        let drive = (b'G'..=b'Y')
+            .rev()
+            .map(|letter| format!("{}:", char::from(letter)))
+            .find(|drive| !Path::new(&format!("{drive}\\")).exists())
+            .ok_or_else(|| failure("No drive letter is free"))?;
+        ensure(tool("subst", &[drive.as_ref(), disk.as_os_str()]), "Could not add a drive")?;
+        let opened = async {
+            self.go(PathBuf::from(format!("{drive}\\"))).await?;
+            self.pick("Itinerary.txt").await
+        }
+        .await;
+        ensure(tool("subst", &[drive.as_ref(), "/D".as_ref()]), "Could not remove the drive")?;
+        opened?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        ui_wait(self.ui, "the lost drive", |ui| !ui.get_first().problem.is_empty()).await?;
+        self.shot("lost-drive").await?;
+        // Deleting what is still listed fails with a message, and the window keeps working.
+        on_ui(self.ui, |ui| ui.invoke_recycle_selection()).await?;
+        sleep(Duration::from_millis(600)).await;
+        ensure(disk.join("Itinerary.txt").exists(), "A file on a lost drive changed")?;
+        self.go(disk.clone()).await?;
+        self.pick("Itinerary.txt").await
+    }
+
     async fn favorites(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
         std::fs::create_dir_all(folder.join("Contracts"))?;
@@ -541,6 +725,9 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(identical_files);
     stage!(tags);
     stage!(favorites);
+    stage!(toolbar);
+    stage!(hard_places);
+    stage!(large_folder);
     if only.contains("leave_session") {
         tour.leave_session().await?;
     }
