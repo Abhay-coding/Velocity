@@ -38,6 +38,8 @@ pub(crate) enum Action {
     Reveal,
     FolderSize,
     FindCopies,
+    Tags,
+    Favorite,
     AddToShelf,
     Shelf,
     Downloads,
@@ -46,7 +48,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 31] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -68,6 +70,8 @@ impl Action {
         Self::Reveal,
         Self::FolderSize,
         Self::FindCopies,
+        Self::Tags,
+        Self::Favorite,
         Self::AddToShelf,
         Self::Shelf,
         Self::Downloads,
@@ -104,6 +108,8 @@ impl Action {
             Self::Reveal => "Show in other pane",
             Self::FolderSize => "Calculate folder size",
             Self::FindCopies => "Find identical files",
+            Self::Tags => "Edit tags",
+            Self::Favorite => "Add or remove favorite",
             Self::AddToShelf => "Add to Shelf",
             Self::Shelf => "Open Shelf",
             Self::Downloads => "Downloads reminders",
@@ -122,6 +128,7 @@ impl Action {
             Self::CopyPath => "Ctrl+Shift+C",
             Self::CopyName => "Alt+C",
             Self::OpenContaining => "Alt+O",
+            Self::Tags => "Alt+T",
             Self::NewTab => "Ctrl+T",
             Self::CloseTab => "Ctrl+W",
             Self::ReopenTab => "Ctrl+Shift+T",
@@ -279,6 +286,8 @@ impl Context {
         match action {
             Action::Terminal | Action::PowerShell | Action::FindCopies => self.local_folder,
             Action::Notepad => self.editable_file,
+            Action::Tags => self.workspace && self.files,
+            Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,
             Action::SwitchPane => self.split,

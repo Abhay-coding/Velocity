@@ -47,7 +47,7 @@ export global CopyFinder {
     callback dismissed();
 }
 
-component Field inherits UiverseInputSurface {
+export component Field inherits UiverseInputSurface {
     in-out property <string> text;
     in property <string> hint;
     in property <string> name;
@@ -75,11 +75,11 @@ component Field inherits UiverseInputSurface {
     }
 }
 
-component Label inherits Text {
+export component Label inherits Text {
     color: Theme.muted; font-size: 11px * Theme.text-scale; overflow: elide;
 }
 
-component Sheet inherits Rectangle {
+export component Sheet inherits Rectangle {
     in property <string> title;
     in property <length> wanted-width: 780px;
     in property <length> wanted-height: 560px;

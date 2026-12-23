@@ -18,6 +18,8 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 export { FileDesk, TransferRow } from "files.slint";
+import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
+export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { RenameField, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
@@ -502,6 +504,8 @@ export component SearchBar inherits VelocityWindow {
     callback refresh-workspaces <=> shell.refresh-workspaces;
     callback index-published <=> shell.index-published;
     callback return-to-search <=> shell.return-to-search;
+    in-out property <bool> reopen-tabs <=> shell.reopen-tabs;
+    callback reopen-tabs-changed <=> shell.reopen-tabs-changed;
     callback mark-row <=> shell.mark-row;
     callback pick-row <=> shell.pick-row;
     callback file-command <=> shell.file-command;
@@ -2261,6 +2265,14 @@ export component SearchBar inherits VelocityWindow {
             file-menu-open = false;
             if browsing { root.focus-list(); run-context(i); } else { result-keys.focus(); run-result-menu(i); }
         }
+    }
+    if PlaceDesk.menu >= 0: PlaceMenu {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if TagDesk.open: TagSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
     }
     CommandPalette { width: root.width; height: root.height; }
 }

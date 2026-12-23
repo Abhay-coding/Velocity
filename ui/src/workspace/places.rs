@@ -25,12 +25,15 @@ pub(super) enum Destination {
     Folder(PathBuf),
     Computer,
     Shell(OsString),
+    Tag(u32),
 }
 
 #[derive(Clone)]
 pub(super) struct Place {
     pub name: String,
     pub glyph: String,
+    /// Of a tag.
+    pub color: i32,
     pub destination: Destination,
 }
 
@@ -120,7 +123,7 @@ pub(super) fn downloads_address() -> Option<PathBuf> {
     known_path(&FOLDERID_Downloads)
 }
 
-pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
+pub(super) fn list() -> Vec<Place> {
     let mut places = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
@@ -140,18 +143,8 @@ pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
             push(&mut places, name, glyph, Destination::Folder(path));
         }
     }
-    if let Some(history) = history {
-        for path in crate::quick_access::pinned_folders(history) {
-            if !path.is_absolute() {
-                continue;
-            }
-            let label = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            push(&mut places, &label, "pin", Destination::Folder(path));
-        }
+    for favorite in crate::quick_access::favorites() {
+        push(&mut places, &favorite.label(), "pin", Destination::Folder(favorite.path));
     }
     let mut cloud = known_path(&FOLDERID_SkyDrive)
         .into_iter()
@@ -207,6 +200,10 @@ pub(super) fn list(history: Option<&Path>) -> Vec<Place> {
         "trash",
         Destination::Shell("shell:RecycleBinFolder".into()),
     );
+    for tag in super::tags::all() {
+        push(&mut places, &tag.name, "tag", Destination::Tag(tag.id));
+        places.last_mut().unwrap().color = tag.color;
+    }
     push(
         &mut places,
         "Settings",
@@ -220,6 +217,7 @@ fn push(places: &mut Vec<Place>, name: &str, glyph: &str, destination: Destinati
     places.push(Place {
         name: name.into(),
         glyph: glyph.into(),
+        color: 0,
         destination,
     });
 }

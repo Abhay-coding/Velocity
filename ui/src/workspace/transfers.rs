@@ -250,7 +250,7 @@ impl Browser {
         self.services.transfers.queue.shut_down();
     }
 
-    fn each_window(&self, mut update: impl FnMut(&WorkspaceWindow)) {
+    pub(super) fn each_window(&self, mut update: impl FnMut(&WorkspaceWindow)) {
         if let Some(ui) = self.primary.upgrade() {
             update(&ui);
         }

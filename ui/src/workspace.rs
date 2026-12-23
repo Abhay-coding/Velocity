@@ -38,6 +38,7 @@ mod drag;
 mod duplicates;
 #[cfg(test)]
 mod explorer_habits;
+mod favorites;
 mod file_commands;
 mod model;
 mod photos;
@@ -47,8 +48,11 @@ mod recycle_bin;
 mod rename_batch;
 mod search_menu;
 pub(crate) use places::home_folder;
+mod resume;
 mod sessions;
 mod sizes;
+mod tags;
+pub(crate) use tags::moved;
 mod thumbnails;
 mod transfers;
 use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
@@ -77,7 +81,7 @@ struct Services {
     index_revision: AtomicU64,
     sessions: Sessions,
     preview: (bool, u64),
-    history_path: Option<PathBuf>,
+    keeper: Arc<resume::Keeper>,
     transfers: Arc<transfers::State>,
 }
 
@@ -97,6 +101,9 @@ pub(crate) struct Browser {
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
     renaming: Arc<Mutex<Option<PathBuf>>>,
     asking: Rc<RefCell<Option<Answer>>>,
+    /// Items whose tags are open.
+    tagging: Rc<RefCell<Vec<PathBuf>>>,
+    keep: Rc<slint::Timer>,
 }
 
 type Answer = Box<dyn FnOnce(&Browser, &WorkspaceWindow)>;
@@ -110,6 +117,7 @@ impl Browser {
         commands: Commands,
         preview: (bool, u64),
     ) -> Self {
+        tags::open(path.as_ref().map(|file| file.with_file_name("tags.toml")));
         Self::create(
             ui,
             Arc::new(Services {
@@ -117,9 +125,7 @@ impl Browser {
                 index,
                 index_revision: AtomicU64::new(0),
                 slots: Arc::new(Semaphore::new(4)),
-                history_path: path
-                    .as_ref()
-                    .map(|file| file.with_file_name("history.toml")),
+                keeper: Arc::new(resume::Keeper::new(path.as_ref().map(|file| file.with_file_name("last-session.toml")))),
                 sessions: Sessions::new(path),
                 preview,
                 transfers: Arc::default(),
@@ -147,6 +153,8 @@ impl Browser {
             review_plan: Arc::default(),
             renaming: Arc::default(),
             asking: Rc::default(),
+            tagging: Rc::default(),
+            keep: Rc::default(),
             places: Arc::default(),
             services,
             detached,
@@ -161,6 +169,7 @@ impl Browser {
                 crate::quick_look::sync(&ui);
             }
         });
+        browser.services.keeper.follow(&browser.state);
         browser.wire(ui);
         browser.wire_context_menu(ui);
         browser.wire_file_commands(ui);
@@ -170,6 +179,8 @@ impl Browser {
         browser.wire_dialogs(ui);
         browser.wire_drag(ui);
         browser.wire_questions(ui);
+        browser.wire_places(ui);
+        browser.wire_tags(ui);
         // The primary window routes commands and close requests for both views in main.
         if detached.is_none() {
             return browser;
@@ -772,19 +783,16 @@ impl Browser {
     }
 
     fn refresh_places(&self, ui: &WorkspaceWindow) {
-        let (weak, state, history) = (
-            ui.as_weak(),
-            self.places.clone(),
-            self.services.history_path.clone(),
-        );
+        let (weak, state) = (ui.as_weak(), self.places.clone());
         self.services.runtime.spawn_blocking(move || {
-            let places = places::list(history.as_deref());
+            let places = places::list();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let rows = places
                     .iter()
                     .map(|place| WorkspacePlace {
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
+                        color: place.color,
                         address: match &place.destination {
                             places::Destination::Folder(path) => display(path).into(),
                             _ => Default::default(),
@@ -800,17 +808,12 @@ impl Browser {
     fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
         let place = self.places.lock().unwrap().get(index).cloned();
         let Some(place) = place else { return };
-        let location = match place.destination {
-            places::Destination::Folder(path) => Location::folder(path),
-            places::Destination::Computer => Location::Computer,
-            places::Destination::Shell(target) if place.glyph == "settings" => {
+        if let places::Destination::Shell(target) = &place.destination {
+            if place.glyph == "settings" {
                 return self.open_shell_item(ui, PathBuf::from(target));
             }
-            places::Destination::Shell(target) => Location::Namespace {
-                name: place.name,
-                address: target.to_string_lossy().into_owned(),
-            },
-        };
+        }
+        let location = place.location();
         if ui.get_browsing() {
             self.navigate(ui, |pane| {
                 pane.visit_location(location);
@@ -964,6 +967,12 @@ impl Browser {
                 Action::Reveal => ui.invoke_show_other(),
                 Action::FolderSize => self.measure_folder(ui),
                 Action::FindCopies => self.find_copies(ui),
+                Action::Tags => self.edit_tags(ui, self.selected_files()),
+                Action::Favorite => {
+                    if let Some(path) = self.favorite_target() {
+                        self.toggle_favorite(path);
+                    }
+                }
                 Action::AddToShelf => {
                     crate::shelf::add(self.selected_files(), None);
                     crate::shelf::show(ui.get_dark());
@@ -1142,6 +1151,8 @@ impl Browser {
         if shell {
             if self.in_bin() {
                 ui.set_action_notice("Restore this item to open it".into());
+            } else if self.state.lock().unwrap().active().is_some_and(|tab| tab.active().view().location.is_tag()) {
+                ui.set_action_notice("This item was moved or deleted outside Velocity, or its drive is not connected".into());
             } else if folder {
                 self.navigate(ui, |pane| {
                     let name = pane.entries[index].row.name.to_string();
@@ -1276,6 +1287,10 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
             display(path),
         ),
         Location::Namespace { name, address } => (name.clone(), address.clone()),
+        Location::Tag { id, name } => {
+            let name = tags::name(*id).unwrap_or_else(|| name.clone());
+            (name.clone(), format!("Tag · {name}"))
+        }
         Location::Computer => ("This PC".into(), "This PC".into()),
         Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         Location::Indexed => (
@@ -1338,6 +1353,7 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     )));
     let address = match &pane.view().location {
         Location::Namespace { name, .. } => name.clone(),
+        Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()),
         _ => path.map(display).unwrap_or_default(),
     };
     ui.invoke_show_address(address.into());
@@ -1355,6 +1371,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         Location::Computer => "Drives and devices",
         location if location.is_bin() => "Recycle Bin",
         Location::Namespace { .. } => "Windows collection",
+        Location::Tag { .. } => "Tagged items",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -1406,6 +1423,10 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             Location::Namespace { name, .. } => name.as_str().into(),
             _ => visit.location.path().map(display).unwrap_or_default().into(),
         },
+        title: match &visit.location {
+            Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()).into(),
+            _ => Default::default(),
+        },
         scope: scope.into(),
         query: visit.query.as_str().into(),
         status: status.into(),
@@ -1452,9 +1473,11 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             ModelRc::new(VecModel::from(
                 pane.entries
                     .iter()
-                    .map(|entry| {
+                    .zip(tags::look_up(pane.entries.iter().map(|entry| entry.path.as_path())))
+                    .map(|(entry, (dots, names))| {
                         let mut row = entry.row.clone();
                         row.marked = visit.marks.contains(&entry.path);
+                        (row.tags, row.tag_names) = (dots, names.into());
                         row
                     })
                     .collect::<Vec<_>>(),
@@ -1490,6 +1513,17 @@ fn paint_marks(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
         let marked = pane.view().marks.contains(&entry.path);
         if let Some(mut row) = rows.row_data(index).filter(|row| row.marked != marked) {
             row.marked = marked;
+            rows.set_row_data(index, row);
+        }
+    }
+}
+
+fn paint_tags(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
+    let rows = if slot == 0 { ui.get_first() } else { ui.get_second() }.rows;
+    let looks = tags::look_up(pane.entries.iter().map(|entry| entry.path.as_path()));
+    for (index, (dots, names)) in looks.into_iter().enumerate() {
+        if let Some(mut row) = rows.row_data(index).filter(|row| row.tags != dots || row.tag_names != names.as_str()) {
+            (row.tags, row.tag_names) = (dots, names.into());
             rows.set_row_data(index, row);
         }
     }

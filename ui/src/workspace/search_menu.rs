@@ -178,6 +178,13 @@ impl SearchMenu {
                 crate::shelf::add(files, None);
                 crate::shelf::show(ui.get_dark());
             }
+            Choice::Command(Action::Tags) => self.browser.edit_tags(ui, files),
+            Choice::Command(Action::Favorite) => {
+                if let Some(path) = files.into_iter().next() {
+                    self.browser.toggle_favorite(path);
+                    ui.set_result_notice(true);
+                }
+            }
             Choice::Command(action) => {
                 self.notify(ui, "");
                 let weak = ui.as_weak();
@@ -188,7 +195,7 @@ impl SearchMenu {
                     }
                 });
             }
-            Choice::Bin(_) | Choice::Options | Choice::Refresh => {}
+            Choice::Bin(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
         }
     }
 

@@ -6,14 +6,15 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
 import { BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
+import { Dots, PlaceDesk } from "tags.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string }
-export struct WorkspacePlace { name: string, glyph: string, address: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
+export struct WorkspacePlace { name: string, glyph: string, address: string, color: int }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
 export struct WorkspacePane {
-    location: string, scope: string, query: string, status: string, problem: string,
+    location: string, title: string, scope: string, query: string, status: string, problem: string,
     indexed: bool, computer: bool, bin: bool, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
     siblings: [WorkspaceRow],
@@ -24,6 +25,7 @@ export struct WorkspacePane {
 
 component PlaceButton inherits Button {
     in property <string> kind;
+    in property <int> hue;
     quiet: true; compact: true; fill-width: true; align-left: true;
     horizontal-stretch: 1; text-size: 13px;
     if root.active && !Theme.high-contrast: Rectangle {
@@ -44,6 +46,7 @@ component PlaceButton inherits Button {
         kind == "cloud" ? "M 4.4 13 C 0.4 13 0.4 7.6 4 7.4 C 4.4 2.6 10.8 2.2 11.8 6.6 C 15.6 6.6 15.6 13 12 13 Z" :
         kind == "network" ? "M 7 1.8 H 9 Q 10 1.8 10 2.8 V 4.8 Q 10 5.8 9 5.8 H 7 Q 6 5.8 6 4.8 V 2.8 Q 6 1.8 7 1.8 Z M 2 10.4 H 4.2 Q 5 10.4 5 11.2 V 13.4 Q 5 14.2 4.2 14.2 H 2 Q 1.2 14.2 1.2 13.4 V 11.2 Q 1.2 10.4 2 10.4 Z M 11.8 10.4 H 14 Q 14.8 10.4 14.8 11.2 V 13.4 Q 14.8 14.2 14 14.2 H 11.8 Q 11 14.2 11 13.4 V 11.2 Q 11 10.4 11.8 10.4 Z" :
         kind == "library" ? "M 1.5 3 H 5 V 14 H 1.5 Z M 5 3 H 8.5 V 14 H 5 Z M 9.8 3.8 L 12.6 3 L 15 13 L 12.2 13.8 Z" :
+        kind == "tag" ? "M 2 3 Q 2 2 3 2 H 8 L 14.4 8.4 L 8.4 14.4 L 2 8 Z" :
         kind == "trash" ? "M 3.6 4.4 H 12.4 L 11.7 13.2 Q 11.6 14.2 10.6 14.2 H 5.4 Q 4.4 14.2 4.3 13.2 Z" :
         "";
     property <string> detail: kind == "home" ? "M 6.3 14 V 10.4 Q 6.3 9.6 7.1 9.6 H 8.9 Q 9.7 9.6 9.7 10.4 V 14" :
@@ -57,12 +60,13 @@ component PlaceButton inherits Button {
         kind == "video" ? "M 6.6 5.6 L 10.6 8 L 6.6 10.4 Z" :
         kind == "network" ? "M 8 5.8 V 8 M 3.1 10.4 V 8 H 12.9 V 10.4" :
         kind == "trash" ? "M 2 4.4 H 14 M 5.8 4.4 V 2.8 Q 5.8 1.8 6.8 1.8 H 9.2 Q 10.2 1.8 10.2 2.8 V 4.4 M 6.8 7.2 V 11.4 M 9.2 7.2 V 11.4" :
+        kind == "tag" ? "M 5.2 5 V 5.4" :
         kind == "pin" ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" :
         self.glyph-body != "" ? "" :
         "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
     glyph: self.glyph-body + " " + detail;
     // The same colors as the file icons in the lists. Windows places stay neutral.
-    glyph-color: kind == "document" || kind == "desktop" || kind == "cloud" ? Theme.document :
+    glyph-color: kind == "tag" ? Theme.tag(hue) : kind == "document" || kind == "desktop" || kind == "cloud" ? Theme.document :
         kind == "picture" || kind == "gallery" || kind == "download" ? Theme.picture :
         kind == "music" || kind == "video" ? Theme.media :
         kind == "library" ? Theme.folder : Theme.icon;
@@ -130,7 +134,7 @@ component PanePanel inherits Rectangle {
         return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
     }
     // Whole screen pixels, so every row and icon looks equally sharp.
-    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.indexed || pane.bin || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
+    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.indexed || pane.bin || pane.title != "" || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
     property <bool> tiled: pane.view.mode == 1 || pane.view.mode == 4;
     property <bool> pictures: pane.view.mode == 4;
     property <length> tile-width: (pictures ? max(96, pane.view.tile) * 1px : 128px) * Theme.text-scale;
@@ -296,7 +300,7 @@ component PanePanel inherits Rectangle {
                     }
                 }
             }
-            if !pane.indexed && !pane.computer: Button {
+            if !pane.indexed && !pane.computer && pane.title == "": Button {
                 text: "Subfolders"; accessible-name: "Include subfolders";
                 filter: true; active: pane.recursive; quiet: true; compact: true;
                 glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z M 8 8 V 11 M 6.5 9.5 H 9.5";
@@ -430,7 +434,7 @@ component PanePanel inherits Rectangle {
                     property <bool> dragged;
                     background: row.pressed ? Theme.pressed : index == pane.selected || item.marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                     accessible-role: list-item;
-                    accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
+                    accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "") + (item.tag-names != "" ? ", tagged " + item.tag-names : "");
                     accessible-item-selected: index == pane.selected || item.marked;
                     accessible-action-default => { select(index); open(index); }
                     if index == pane.selected: Rectangle {
@@ -464,6 +468,14 @@ component PanePanel inherits Rectangle {
                                 text: item.group != "" ? item.group + (item.parent == "" ? "" : " · " + item.parent) : item.parent;
                                 color: index == pane.selected ? Theme.selection-ink : Theme.muted;
                                 font-size: 10px * Theme.text-scale; overflow: elide;
+                            }
+                        }
+                        if item.tags > 0: HorizontalLayout {
+                            horizontal-stretch: 0; spacing: 6px;
+                            VerticalLayout { alignment: center; Dots { colors: item.tags; } }
+                            if entries.width > 560px: Text {
+                                text: item.tag-names; width: min(self.preferred-width, 130px); color: index == pane.selected ? Theme.selection-ink : Theme.muted;
+                                font-size: 11px * Theme.text-scale; overflow: elide; vertical-alignment: center;
                             }
                         }
                         if show-date && pane.view.mode == 0: Text { text: item.modified; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
@@ -516,7 +528,7 @@ component PanePanel inherits Rectangle {
                                 if exists: VerticalLayout {
                                     padding: 6px; spacing: 4px;
                                     accessible-role: list-item;
-                                    accessible-label: item.name; accessible-item-selected: row-index == pane.selected || item.marked;
+                                    accessible-label: item.name + (item.tag-names != "" ? ", tagged " + item.tag-names : ""); accessible-item-selected: row-index == pane.selected || item.marked;
                                     accessible-action-default => { select(row-index); open(row-index); }
                                     Rectangle {
                                         vertical-stretch: 1;
@@ -535,6 +547,11 @@ component PanePanel inherits Rectangle {
                                             text: "✓";
                                             color: Theme.accent; font-size: 30px * Theme.text-scale;
                                             horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                        if item.tags > 0: Rectangle {
+                                            x: parent.width - self.width - 2px; y: 2px; width: tile-dots.preferred-width + 8px; height: 15px; border-radius: 7.5px;
+                                            background: Theme.chrome; border-width: 1px; border-color: Theme.rim;
+                                            tile-dots := Dots { x: 4px; y: 3px; width: self.preferred-width; height: 9px; colors: item.tags; }
                                         }
                                         if thumbnail.width == 0 && !item.marked: EntryIcon {
                                             width: pictures ? clamp(tile-width * 0.3, 30px, 72px) : 28px; height: self.width; folder: item.folder; category: item.category;
@@ -759,6 +776,10 @@ export component WorkspaceShell inherits Rectangle {
     callback refresh-workspaces();
     callback index-published();
     callback return-to-search();
+    in-out property <bool> reopen-tabs: true;
+    callback reopen-tabs-changed(bool);
+    property <int> renaming-place: PlaceDesk.renaming;
+    changed renaming-place => { if renaming-place >= 0 && !places-wide { toggle-places(); } }
     callback mark-row(int);
     callback pick-row(int, bool, bool);
     callback file-command(FileCommand);
@@ -843,14 +864,23 @@ export component WorkspaceShell inherits Rectangle {
                     // ListView never reports less than 50px, which is wider than the collapsed rail.
                     width: min(place-list.visible-width, rail.width - 12px);
                     height: hidden-place ? 0px : round(max(32px, 26px * Theme.text-scale) / 1phx) * 1phx;
-                    if place.glyph == "computer": Rectangle {
+                    if place.glyph == "computer" || (place.glyph == "tag" && index > 0 && places[index - 1].glyph != "tag"): Rectangle {
                         x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                     }
                     if !hidden-place: PlaceButton {
                         y: 1px; width: parent.width; height: parent.height - 2px;
                         kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
-                        active: browsing && ((place.address != "" && place.address == location) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
+                        active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "tag" && place.name == current.title) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
+                        hue: place.color;
                         clicked => { open-place(index); }
+                        context(x, y) => { close-menus(); PlaceDesk.open-menu(index, x, y); }
+                    }
+                    if PlaceDesk.renaming == index && places-wide: RenameField {
+                        x: 26px; y: 2px; width: parent.width - 30px; height: parent.height - 4px;
+                        initial: place.name; stem: 999;
+                        edited(text) => { PlaceDesk.new-name = text; }
+                        init => { PlaceDesk.new-name = place.name; }
+                        finish(save) => { PlaceDesk.renaming = -1; if save { PlaceDesk.renamed(index); } }
                     }
                     if FileDesk.dropping && !hidden-place: DropSpot { kind: 4; index: index; }
                 }
@@ -1034,7 +1064,7 @@ export component WorkspaceShell inherits Rectangle {
                                 clicked => { enter-crumb(crumbs.length - 2); }
                             }
                             Text {
-                                text: crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                text: current.title != "" ? current.title : crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
                                 color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
@@ -1400,7 +1430,7 @@ export component WorkspaceShell inherits Rectangle {
             y: workspaces-button.absolute-position.y - header-height + workspaces-button.height + 4px;
             width: min(keyboard.width - 16px, max(290px, 246px * Theme.text-scale));
             height: min(keyboard.height - self.y - 8px,
-                47px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
+                47px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + 35px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
             VerticalLayout {
                 padding: 7px; spacing: 5px;
                 HorizontalLayout {
@@ -1428,6 +1458,11 @@ export component WorkspaceShell inherits Rectangle {
                 if session-message != "": Text {
                     text: session-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                     overflow: elide; accessible-live-region: polite;
+                }
+                MenuButton {
+                    height: max(28px, 25px * Theme.text-scale); vertical-stretch: 0;
+                    text: "Reopen tabs at the next start"; filter: true; active: reopen-tabs;
+                    clicked => { reopen-tabs = !reopen-tabs; reopen-tabs-changed(reopen-tabs); }
                 }
                 if saved.length > 0: ListView {
                     vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;

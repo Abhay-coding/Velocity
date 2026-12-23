@@ -91,7 +91,7 @@ fn read(path: &Path) -> Result<Library, String> {
     Ok(library)
 }
 
-fn valid(snapshot: &Snapshot) -> bool {
+pub(super) fn valid(snapshot: &Snapshot) -> bool {
     !snapshot.tabs.is_empty()
         && snapshot.active < snapshot.tabs.len()
         && snapshot.tabs.iter().all(|tab| {

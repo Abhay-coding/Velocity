@@ -659,12 +659,15 @@ pub(crate) fn transfer_with_options(
                     let note = format!("Copied and checked. The original stays because {reason}");
                     ensure!(control.problems.is_some(), "{note}. The copy is {}", destination.display());
                     control.report(source, folder, note, false);
+                } else {
+                    crate::workspace::moved(source, &destination);
                 }
                 return Ok(Some((destination, None)));
             }
             control.check()?;
             make_room()?;
             rename_handle(&source_handle, &destination)?;
+            crate::workspace::moved(source, &destination);
             fingerprint
         }
     };
@@ -698,7 +701,9 @@ fn merge(source: &Path, target: &Path, transfer: Transfer, control: &TransferCon
     }
     if transfer == Transfer::Move {
         // Windows refuses this while anything is left inside.
-        let _ = fs::remove_dir(source);
+        if fs::remove_dir(source).is_ok() {
+            crate::workspace::moved(source, target);
+        }
     }
     Ok(())
 }
@@ -812,6 +817,9 @@ impl Receipt {
             "The file changed after the transfer"
         );
         rename_handle(&file, to)?;
+        if matches!(self.transfer, Transfer::Move) {
+            crate::workspace::moved(from, to);
+        }
         self.undone = !self.undone;
         Ok(())
     }
@@ -1170,6 +1178,7 @@ fn rename_verified(
         "File changed after the review"
     );
     rename_handle(&file, &target)?;
+    crate::workspace::moved(path, &target);
     let receipt = Some(Receipt {
         source: path.to_owned(),
         destination: target.clone(),

@@ -547,6 +547,9 @@ fn main() -> VelocityResult<()> {
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     preview::layout::open((!temporary).then(|| folder_setup::settings_path("preview-layout.toml")).transpose()?);
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    // The files tour starts twice to check that settings come back.
+    #[cfg(feature = "desktop-acceptance")]
+    let workspace_settings = workspace_settings.or_else(|| std::env::var_os("VELOCITY_WORKSPACE_FILE").map(PathBuf::from));
     ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     browser.record_archive_extractions();
@@ -1481,6 +1484,7 @@ fn main() -> VelocityResult<()> {
     commands.global_shortcut(ui.get_hotkey_hint().as_str());
 
     info!("Starting Velocity Search");
+    let opened_folder = matches!(startup, integration::Startup::Folder(_));
     ui.show()?;
     ui.global::<FileDesk>().invoke_window_shown();
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
@@ -1491,6 +1495,7 @@ fn main() -> VelocityResult<()> {
     } else if matches!(startup, integration::Startup::Folder(_)) {
         return Err(VelocityError::Config("Folder search requires the native index".into()));
     }
+    browser.resume(&ui, !opened_folder);
     window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
@@ -1509,7 +1514,7 @@ fn main() -> VelocityResult<()> {
         )?,
     };
     slint::run_event_loop_until_quit()?;
-    browser.stop_transfers();
+    browser.finish(&ui);
     runtime.block_on(provider.shutdown())?;
     hotkey.take();
     if let Some(mut monitor) = monitor.take() {

@@ -37,6 +37,12 @@ export global Theme {
     out property <color> document: high-contrast ? system-ink : dark ? #6db3ff : #1a579c;
     out property <color> picture: high-contrast ? system-ink : dark ? #4fe0a8 : #0f5c42;
     out property <color> media: high-contrast ? system-ink : dark ? #b39cff : #5f3cb8;
+    // Red, orange, yellow, green, teal, blue, purple, gray
+    public pure function tag(index: int) -> color {
+        return index == 0 ? (dark ? #ff6b66 : #d13438) : index == 1 ? (dark ? #ff9f45 : #c75b12) : index == 2 ? (dark ? #ffd24a : #a37a00) :
+            index == 3 ? (dark ? #5bd68a : #1f8a4c) : index == 4 ? (dark ? #45d0cf : #0f8387) : index == 5 ? (dark ? #5fa8ff : #2368c4) :
+            index == 6 ? (dark ? #b48cff : #7a45d6) : (dark ? #a4a8b5 : #6b6d7c);
+    }
     out property <color> danger: high-contrast ? system-ink : dark ? #ff8f8a : #a01e33;
 }
 
@@ -73,6 +79,8 @@ export component Button inherits Rectangle {
     in property <length> inset: 8px;
     in property <length> text-size: compact ? 12px : 13px;
     callback clicked();
+    // A right click, or the menu key. The position is in the window.
+    callback context(length, length);
 
     min-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
     min-height: max(compact ? 28px : 30px, caption.preferred-height + 6px);
@@ -150,6 +158,9 @@ export component Button inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { focus.focus(); root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        }
     }
 
     public function focus-button() { focus.focus(); }
@@ -163,6 +174,7 @@ export component Button inherits Rectangle {
                 root.clicked();
                 return accept;
             }
+            if event.text == Key.Menu { root.context(root.absolute-position.x + 20px, root.absolute-position.y + root.height); return accept; }
             return reject;
         }
     }

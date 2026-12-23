@@ -12,7 +12,16 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, CopyFinder, FileCommand, FileDesk, SearchBar};
+use crate::{workspace::rehearse, BatchDialog, CommandState, CopyFinder, FileCommand, FileDesk, PlaceDesk, SearchBar, TagDesk};
+
+/// Runs a command by its name, as from the palette.
+fn command(ui: &SearchBar, name: &str) {
+    let palette = ui.global::<CommandState>();
+    palette.invoke_show(0);
+    palette.set_query(name.into());
+    palette.invoke_filter(name.into());
+    palette.invoke_choose(0);
+}
 
 struct Tour<'a> {
     ui: &'a Weak<SearchBar>,
@@ -376,6 +385,128 @@ impl Tour<'_> {
         })
         .await
     }
+
+    async fn place(&self, name: &str) -> VelocityResult<i32> {
+        let wanted = name.to_owned();
+        ui_wait(self.ui, &format!("{name} in the sidebar"), move |ui| ui.get_places().iter().any(|place| place.name == wanted.as_str())).await?;
+        let wanted = name.to_owned();
+        Ok(on_ui(self.ui, move |ui| ui.get_places().iter().position(|place| place.name == wanted.as_str())).await?.unwrap_or(0) as i32)
+    }
+
+    async fn tags(&self) -> VelocityResult<()> {
+        let desk = self.root.join("Studio");
+        std::fs::create_dir_all(desk.join("Contracts"))?;
+        for name in ["Budget.xlsx", "Contracts/Lease.pdf", "Logo draft.png", "Meeting notes.md", "Press kit.zip"] {
+            std::fs::write(desk.join(name), name)?;
+        }
+        self.go(desk.clone()).await?;
+        // One tag on everything, then a new one on a single file.
+        self.mark_all().await?;
+        on_ui(self.ui, |ui| command(&ui, "Edit tags")).await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().invoke_toggle(1)).await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().set_open(false)).await?;
+        self.pick("Meeting notes.md").await?;
+        on_ui(self.ui, |ui| {
+            command(&ui, "Edit tags");
+            let desk = ui.global::<TagDesk>();
+            desk.set_name("Client".into());
+            desk.set_color(6);
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().invoke_save()).await?;
+        self.shot("tags-dialog").await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().set_open(false)).await?;
+        let names = on_ui(self.ui, |ui| ui.get_first().rows.iter().map(|row| row.tag_names.to_string()).collect::<Vec<_>>()).await?;
+        ensure(names.iter().filter(|names| *names == "In progress").count() == 4, &format!("Tags on rows: {names:?}"))?;
+        ensure(names.iter().any(|names| names == "In progress, Client"), "The new tag is missing")?;
+        self.shot("tags-details").await?;
+
+        // A tag stays with a file that is renamed, also through undo.
+        self.pick("Meeting notes.md").await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_file_command(FileCommand::Rename);
+            ui.set_rename_text("Kickoff notes.md".into());
+            ui.invoke_finish_rename(true);
+        })
+        .await?;
+        until("the rename", || desk.join("Kickoff notes.md").exists()).await?;
+        ui_wait(self.ui, "the renamed row", |ui| ui.get_first().rows.iter().any(|row| row.name == "Kickoff notes.md" && row.tag_names == "In progress, Client")).await?;
+
+        let client = self.place("Client").await?;
+        on_ui(self.ui, move |ui| ui.invoke_open_place(client)).await?;
+        ui_wait(self.ui, "the tag", |ui| ui.get_first().title == "Client" && !ui.get_first().loading).await?;
+        let rows = on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await?;
+        ensure(rows == 1, &format!("{rows} items with the new tag"))?;
+        let busy = self.place("In progress").await?;
+        on_ui(self.ui, move |ui| ui.invoke_open_place(busy)).await?;
+        ui_wait(self.ui, "the tag", |ui| ui.get_first().title == "In progress" && ui.get_first().rows.row_count() == 5).await?;
+        // Deleted outside Velocity: the row says so and offers nothing to do.
+        std::fs::remove_file(desk.join("Press kit.zip"))?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        ui_wait(self.ui, "the missing item", |ui| ui.get_first().rows.iter().any(|row| row.parent.starts_with("Not found"))).await?;
+        self.shot("tag-view").await
+    }
+
+    async fn favorites(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(folder.join("Contracts"))?;
+        std::fs::create_dir_all(folder.join("Archive 2025"))?;
+        for name in ["Contracts", "Archive 2025"] {
+            self.go(folder.clone()).await?;
+            self.pick(name).await?;
+            on_ui(self.ui, |ui| command(&ui, "Add or remove favorite")).await?;
+            self.place(name).await?;
+        }
+        let second = self.place("Archive 2025").await?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().invoke_open_menu(second, 120., 420.)).await?;
+        self.shot("favorite-menu").await?;
+        on_ui(self.ui, move |ui| {
+            ui.global::<PlaceDesk>().set_menu(-1);
+            ui.global::<PlaceDesk>().invoke_act(second, 1);
+        })
+        .await?;
+        ui_wait(self.ui, "the new order", move |ui| ui.get_places().row_data(second as usize - 1).is_some_and(|place| place.name == "Archive 2025")).await?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().set_renaming(second - 1)).await?;
+        self.shot("favorite-rename").await?;
+        on_ui(self.ui, move |ui| {
+            let desk = ui.global::<PlaceDesk>();
+            desk.set_renaming(-1);
+            desk.set_new_name("Old projects".into());
+            desk.invoke_renamed(second - 1);
+        })
+        .await?;
+        let renamed = self.place("Old projects").await?;
+        ensure(folder.join("Archive 2025").exists(), "Renaming a favorite must not rename the folder")?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().invoke_act(renamed, 3)).await?;
+        ui_wait(self.ui, "the removal", |ui| !ui.get_places().iter().any(|place| place.name == "Old projects")).await?;
+        ensure(folder.join("Archive 2025").exists(), "Removing a favorite must not remove the folder")
+    }
+
+    /// The first start leaves tabs behind. The second must bring them back by itself.
+    async fn leave_session(&self) -> VelocityResult<()> {
+        for name in ["Photos", "Studio", "Library"] {
+            let folder = self.root.join(name);
+            std::fs::create_dir_all(&folder)?;
+            on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+            self.go(folder).await?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+        // Long enough for the regular save. The next start reads what it wrote.
+        sleep(Duration::from_secs(5)).await;
+        Ok(())
+    }
+}
+
+/// Runs in a fresh process, before anything else is opened.
+pub(super) async fn verify_session(ui: &Weak<SearchBar>, shots: &Path) -> VelocityResult<()> {
+    ui_wait(ui, "the reopened tabs", |ui| ui.get_browsing() && !ui.get_first().loading).await?;
+    let tabs = on_ui(ui, |ui| ui.get_tabs().iter().map(|tab| tab.name.to_string()).collect::<Vec<_>>()).await?;
+    ensure(tabs.ends_with(&["Photos".into(), "Studio".into(), "Library".into()]), &format!("Reopened {tabs:?}"))?;
+    ensure(on_ui(ui, |ui| ui.get_split()).await?, "The split view did not come back")?;
+    let tour = Tour { ui, root: PathBuf::new(), shots: shots.to_owned() };
+    tour.shot("session-restored").await?;
+    println!("Reopened {tabs:?}");
+    Ok(())
 }
 
 pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
@@ -383,6 +514,9 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     std::fs::create_dir_all(&shots)?;
     let tour = Tour { ui, root: root.to_owned(), shots };
     let only = std::env::var("VELOCITY_FILES_ONLY").unwrap_or_default();
+    if only == "session_restored" {
+        return verify_session(ui, &tour.shots).await;
+    }
     on_ui(ui, |ui| {
         ui.window().set_size(LogicalSize::new(1180., 760.));
         ui.set_dark(true);
@@ -405,5 +539,10 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(views);
     stage!(batch_rename);
     stage!(identical_files);
+    stage!(tags);
+    stage!(favorites);
+    if only.contains("leave_session") {
+        tour.leave_session().await?;
+    }
     Ok(())
 }

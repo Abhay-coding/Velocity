@@ -32,6 +32,7 @@ pub(super) enum Location {
     Indexed,
     Computer,
     Namespace { name: String, address: String },
+    Tag { id: u32, name: String },
 }
 
 impl Location {
@@ -41,7 +42,7 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer | Self::Namespace { .. } => None,
+            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } => None,
         }
     }
 }
@@ -228,6 +229,25 @@ impl Pane {
         PaneSnapshot {
             history: self.history.clone(),
             current: self.current,
+            descending: self.descending,
+            layout: self.layout.clone(),
+        }
+    }
+
+    /// A snapshot without selections and with a short history.
+    fn brief(&self) -> PaneSnapshot {
+        let first = self.current.saturating_sub(14);
+        let history = self.history[first..].iter().take(20).map(|visit| Visit {
+            location: visit.location.clone(),
+            query: visit.query.clone(),
+            recursive: visit.recursive,
+            selected: visit.selected.clone(),
+            marks: Marks::default(),
+            scroll: visit.scroll,
+        });
+        PaneSnapshot {
+            history: history.collect(),
+            current: self.current - first,
             descending: self.descending,
             layout: self.layout.clone(),
         }
@@ -549,6 +569,16 @@ impl Tab {
     pub fn snapshot(&self) -> TabSnapshot {
         TabSnapshot {
             panes: self.panes.iter().map(Pane::snapshot).collect(),
+            split: self.split,
+            active: self.active,
+        }
+    }
+}
+
+impl Tab {
+    pub fn brief(&self) -> TabSnapshot {
+        TabSnapshot {
+            panes: self.panes.iter().map(Pane::brief).collect(),
             split: self.split,
             active: self.active,
         }
@@ -878,6 +908,9 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     if request.view.location.is_bin() {
         return super::recycle_bin::list(request);
     }
+    if let Location::Tag { id, .. } = &request.view.location {
+        return super::tags::list(request, *id);
+    }
     if let Location::Namespace { address, .. } = &request.view.location {
         return super::places::namespace(request, address);
     }
@@ -1094,6 +1127,8 @@ pub(super) fn entry(
         date_group: "".into(),
         date_sections: 0,
         marked: false,
+        tags: 0,
+        tag_names: "".into(),
         name: name.into(),
         folder,
         size: size.map(format_bytes).unwrap_or_default().into(),
