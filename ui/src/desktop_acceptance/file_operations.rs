@@ -216,12 +216,13 @@ async fn verify_document(search: &Weak<SearchBar>, folder: &Path) -> VelocityRes
     bytes.extend(format!("trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{xref}\n%%EOF\n").bytes());
     fs::write(&pdf, bytes)?;
     let result = tokio::task::spawn_blocking(move || {
-        crate::preview::load(
+        crate::preview::load_thumbnail(
             &pdf,
             2 * 1024 * 1024,
+            192,
             &std::sync::atomic::AtomicBool::new(false),
         )
-        .is_some_and(|preview| preview.thumbnail(192).is_some())
+        .is_some()
     })
     .await
     .map_err(|error| failure(&error.to_string()))?;

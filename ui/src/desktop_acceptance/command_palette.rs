@@ -85,12 +85,16 @@ async fn verify_compact(search_window: &Weak<SearchBar>, stage: &Path) -> Veloci
     TEST_CLIPBOARD.lock().unwrap().clear();
     on_ui(search_window, |ui| shortcut(&ui, Key::F10, &[Key::Shift])).await?;
     ui_wait(search_window, "file actions through Shift+F10", |ui| {
-        ui.global::<CommandState>().get_open()
-            && ui.global::<CommandState>().get_title() == "File actions"
+        ui.get_preview_blocked()
+            && ui.get_explorer_commands().iter().any(|row| row.label == "Copy path" && row.enabled)
     })
     .await?;
     on_ui(search_window, |ui| {
-        type_text(&ui, "copy path");
+        // The menu starts on the first row below its icons.
+        let index = ui.get_explorer_commands().iter().position(|row| row.label == "Copy path").unwrap();
+        for _ in ui.get_explorer_tools() as usize..index {
+            press(&ui, Key::DownArrow);
+        }
         press(&ui, Key::Return);
     })
     .await?;
@@ -100,7 +104,7 @@ async fn verify_compact(search_window: &Weak<SearchBar>, stage: &Path) -> Veloci
         move |ui| {
             ui.get_result_focused()
                 && ui.get_detail().id == 1
-                && ui.get_status_text() == "3 paths copied"
+                && ui.get_action_notice() == "3 paths copied"
                 && *TEST_CLIPBOARD.lock().unwrap() == expected
         },
     )

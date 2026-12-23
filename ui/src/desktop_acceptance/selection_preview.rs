@@ -10,7 +10,7 @@ use slint::{platform::Key, ComponentHandle, LogicalSize, Model, Weak};
 use velocity_core::VelocityResult;
 use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE};
 
-use super::{failure, key, on_ui, search, take_opened, ui_wait};
+use super::{date_at, failure, key, on_ui, search, take_opened, ui_wait};
 use crate::{PreviewKind, SearchBar};
 
 #[derive(Default)]
@@ -125,15 +125,16 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     let original = on_ui(ui, |ui| ui.window().size()).await?;
     set_layout(ui, 650.).await?;
     let mut intended = PathBuf::new();
-    for (folder, marker) in [
+    for (place, (folder, marker)) in (0..).zip([
         ("preview-alpha", "First copy"),
         ("preview-beta", "Second copy"),
         ("preview-charlie", "Intended copy"),
-    ] {
+    ]) {
         let location = root.join(folder);
         fs::create_dir(&location)?;
         let file = location.join("preview notes.txt");
         fs::write(&file, marker)?;
+        date_at(&file, place)?;
         intended = file;
     }
     search(ui, "preview notes").await?;
@@ -200,7 +201,8 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     println!("Compact preview compared three same-name files with zero wrong opens, first_frame_ms={}, recognized_ms={}",
         painted.as_millis(), recognized.as_millis());
 
-    set_layout(ui, 984.).await?;
+    // The docked preview needs room next to the sidebar.
+    set_layout(ui, 1120.).await?;
     on_ui(ui, |ui| ui.invoke_toggle_docked_preview()).await?;
     body(ui, PreviewKind::Text, "Intended copy").await?;
     on_ui(ui, |ui| ui.invoke_toggle_docked_preview()).await?;
@@ -209,9 +211,13 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     image::RgbaImage::from_pixel(3400, 2400, image::Rgba([62, 129, 177, 255]))
         .save(&image)
         .map_err(|error| failure(&error.to_string()))?;
-    fs::write(root.join("preview-kinds-02.bin"), b"\0\x01")?;
+    date_at(&image, 1)?;
+    let binary = root.join("preview-kinds-02.bin");
+    fs::write(&binary, b"\0\x01")?;
+    date_at(&binary, 2)?;
     let locked = root.join("preview-kinds-03.txt");
     fs::write(&locked, "locked content")?;
+    date_at(&locked, 3)?;
     let handle = OpenOptions::new()
         .read(true)
         .write(true)
@@ -219,12 +225,14 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
         .open(&locked)?;
     let offline = root.join("preview-kinds-04.txt");
     fs::write(&offline, "offline content")?;
+    date_at(&offline, 4)?;
     let wide: Vec<u16> = offline.as_os_str().encode_wide().chain(Some(0)).collect();
     if unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     let removed = root.join("preview-kinds-05.txt");
     fs::write(&removed, "Temporary copy")?;
+    date_at(&removed, 5)?;
     search(ui, "preview-kinds").await?;
     ui_wait(ui, "all format and access fixtures searchable", |ui| {
         ui.get_search_results().row_count() == 5
@@ -284,10 +292,10 @@ async fn verify_timing(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> 
 
     let video = root.join("phase-six-race-01.avi");
     write_test_video(&video)?;
-    fs::write(
-        root.join("phase-six-race-02.rs"),
-        "fn preview_marker() {}\n",
-    )?;
+    date_at(&video, 1)?;
+    let source = root.join("phase-six-race-02.rs");
+    fs::write(&source, "fn preview_marker() {}\n")?;
+    date_at(&source, 2)?;
     fs::write(root.join("phase-six-video.avi"), fs::read(&video)?)?;
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for name in ["src/preview.rs", "README.md"] {

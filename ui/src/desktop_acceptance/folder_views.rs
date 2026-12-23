@@ -19,7 +19,7 @@ use crate::{
     workspace::THUMBNAIL_REQUESTS, CommandState, PreviewKind, SearchBar, Theme, WorkspaceWindow,
 };
 
-use super::{command_palette::wait, failure, on_ui};
+use super::{command_palette::wait, date_at, failure, on_ui};
 
 static FRAMES: Mutex<Option<Vec<Instant>>> = Mutex::new(None);
 static HOLD_LISTING: AtomicBool = AtomicBool::new(false);
@@ -71,6 +71,10 @@ pub(super) async fn verify(
     }
     let offline = assets.join("image-000.png");
     fs::copy(&png, &offline)?;
+    for index in 0..=80 {
+        let kind = if index == 2 { "webp" } else { "png" };
+        date_at(&assets.join(format!("image-{index:03}.{kind}")), index)?;
+    }
     let wide: Vec<_> = offline.as_os_str().encode_wide().chain(Some(0)).collect();
     if unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) } == 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -507,19 +511,24 @@ async fn verify_navigation(ui: &Weak<WorkspaceWindow>, project: &str) -> Velocit
         ui.invoke_change_view(2, 0);
     })
     .await?;
+    // Files and folders share one order by date, so the old notes sit at one end.
     wait(ui, "files sorted by modification date", |ui| {
-        ui.get_second().view.sort == 1
-            && !ui.get_second().loading
+        let pane = ui.get_second();
+        pane.view.sort == 1
+            && !pane.view.grouped
+            && !pane.loading
             && ui
                 .get_items()
-                .row_data(2)
+                .row_data(if pane.descending { 3 } else { 0 })
                 .is_some_and(|row| row.name == "workspace-project notes.txt")
     })
     .await?;
     on_ui(ui, |ui| {
-        ui.invoke_select_row(2);
+        ui.invoke_select_row(if ui.get_second().descending { 3 } else { 0 });
         ui.invoke_focus_list();
-        ui.invoke_toggle_preview();
+        if !ui.get_preview_shown() {
+            ui.invoke_toggle_preview();
+        }
     })
     .await?;
     wait(ui, "the neighboring file preview", |ui| {

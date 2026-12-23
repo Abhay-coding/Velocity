@@ -8,7 +8,7 @@ use velocity_core::VelocityResult;
 
 use crate::{SearchBar, WorkspaceWindow};
 
-use super::{failure, key, on_ui, search, take_opened, ui_wait};
+use super::{date_at, failure, key, on_ui, search, take_opened, ui_wait};
 
 const SAVED_NAME: &str = "Phase seven fixture";
 const INDEX_QUERY: &str = "document-20.txt";
@@ -26,13 +26,14 @@ pub(super) async fn verify(
     fs::write(&nested, "Found in subfolders")?;
     fs::create_dir_all(&outside)?;
     for index in 0..65 {
-        fs::write(inside.join(format!("document-{index:02}.txt")), "indexed")?;
+        let file = inside.join(format!("document-{index:02}.txt"));
+        fs::write(&file, "indexed")?;
+        date_at(&file, index)?;
     }
-    fs::write(outside.join("document-20.txt"), "outside the index")?;
-    fs::write(
-        outside.join("workspace-boundary-unindexed-8436.txt"),
-        "outside the index",
-    )?;
+    for (place, name) in (0..).zip(["document-20.txt", "workspace-boundary-unindexed-8436.txt"]) {
+        fs::write(outside.join(name), "outside the index")?;
+        date_at(&outside.join(name), place)?;
+    }
 
     search(search_window, folder).await?;
     ui_wait(search_window, "the indexed workspace folder", move |ui| {
@@ -412,7 +413,9 @@ async fn save_split(
         ui.invoke_focus_list();
         dispatch(&ui, Key::F6);
         ui.invoke_enter_address(place.into());
-        ui.invoke_change_sort();
+        // Name from A to Z, then reversed.
+        ui.invoke_change_view(1, 0);
+        ui.invoke_change_view(1, 0);
     })
     .await?;
     check_folder(ui, outside, 2).await?;
@@ -432,7 +435,8 @@ async fn save_split(
                 && ui.get_second().descending
                 && ui.get_second().selected == 1
                 && ui.get_first().query == INDEX_QUERY
-                && !ui.get_first().descending
+                && ui.get_second().view.sort == 0
+                && ui.get_first().view.sort != 0
         },
     )
     .await?;

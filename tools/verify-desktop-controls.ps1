@@ -87,6 +87,13 @@ try {
             }
             [IO.File]::Create((Join-Path $group "shutdown-$index.txt")).Dispose()
         }
+        # Results show the newest files first, so dates in name order keep the expected rows.
+        $place = 0
+        $now = Get-Date
+        Get-ChildItem -LiteralPath $healthy -Recurse | Where-Object { $_.DirectoryName -ne $downloads } | Sort-Object Name, FullName | ForEach-Object {
+            $_.LastWriteTime = $now.AddSeconds(-60 - $place)
+            $place += 10
+        }
         $binary = if ($Target) { Join-Path $targetDir "$Target/debug/velocity-ui.exe" } else { Join-Path $targetDir 'debug/velocity-ui.exe' }
         Copy-Item -LiteralPath $binary -Destination $stage
         $excluded = Join-Path $stage 'phase-three-excluded'

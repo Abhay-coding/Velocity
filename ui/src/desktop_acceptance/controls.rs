@@ -70,6 +70,12 @@ pub(crate) fn record_open(path: &Path) {
     }
 }
 
+/// Search results and folders show the newest files first. Dates a second apart fix the order.
+pub(super) fn date_at(path: &Path, place: u64) -> io::Result<()> {
+    let time = std::time::SystemTime::now() - Duration::from_secs(60 + place);
+    fs::OpenOptions::new().write(true).open(path)?.set_times(fs::FileTimes::new().set_modified(time))
+}
+
 pub(super) fn take_opened() -> Vec<PathBuf> {
     std::mem::take(&mut *OPENED.lock().unwrap())
 }
@@ -392,7 +398,7 @@ async fn verify(
     })
     .await?;
     press(ui, Key::Return).await?;
-    expect_opened(&stage.join("healthy/dispatch-z-archive")).await?;
+    expect_folder(ui, &stage.join("healthy/dispatch-z-archive")).await?;
     on_ui(ui, |ui| ui.invoke_filter_requested(0)).await?;
     ui_wait(ui, "the original order and count after selecting All", move |ui| {
         ui.get_result_summary() == "100 of 106 results"
@@ -477,6 +483,17 @@ async fn verify(
     .map_err(|_| failure("Reindex did not publish a new revision"))?;
     println!("Pause preserved the prior index, Resume caught up, and Reindex published");
 
+    // Escape leads back to open folder tabs. Without any, it hides the window.
+    if on_ui(ui, |ui| ui.get_tabs().row_count() > 0).await? {
+        press(ui, Key::Escape).await?;
+        ui_wait(ui, "Escape returning to the open tabs", |ui| ui.get_browsing() && ui.window().is_visible()).await?;
+        on_ui(ui, |ui| {
+            for tab in ui.get_tabs().iter().collect::<Vec<_>>() {
+                ui.invoke_close_tab(tab.id);
+            }
+        }).await?;
+        ui_wait(ui, "search after the last tab closed", |ui| !ui.get_browsing() && ui.get_tabs().row_count() == 0).await?;
+    }
     press(ui, Key::Escape).await?;
     ui_wait(ui, "Escape hiding the window", |ui| {
         !ui.window().is_visible()
@@ -794,7 +811,7 @@ async fn verify_paging(
     expect_selection(ui, &folder).await?;
     take_opened();
     press(ui, Key::Return).await?;
-    expect_opened(&folder).await?;
+    expect_folder(ui, &folder).await?;
     for _ in 0..7 {
         press(ui, Key::UpArrow).await?;
     }
@@ -806,7 +823,11 @@ async fn verify_paging(
     let root = root.to_owned();
     on_ui(ui, move |ui| {
         let revision = native.status().revision;
-        fs::rename(root.join("dispatch-001.txt"), root.join("dispatch-y-late.txt"))?;
+        let late = root.join("dispatch-y-late.txt");
+        fs::rename(root.join("dispatch-001.txt"), &late)?;
+        // A date after the last file moves the row from the first page to the second.
+        let time = fs::metadata(root.join("dispatch-105.txt"))?.modified()? - Duration::from_secs(5);
+        fs::OpenOptions::new().write(true).open(&late)?.set_times(fs::FileTimes::new().set_modified(time))?;
         // Keep the UI timer from refreshing page one before the next-page request.
         let deadline = Instant::now() + Duration::from_secs(3);
         while native.status().revision == revision {
@@ -857,8 +878,17 @@ async fn verify_live_selection(ui: &Weak<SearchBar>, root: &Path) -> VelocityRes
     let first = root.join("stable-a");
     let selected = root.join("stable-b");
     let last = root.join("stable-c");
-    fs::create_dir(&selected)?;
+    // The newest folder comes first.
     fs::create_dir(&last)?;
+    sleep(Duration::from_millis(1100)).await;
+    fs::create_dir(&selected)?;
+    // Both must be indexed first, because a row that arrives later does not take the selection.
+    for name in ["stable-c", "stable-b"] {
+        search(ui, name).await?;
+        ui_wait(ui, "each live selection folder", move |ui| {
+            ui.get_result_summary() == "1 result" && ui.get_detail().name == name
+        }).await?;
+    }
     search(ui, "stable-").await?;
     ui_wait(ui, "the live selection fixture", |ui| ui.get_result_summary() == "2 results").await?;
     expect_selection(ui, &selected).await?;
@@ -870,14 +900,14 @@ async fn verify_live_selection(ui: &Weak<SearchBar>, root: &Path) -> VelocityRes
         Ok::<(), io::Error>(())
     })
     .await??;
-    expect_opened(&selected).await?;
+    expect_folder(ui, &selected).await?;
     ui_wait(ui, "the existing selection after a new row above it", |ui| {
         ui.get_result_position() == "Result 2 of 3" && ui.get_detail().name == "stable-b"
     })
     .await?;
     take_opened();
     press(ui, Key::Return).await?;
-    expect_opened(&selected).await?;
+    expect_folder(ui, &selected).await?;
 
     take_opened();
     on_ui(ui, move |ui| {
@@ -1245,6 +1275,19 @@ async fn expect_opened(path: &Path) -> VelocityResult<()> {
     })
     .await
     .map_err(|_| failure(&format!("Windows Shell did not open {}", path.display())))
+}
+
+/// Folders open in a tab of the same window, and the results stay behind it.
+async fn expect_folder(ui: &Weak<SearchBar>, path: &Path) -> VelocityResult<()> {
+    let folder = path.to_path_buf();
+    ui_wait(ui, &format!("a tab with {}", path.display()), move |ui| {
+        ui.get_browsing() && Path::new(ui.get_location().as_str()) == folder
+    }).await?;
+    on_ui(ui, |ui| {
+        ui.invoke_close_tab(ui.get_active_tab());
+        ui.invoke_return_to_search();
+    }).await?;
+    ui_wait(ui, "the results behind the folder", |ui| !ui.get_browsing()).await
 }
 
 #[derive(Clone, Copy)]
