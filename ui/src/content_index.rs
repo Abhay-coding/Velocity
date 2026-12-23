@@ -457,6 +457,7 @@ pub(crate) fn excerpt(path: &Path, text: &str) -> Option<String> {
         }))
     })?;
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim_start_matches(['-', '*', '#', '>', ' ']);
     let lower = line.to_lowercase();
     let at = wanted.first().and_then(|word| lower.find(word.as_str())).map_or(0, |at| lower[..at].chars().count());
     let from = at.saturating_sub(24);
@@ -576,5 +577,90 @@ mod tests {
         fs::write(&path, "one\ntwo\nThe Payment terms are net 30").unwrap();
         assert_eq!(excerpt(&path, "payment ter").unwrap(), "Line 3 · The Payment terms are net 30");
         assert!(excerpt(&path, "missing").is_none());
+    }
+
+    /// cargo test --release -p velocity-ui measure_content -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "measures 20,000 generated documents"]
+    async fn measure_content_search() {
+        use windows_sys::Win32::System::{ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS}, Threading::{GetCurrentProcess, GetProcessTimes}};
+        let used = || unsafe {
+            let (mut created, mut exited, mut kernel, mut user) = std::mem::zeroed();
+            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user);
+            let seconds = |time: windows_sys::Win32::Foundation::FILETIME| f64::from(time.dwLowDateTime) / 1e7 + f64::from(time.dwHighDateTime) * 429.4967296;
+            let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+            (seconds(kernel) + seconds(user), memory.PagefileUsage as f64 / 1048576., memory.PeakPagefileUsage as f64 / 1048576.)
+        };
+        let files = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let mut seed = 7u64;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let mut bytes = 0;
+        for number in 0..20_000 {
+            let folder = files.path().join(format!("{:03}", number / 200));
+            if number % 200 == 0 { fs::create_dir(&folder).unwrap(); }
+            let mut text = String::new();
+            for word in 0..300 {
+                // A few words are common and most are rare, as in real writing.
+                let share = (next() % 1_000_000) as f64 / 1e6;
+                text.push_str(&format!("w{}{}", (30_000f64.powf(share)) as u32, if word % 12 == 11 { ".\n" } else { " " }));
+            }
+            if number % 400 == 0 { text.push_str("the signed payment terms\n"); }
+            if number % 500 == 0 { text.push_str("moving the postgres cluster\n"); }
+            bytes += text.len();
+            fs::write(folder.join(format!("{number}.txt")), text).unwrap();
+        }
+        let provider = Arc::new(FolderProvider::new(vec![files.path().to_owned()], &[]).unwrap());
+        provider.initialize().await.unwrap();
+        let before = used();
+        let started = std::time::Instant::now();
+        let index = ContentIndex::open(provider, Some(store.path().join("content.toml")), Some(store.path().join("content")));
+        index.change(Settings { enabled: true, related: false, folders: vec![files.path().to_owned()] }).unwrap();
+        while !index.status().ready { std::thread::sleep(Duration::from_millis(20)); }
+        let after = used();
+        let disk: u64 = fs::read_dir(store.path().join("content")).unwrap().flatten().map(|file| file.metadata().unwrap().len()).sum();
+        println!("built files={} source_mb={:.1} wall_s={:.1} cpu_s={:.1} index_mb={:.1} disk_mb={:.1} private_mb={:.1}->{:.1} peak_mb={:.1}",
+            index.status().files, bytes as f64 / 1048576., started.elapsed().as_secs_f64(), after.0 - before.0,
+            index.status().memory as f64 / 1048576., disk as f64 / 1048576., before.1, after.1, after.2);
+        let never = AtomicBool::new(false);
+        for related in [false, true] {
+            index.change(Settings { related, ..index.settings() }).unwrap();
+            for text in ["w7", "w2500", "payment terms", "w3 w9 w40", "database migration", "missingword"] {
+                let cpu = used().0;
+                let mut times: Vec<_> = (0..200).map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(index.search(text, &never));
+                    started.elapsed().as_secs_f64() * 1000.
+                }).collect();
+                let first = times[0];
+                times.sort_unstable_by(f64::total_cmp);
+                println!("related={related} {text:?} hits={} first_ms={first:.2} p50_ms={:.2} p95_ms={:.2} cpu_ms={:.2}",
+                    index.search(text, &never).unwrap().len(), times[99], times[189], (used().0 - cpu) * 5.);
+            }
+        }
+        index.change(Settings::default()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!store.path().join("content").exists() && index.search("w7", &never).is_none());
+        println!("turned off private_mb={:.1}", used().1);
+
+        // Wording people might use for a document that says it differently.
+        let pairs = [
+            ("database migration", "Moving Postgres to the new cluster"), ("vendor costs", "Supplier expenses for March"),
+            ("server outage", "Downtime on the main server"), ("staff orientation", "Onboarding for new staff"),
+            ("password rotation", "Renew the credentials each quarter"), ("launch deadline", "The release is due on Friday"),
+            ("holiday booking", "Vacation reservation for two"), ("car repair", "The automobile was fixed by the mechanic"),
+            ("doctor visit", "Appointment with the physician"), ("house rent", "Monthly lease payment for the apartment"),
+            ("job application", "Applying for the open position"), ("tax return", "Annual income filing"),
+            ("salary increase", "The pay raise starts in May"), ("customer complaint", "The client was unhappy with the service"),
+            ("flight ticket", "Boarding pass and airline itinerary"), ("insurance claim", "Compensation request after the storm"),
+        ];
+        let texts: Vec<_> = pairs.iter().map(|(_, text)| *text).collect();
+        let part = part(&texts);
+        for related in [false, true] {
+            let found = pairs.iter().enumerate().filter(|(index, (query, _))| find(&part, query, related).contains(&(*index as u32))).count();
+            let wrong: usize = pairs.iter().enumerate().map(|(index, (query, _))| find(&part, query, related).iter().filter(|doc| **doc != index as u32).count()).sum();
+            println!("meaning related={related} found={found}/{} wrong={wrong}", pairs.len());
+        }
     }
 }

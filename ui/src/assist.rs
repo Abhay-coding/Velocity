@@ -190,6 +190,7 @@ impl Assist {
         if shown.iter().map(|item| PathBuf::from(item.path.as_str())).eq(folders.iter().cloned()) { return; }
         self.roots.borrow_mut().retain(|root| folders.contains(root));
         ui.set_search_locations(ModelRc::new(VecModel::from(folders.iter().map(|path| LocationItem {
+            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into(),
             path: path.to_string_lossy().into_owned().into(),
             selected: false,
         }).collect::<Vec<_>>())));

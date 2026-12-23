@@ -1,43 +1,53 @@
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
-    file_jobs::{self, Conflict, Receipt, Transfer, TransferControl},
-    WorkspaceWindow,
+    file_jobs::{self, Conflict, Receipt, TransferControl},
+    FileDesk, TransferRow, WorkspaceWindow,
 };
 
-use super::{clipboard, file_commands::arrive, Browser};
+use super::{
+    clipboard,
+    file_commands::arrive,
+    for_each_detached,
+    queue::{Finished, Job, Kind, Phase, Queue, Request},
+    Browser,
+};
+
+thread_local! {
+    static TICK: slint::Timer = slint::Timer::default();
+}
 
 #[derive(Default)]
 pub(super) struct State {
+    /// Short jobs such as a rename. Copies, moves and deletes use the queue.
     running: Mutex<Option<Arc<AtomicBool>>>,
-    paused: AtomicBool,
     history: Mutex<History>,
+    pub(super) queue: Arc<Queue>,
 }
 
 pub(super) enum Plan {
-    Rename(file_jobs::RenamePlan),
     Organize(file_jobs::OrganizePlan),
 }
 
 impl Plan {
     fn rows(&self) -> Vec<String> {
         match self {
-            Self::Rename(plan) => plan.rows(),
             Self::Organize(plan) => plan.rows(),
         }
     }
 
     fn run(self, cancel: &AtomicBool) -> (Vec<Receipt>, String) {
         match self {
-            Self::Rename(plan) => plan.run(cancel),
             Self::Organize(plan) => plan.run(cancel),
         }
     }
@@ -60,8 +70,12 @@ impl History {
 }
 
 impl State {
-    pub(super) fn unpause(&self) {
-        self.paused.store(false, Ordering::Release);
+    pub(super) fn job_running(&self) -> bool {
+        self.running.lock().unwrap().is_some()
+    }
+
+    pub(super) fn record(&self, receipts: Vec<Receipt>) {
+        self.history.lock().unwrap().record(receipts);
     }
 
     fn begin(&self, ui: &WorkspaceWindow) -> Option<Arc<AtomicBool>> {
@@ -71,16 +85,16 @@ impl State {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.paused.store(false, Ordering::Release);
-        ui.set_transfer_paused(false);
         *running = Some(cancel.clone());
         ui.set_transfer_busy(true);
+        ui.global::<FileDesk>().set_job_running(true);
         Some(cancel)
     }
 
     fn paint(&self, ui: &WorkspaceWindow) {
-        ui.set_transfer_busy(self.running.lock().unwrap().is_some());
-        ui.set_transfer_paused(self.paused.load(Ordering::Acquire));
+        let job = self.job_running();
+        ui.set_transfer_busy(job || self.queue.working() > 0);
+        ui.global::<FileDesk>().set_job_running(job);
         // The worker holds the history while it moves receipts. Never wait for disk on the UI thread.
         if let Ok(history) = self.history.try_lock() {
             ui.set_can_undo_transfer(!history.undo.is_empty());
@@ -89,10 +103,8 @@ impl State {
     }
 
     fn finish(&self, ui: &slint::Weak<WorkspaceWindow>, message: String) {
-        self.paused.store(false, Ordering::Release);
         self.running.lock().unwrap().take();
         let _ = ui.upgrade_in_event_loop(move |ui| {
-            ui.set_can_pause_transfer(false);
             ui.invoke_refresh_transfer_state();
             ui.invoke_transfer_done();
             ui.set_action_notice(message.into());
@@ -104,21 +116,125 @@ impl State {
 pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<PathBuf>, String) {
     let mut sent = Vec::new();
     let mut problems = Vec::new();
-    for path in paths {
-        if cancel.load(Ordering::Acquire) {
-            problems.push("Canceled".into());
-            break;
-        }
-        match file_jobs::recycle(&path, cancel) {
-            Ok(()) => sent.push(path),
-            Err(error) => problems.push(format!("{} · {error:#}", path.display())),
-        }
+    file_jobs::recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
+        Ok(()) => sent.push(path.to_owned()),
+        Err(error) => problems.push(format!("{} · {error:#}", path.display())),
+    });
+    if cancel.load(Ordering::Acquire) {
+        problems.push("Canceled".into());
     }
     let mut result = format!("{} sent to the Windows Recycle Bin", sent.len());
     if !problems.is_empty() {
         result.push_str(&format!(" · {}", problems.join(" / ")));
     }
     (sent, result)
+}
+
+fn time_left(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s left"),
+        60..3600 => format!("{} min left", seconds.div_ceil(60)),
+        _ => format!("{} h {} min left", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+fn row(job: &Job) -> TransferRow {
+    let paused = job.is_paused() && !job.phase.finished();
+    let mut detail = match job.phase {
+        Phase::Waiting => "Waiting for its turn".to_owned(),
+        Phase::Counting => "Counting files…".to_owned(),
+        Phase::Asking => {
+            let names = if job.conflicts == 1 { "1 name is" } else { &format!("{} names are", job.conflicts) };
+            format!("{names} already in use there. Replace sends the existing files to the Recycle Bin and merges folders.")
+        }
+        Phase::Running => {
+            let mut parts = if job.bytes > 0 {
+                vec![format!("{} of {}", crate::format_bytes(job.copied()), crate::format_bytes(job.bytes))]
+            } else {
+                vec![format!("{} of {}", job.done + job.skipped, job.total)]
+            };
+            if !paused && job.speed > 1. {
+                parts.push(format!("{}/s", crate::format_bytes(job.speed as u64)));
+                parts.extend(job.seconds_left().map(time_left));
+            }
+            let current = job.progress.current.lock().unwrap();
+            if !current.is_empty() {
+                parts.push(current.clone());
+            }
+            parts.join(" · ")
+        }
+        _ => job.message.clone(),
+    };
+    if paused {
+        detail = format!("Paused · {detail}");
+    }
+    const SHOWN: usize = 5;
+    let mut problems: Vec<_> = job
+        .problems
+        .iter()
+        .take(SHOWN)
+        .map(|problem| {
+            let name = problem.source.file_name().unwrap_or(problem.source.as_os_str());
+            format!("{} · {}", name.to_string_lossy(), problem.reason)
+        })
+        .collect();
+    if job.problems.len() > SHOWN {
+        problems.push(format!("and {} more", job.problems.len() - SHOWN));
+    }
+    TransferRow {
+        id: job.id,
+        title: job.title.as_str().into(),
+        detail: detail.into(),
+        state: match job.phase {
+            Phase::Asking => 4,
+            Phase::Done => 5,
+            Phase::Problems => 6,
+            Phase::Canceled => 7,
+            _ if paused => 3,
+            Phase::Waiting => 0,
+            Phase::Counting => 1,
+            Phase::Running => 2,
+        },
+        portion: job.portion(),
+        problems: problems.join("\n").into(),
+        retry: job.can_retry(),
+        reveal: job.folder.is_some(),
+    }
+}
+
+/// Shows the queue in one window. Rows change in place, so a button keeps its press while numbers move.
+fn paint_queue(ui: &WorkspaceWindow, state: &State) {
+    let desk = ui.global::<FileDesk>();
+    let (rows, summary, portion, active, asking) = state.queue.read(|jobs| {
+        let rows: Vec<_> = jobs.iter().rev().map(row).collect();
+        let busy: Vec<_> = jobs.iter().filter(|job| !job.phase.finished()).collect();
+        let asking = busy.iter().filter(|job| job.phase == Phase::Asking).count();
+        let summary = match busy.as_slice() {
+            [job] if asking == 0 => {
+                let detail = row(job).detail;
+                format!("{} · {detail}", job.title)
+            }
+            _ if asking > 0 => "Some names are already in use".into(),
+            _ => format!("{} transfers", busy.len()),
+        };
+        let portion = busy.iter().map(|job| job.portion()).sum::<f32>() / busy.len().max(1) as f32;
+        (rows, summary, portion, busy.len(), asking)
+    });
+    let shown = desk.get_transfers();
+    if shown.row_count() == rows.len() && shown.iter().zip(&rows).all(|(old, new)| old.id == new.id) {
+        for (index, new) in rows.into_iter().enumerate() {
+            if shown.row_data(index).as_ref() != Some(&new) {
+                shown.set_row_data(index, new);
+            }
+        }
+    } else {
+        desk.set_transfers(ModelRc::new(VecModel::from(rows)));
+    }
+    desk.set_transfer_summary(summary.into());
+    desk.set_transfer_portion(portion);
+    desk.set_transfers_active(active as i32);
+    desk.set_transfers_asking(asking as i32);
+    state.paint(ui);
 }
 
 impl Browser {
@@ -129,7 +245,146 @@ impl Browser {
         });
     }
 
+    /// Called after the event loop ends.
+    pub(crate) fn stop_transfers(&self) {
+        // Undone copies wait in hidden folders, which go away with the history.
+        if let Ok(mut history) = self.services.transfers.history.try_lock() {
+            history.undo.clear();
+            history.redo.clear();
+        }
+        self.services.transfers.queue.shut_down();
+    }
+
+    pub(super) fn each_window(&self, mut update: impl FnMut(&WorkspaceWindow)) {
+        if let Some(ui) = self.primary.upgrade() {
+            update(&ui);
+        }
+        for_each_detached(update);
+    }
+
+    fn paint_transfers(&self) {
+        let state = self.services.transfers.clone();
+        self.each_window(|ui| paint_queue(ui, &state));
+    }
+
+    /// Repaints a few times a second while work is running, and stops by itself.
+    fn watch_transfers(&self) {
+        self.paint_transfers();
+        let this = self.clone();
+        TICK.with(|timer| {
+            timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+                let queue = &this.services.transfers.queue;
+                queue.sample();
+                this.paint_transfers();
+                if queue.working() == 0 {
+                    TICK.with(slint::Timer::stop);
+                }
+            });
+        });
+    }
+
+    fn report(&self, ui: &WorkspaceWindow) -> Arc<dyn Fn(Finished) + Send + Sync> {
+        let (weak, primary) = (ui.as_weak(), self.primary.clone());
+        let (state, jobs) = (self.state.clone(), self.services.transfers.clone());
+        Arc::new(move |end: Finished| {
+            if !end.receipts.is_empty() {
+                jobs.record(end.receipts);
+            } else if !end.arrived.is_empty() {
+                jobs.history.lock().unwrap().redo.clear();
+            }
+            if let Some(folder) = end.arrived.first().and_then(|path| path.parent()) {
+                let folder = folder.to_owned();
+                arrive(&state, &folder, end.arrived, false);
+            }
+            let (weak, primary, jobs) = (weak.clone(), primary.clone(), jobs.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                jobs.queue.settle(end.id);
+                let origin = weak.upgrade();
+                let mut show = |ui: &WorkspaceWindow| {
+                    // Reloading would close a name that is being typed. That edit reloads when it ends.
+                    if end.ended && ui.get_browsing() && !ui.get_renaming() {
+                        ui.invoke_transfer_done();
+                    }
+                    paint_queue(ui, &jobs);
+                };
+                if let Some(ui) = primary.upgrade() {
+                    show(&ui);
+                }
+                for_each_detached(&mut show);
+                if let Some(ui) = origin {
+                    ui.set_action_notice(end.message.into());
+                    if !end.ended {
+                        ui.global::<FileDesk>().set_transfers_open(true);
+                    }
+                }
+            });
+        })
+    }
+
+    pub(super) fn enqueue(&self, ui: &WorkspaceWindow, request: Request) {
+        let report = self.report(ui);
+        self.services.transfers.queue.add(request, &self.services.runtime, report);
+        ui.set_action_notice("".into());
+        self.watch_transfers();
+    }
+
+    fn transfer_action(&self, ui: &WorkspaceWindow, id: i32, action: i32) {
+        let queue = self.services.transfers.queue.clone();
+        match action {
+            0 => queue.pause(id),
+            1 => queue.cancel(id),
+            2 => queue.retry(id),
+            3 => queue.decide(id, Conflict::Skip),
+            4 => queue.decide(id, Conflict::KeepBoth),
+            5 => queue.decide(id, Conflict::Replace),
+            6 => queue.clear_finished(),
+            7 => {
+                if let Some(folder) = queue.folder(id) {
+                    ui.global::<FileDesk>().set_transfers_open(false);
+                    self.add_tab(ui, super::TabSnapshot::at(super::Location::folder(folder)));
+                }
+            }
+            _ => {}
+        }
+        queue.pump(&self.services.runtime, &self.report(ui));
+        self.watch_transfers();
+    }
+
+    fn wire_queue(&self, ui: &WorkspaceWindow) {
+        let desk = ui.global::<FileDesk>();
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_transfer_action(move |id, action| {
+            if let Some(ui) = weak.upgrade() {
+                this.transfer_action(&ui, id, action);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        let warned: Cell<Option<Instant>> = Cell::default();
+        desk.on_may_quit(move || {
+            let asked = warned.replace(Some(Instant::now()));
+            if this.services.transfers.queue.working() == 0
+                || asked.is_some_and(|asked| asked.elapsed() < Duration::from_secs(30))
+            {
+                return true;
+            }
+            if let Some(ui) = weak.upgrade() {
+                let empty = this.state.lock().unwrap().active().is_none();
+                if empty {
+                    if let Some(folder) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+                        this.add_tab(&ui, super::TabSnapshot::at(super::Location::folder(folder)));
+                    }
+                }
+                ui.invoke_begin_browsing();
+                ui.global::<FileDesk>().set_transfers_open(true);
+                ui.set_action_notice("Transfers are still running. Quit again to stop them".into());
+            }
+            false
+        });
+        paint_queue(ui, &self.services.transfers);
+    }
+
     pub(super) fn wire_transfers(&self, ui: &WorkspaceWindow) {
+        self.wire_queue(ui);
         let weak = ui.as_weak();
         let this = self.clone();
         ui.on_transfer_selection(move |move_files, keep_both| {
@@ -143,17 +398,6 @@ impl Browser {
                 cancel.store(true, Ordering::Release);
                 if let Some(ui) = weak.upgrade() {
                     ui.set_action_notice("Canceling after the current operation…".into());
-                }
-            }
-        });
-        let weak = ui.as_weak();
-        let state = self.services.transfers.clone();
-        ui.on_pause_transfer(move || {
-            if let Some(ui) = weak.upgrade() {
-                let paused = !state.paused.fetch_xor(true, Ordering::AcqRel);
-                ui.set_transfer_paused(paused);
-                if paused {
-                    ui.set_action_notice("Transfer paused".into());
                 }
             }
         });
@@ -192,36 +436,7 @@ impl Browser {
         let this = self.clone();
         ui.on_paste_files(move |keep_both| {
             let Some(ui) = weak.upgrade() else { return };
-            let folder = this.state.lock().unwrap().active().and_then(|tab| {
-                tab.active()
-                    .view()
-                    .location
-                    .path()
-                    .map(std::path::Path::to_owned)
-            });
-            let Some(folder) = folder else {
-                ui.set_action_notice("Open a folder to paste files".into());
-                return;
-            };
-            match clipboard::get() {
-                Some((paths, cut)) => this.start_transfer(
-                    &ui,
-                    paths,
-                    folder,
-                    if cut.is_some() {
-                        Transfer::Move
-                    } else {
-                        Transfer::Copy
-                    },
-                    if keep_both {
-                        Conflict::KeepBoth
-                    } else {
-                        Conflict::Skip
-                    },
-                    cut,
-                ),
-                None => ui.set_action_notice("The clipboard contains no files".into()),
-            }
+            this.paste(&ui, Some(policy(keep_both)));
         });
         let weak = ui.as_weak();
         let this = self.clone();
@@ -278,40 +493,9 @@ impl Browser {
         ui.on_duplicate_selection(move || {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(folder) = this.active_folder() {
-                this.start_transfer(
-                    &ui,
-                    this.selected_files(),
-                    folder,
-                    Transfer::Copy,
-                    Conflict::KeepBoth,
-                    None,
-                );
+                let conflict = Some(Conflict::KeepBoth);
+                this.start_transfer(&ui, this.selected_files(), folder, Kind::Copy, conflict, None);
             }
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
-        ui.on_rename_selection(move |name| {
-            let Some(ui) = weak.upgrade() else { return };
-            let paths = this.selected_files();
-            let [path] = paths.as_slice() else {
-                ui.set_action_notice("Select one item to rename".into());
-                return;
-            };
-            let (name, path) = (name.to_string(), path.clone());
-            this.single_job(&ui, "Renaming item…", move |cancel| {
-                let (target, receipt) = file_jobs::rename_one(&path, &name, cancel)?;
-                Ok((format!("Renamed to {}", target.display()), receipt))
-            });
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
-        ui.on_plan_rename(move |template| {
-            let Some(ui) = weak.upgrade() else { return };
-            let paths = this.selected_files();
-            let template = template.to_string();
-            this.review(&ui, move || {
-                file_jobs::RenamePlan::prepare(paths, &template).map(Plan::Rename)
-            });
         });
         let weak = ui.as_weak();
         let this = self.clone();
@@ -382,9 +566,8 @@ impl Browser {
             if paths.is_empty() {
                 return;
             }
-            this.single_job(&ui, "Sending files to the Recycle Bin…", move |cancel| {
-                Ok((recycle_all(paths, cancel).1, None))
-            });
+            let request = Request { kind: Kind::Recycle, paths, folder: None, policy: None, verify: false, cut: None, hold: None };
+            this.enqueue(&ui, request);
         });
         let weak = ui.as_weak();
         let this = self.clone();
@@ -447,20 +630,25 @@ impl Browser {
         message: &str,
         work: impl FnOnce(&AtomicBool) -> anyhow::Result<(String, Option<Receipt>)> + Send + 'static,
     ) {
+        self.job(ui, message, |cancel| work(cancel).map(|(message, receipt)| (message, receipt.into_iter().collect())));
+    }
+
+    /// Runs one short job at a time. What it returns can be undone together.
+    pub(super) fn job(
+        &self,
+        ui: &WorkspaceWindow,
+        message: &str,
+        work: impl FnOnce(&AtomicBool) -> anyhow::Result<(String, Vec<Receipt>)> + Send + 'static,
+    ) {
         let jobs = self.services.transfers.clone();
         let Some(cancel) = jobs.begin(ui) else { return };
         ui.set_action_notice(message.into());
         let weak = ui.as_weak();
         self.services.runtime.spawn_blocking(move || {
             let message = match work(&cancel) {
-                Ok((message, receipt)) => {
-                    if let Some(receipt) = receipt {
-                        let mut history = jobs.history.lock().unwrap();
-                        history.redo.clear();
-                        history.undo.push(vec![receipt]);
-                        if history.undo.len() > 20 {
-                            history.undo.remove(0);
-                        }
+                Ok((message, receipts)) => {
+                    if !receipts.is_empty() {
+                        jobs.record(receipts);
                     }
                     message
                 }
@@ -541,119 +729,41 @@ impl Browser {
             ui.set_action_notice("Open a destination folder in the other pane".into());
             return;
         };
-        let action = if move_files {
-            Transfer::Move
-        } else {
-            Transfer::Copy
-        };
-        let conflict = if keep_both {
-            Conflict::KeepBoth
-        } else {
-            Conflict::Skip
-        };
-        self.start_transfer(ui, paths, folder, action, conflict, None);
+        let kind = if move_files { Kind::Move } else { Kind::Copy };
+        self.start_transfer(ui, paths, folder, kind, Some(policy(keep_both)), None);
     }
 
-    fn start_transfer(
+    /// `policy` is what to do about taken names. None asks once, before anything changes.
+    pub(super) fn paste(&self, ui: &WorkspaceWindow, policy: Option<Conflict>) {
+        let Some(folder) = self.active_folder() else {
+            ui.set_action_notice("Open a folder to paste files".into());
+            return;
+        };
+        match clipboard::get() {
+            Ok(Some((paths, cut))) => {
+                let kind = if cut.is_some() { Kind::Move } else { Kind::Copy };
+                self.start_transfer(ui, paths, folder, kind, policy, cut);
+            }
+            Ok(None) => ui.set_action_notice("The clipboard contains no files".into()),
+            Err(_) => ui.set_action_notice("Another app is using the clipboard. Try to paste again".into()),
+        }
+    }
+
+    pub(super) fn start_transfer(
         &self,
         ui: &WorkspaceWindow,
         paths: Vec<PathBuf>,
         folder: PathBuf,
-        action: Transfer,
-        conflict: Conflict,
+        kind: Kind,
+        policy: Option<Conflict>,
         cut: Option<u32>,
     ) {
         if paths.is_empty() {
             ui.set_action_notice("Select files or folders to transfer".into());
             return;
         }
-        let jobs = self.services.transfers.clone();
-        let Some(cancel) = jobs.begin(ui) else { return };
-        let weak = ui.as_weak();
         let verify = ui.get_verify_copy();
-        ui.set_can_pause_transfer(true);
-        let state = self.state.clone();
-        self.services.runtime.spawn_blocking(move || {
-            let control = TransferControl {
-                cancel: &cancel,
-                pause: Some(&jobs.paused),
-                verify,
-                expected: None,
-            };
-            let mut receipts = Vec::new();
-            let mut arrived = Vec::new();
-            let mut complete = 0;
-            let mut skipped = 0;
-            let mut failures = Vec::new();
-            let total = paths.len();
-            for (index, path) in paths.into_iter().enumerate() {
-                if cancel.load(Ordering::Acquire) {
-                    break;
-                }
-                if action == Transfer::Move
-                    && path
-                        .parent()
-                        .is_some_and(|parent| clipboard::same_folder(parent, &folder))
-                {
-                    skipped += 1;
-                    continue;
-                }
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let progress = format!(
-                    "{} {}/{} · {}",
-                    if action == Transfer::Copy {
-                        "Copying"
-                    } else {
-                        "Moving"
-                    },
-                    index + 1,
-                    total,
-                    name
-                );
-                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(progress.into()));
-                match file_jobs::transfer_with_options(&path, &folder, action, conflict, &control) {
-                    Ok(Some((target, receipt))) => {
-                        complete += 1;
-                        arrived.push(target);
-                        receipts.extend(receipt);
-                    }
-                    Ok(None) => skipped += 1,
-                    Err(error) => failures.push(format!("{name} · {error:#}")),
-                }
-            }
-            if let Some(token) = cut.filter(|_| complete == total) {
-                clipboard::finish_cut(token);
-            }
-            if !arrived.is_empty() {
-                arrive(&state, &folder, arrived, false);
-            }
-            let undoable = receipts.len();
-            if complete > 0 {
-                let mut history = jobs.history.lock().unwrap();
-                history.redo.clear();
-                if !receipts.is_empty() {
-                    history.undo.push(receipts);
-                    if history.undo.len() > 20 {
-                        history.undo.remove(0);
-                    }
-                }
-            }
-            let mut message = format!(
-                "{complete} completed · {skipped} skipped · {} failed",
-                failures.len()
-            );
-            let remaining = total - complete - skipped - failures.len();
-            if remaining > 0 {
-                message.push_str(&format!(" · {remaining} not started"));
-            }
-            if undoable < complete {
-                message.push_str(&format!(" · {undoable} can be undone"));
-            }
-            if !failures.is_empty() {
-                message.push_str(&format!(" · {}", failures.join(" / ")));
-            }
-            jobs.finish(&weak, message);
-        });
+        self.enqueue(ui, Request { kind, paths, folder: Some(folder), policy, verify, cut, hold: None });
     }
 
     fn reverse_transfer(&self, ui: &WorkspaceWindow, redo: bool) {
@@ -672,11 +782,12 @@ impl Browser {
             let mut changed = Vec::new();
             let mut unchanged = Vec::new();
             let mut errors = Vec::new();
+            let mut parking = Default::default();
             if let Some(mut operation) = entries.pop() {
                 while let Some(mut receipt) = operation.pop() {
                     if cancel.load(Ordering::Acquire) {
                         unchanged.push(receipt);
-                    } else if let Err(error) = receipt.toggle() {
+                    } else if let Err(error) = receipt.toggle_with(&mut parking) {
                         errors.push(format!("{error:#}"));
                         unchanged.push(receipt);
                     } else {
@@ -707,4 +818,8 @@ impl Browser {
             jobs.finish(&weak, message);
         });
     }
+}
+
+fn policy(keep_both: bool) -> Conflict {
+    if keep_both { Conflict::KeepBoth } else { Conflict::Skip }
 }

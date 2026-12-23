@@ -1,0 +1,200 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Glyph, Theme } from "theme.slint";
+import { FileIcon } from "file-menu.slint";
+
+// state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled
+export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool }
+
+// action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder
+export global FileDesk {
+    in property <bool> job-running;
+    in property <[TransferRow]> transfers;
+    in property <int> transfers-active;
+    in property <int> transfers-asking;
+    in property <string> transfer-summary;
+    in property <float> transfer-portion;
+    in-out property <bool> transfers-open;
+    callback transfer-action(int, int);
+
+    // Drag and drop. kind: 0 nothing, 1 a row, 2 the folder of a pane, 3 a tab, 4 a place
+    in property <bool> dropping;
+    in property <bool> drop-ok;
+    in property <string> drop-hint;
+    in property <length> drop-y;
+    in-out property <int> drop-kind;
+    in-out property <int> drop-slot;
+    in-out property <int> drop-index;
+    callback drag-out(int, int);
+    callback drag-results();
+    callback window-shown();
+    public function drop-at(kind: int, slot: int, index: int) {
+        if dropping { drop-kind = kind; drop-slot = slot; drop-index = index; }
+    }
+
+    // One question at a time. Nothing happens until it is answered.
+    in property <string> question;
+    in property <string> question-button;
+    callback answer(bool);
+    // 0 restore, 1 delete permanently, 2 empty the Recycle Bin
+    callback bin-action(int);
+    callback find-copies();
+    callback may-quit() -> bool;
+}
+
+component Meter inherits Rectangle {
+    in property <float> portion;
+    in property <color> tint: Theme.accent;
+    height: 4px; border-radius: 2px; background: Theme.divider; clip: true;
+    accessible-role: progress-indicator; accessible-value: round(portion * 100); accessible-value-maximum: 100;
+    Rectangle {
+        x: 0px; width: parent.width * clamp(portion, 0, 1); height: parent.height; border-radius: 2px; background: tint;
+        animate width { duration: Theme.reduce-motion ? 0ms : 220ms; easing: ease-out; }
+    }
+}
+
+// One line above the status bar while something is being copied, moved or deleted.
+export component TransferStrip inherits Rectangle {
+    height: max(38px, 34px * Theme.text-scale);
+    background: Theme.surface; border-radius: 10px; border-width: 1px;
+    border-color: FileDesk.transfers-asking > 0 ? Theme.accent : Theme.rim;
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 5px; spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 4px;
+            Text {
+                text: FileDesk.transfer-summary; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide;
+                accessible-live-region: polite;
+            }
+            if FileDesk.transfers-asking == 0: Meter { portion: FileDesk.transfer-portion; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: FileDesk.transfers-asking > 0 ? "Choose…" : "Details"; primary: FileDesk.transfers-asking > 0; compact: true; clicked => { FileDesk.transfers-open = true; } }
+        }
+    }
+}
+
+export component TransferPanel inherits Rectangle {
+    callback close();
+    background: Theme.chrome; border-radius: 12px; border-width: 1px; border-color: Theme.line; clip: true;
+    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(event) => { if event.text == Key.Escape { close(); return accept; } return reject; }
+    }
+    init => { keys.focus(); }
+    VerticalLayout {
+        padding: 10px; spacing: 6px;
+        HorizontalLayout {
+            vertical-stretch: 0; spacing: 6px;
+            Text { text: "Transfers"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: "Clear finished"; compact: true; quiet: true; enabled: FileDesk.transfers.length > FileDesk.transfers-active; clicked => { FileDesk.transfer-action(0, 6); } }
+            Button { text: "Close"; accessible-name: "Close transfers"; compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
+        }
+        if FileDesk.transfers.length == 0: VerticalLayout {
+            vertical-stretch: 1; alignment: center; spacing: 6px;
+            Text { text: "No transfers yet"; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-alignment: center; }
+            Text { text: "Copies, moves and deletes appear here with their progress."; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
+        }
+        if FileDesk.transfers.length > 0: ListView {
+            vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off; accessible-label: "Transfers";
+            for job in FileDesk.transfers: Rectangle {
+                height: body.preferred-height + 8px;
+                Rectangle {
+                    height: parent.height - 6px; y: 0px; border-radius: 9px; background: Theme.surface;
+                    border-width: 1px; border-color: job.state == 4 ? Theme.accent : Theme.rim;
+                }
+                body := VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width;
+                    padding: 10px; padding-bottom: 12px; spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: job.title; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        if job.state < 4: Text { text: round(job.portion * 100) + "%"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    }
+                    if job.state < 4: Meter { portion: job.portion; tint: job.state == 3 ? Theme.muted : Theme.accent; }
+                    Text {
+                        text: job.detail; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                        color: job.state == 6 ? Theme.danger : Theme.muted;
+                    }
+                    if job.problems != "": Text { text: job.problems; color: Theme.ink; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 5px; alignment: start;
+                        if job.state < 4: Button { text: job.state == 3 ? "Resume" : "Pause"; compact: true; clicked => { FileDesk.transfer-action(job.id, 0); } }
+                        if job.state == 4: Button { text: "Keep both"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 4); } }
+                        if job.state == 4: Button { text: "Skip these"; compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
+                        if job.state == 4: Button { text: "Replace"; accessible-name: "Replace. Existing files go to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
+                        if job.retry: Button { text: "Try again"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
+                        if job.state <= 4: Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
+                        if job.state > 4 && job.reveal: Button { text: "Show folder"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Lets a tab or a place receive dragged files.
+export component DropSpot inherits TouchArea {
+    in property <int> kind;
+    in property <int> index;
+    pointer-event(event) => { if event.kind == PointerEventKind.move { FileDesk.drop-at(kind, 0, index); } }
+    Rectangle {
+        visible: FileDesk.drop-ok && FileDesk.drop-kind == kind && FileDesk.drop-index == index;
+        border-radius: 7px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
+    }
+}
+
+export component DropHint inherits Rectangle {
+    width: min(self.max-hint, hint.preferred-width + 28px); height: 32px * Theme.text-scale;
+    in property <length> max-hint: 420px;
+    border-radius: self.height / 2; background: Theme.accent;
+    hint := Text {
+        x: 14px; width: parent.width - 28px; height: parent.height;
+        text: FileDesk.drop-hint; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 600;
+        overflow: elide; vertical-alignment: center; horizontal-alignment: center;
+        accessible-live-region: polite;
+    }
+}
+
+export component Question inherits Rectangle {
+    callback closed();
+    background: Theme.scrim;
+    TouchArea { }
+    function reply(yes: bool) { FileDesk.answer(yes); closed(); }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { reply(false); }
+            return accept;
+        }
+        Rectangle {
+            width: min(parent.width - 40px, 410px * Theme.text-scale); height: card.preferred-height;
+            background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line;
+            card := VerticalLayout {
+                width: parent.width; padding: 18px; spacing: 16px;
+                Text {
+                    text: FileDesk.question; color: Theme.ink; font-size: 14px * Theme.text-scale; wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    Button { text: "Cancel"; primary: true; init => { self.focus-button(); } clicked => { reply(false); } }
+                    Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
+                }
+            }
+        }
+    }
+}
+
+export component BinBar inherits Rectangle {
+    in property <bool> chosen;
+    in property <bool> filled;
+    height: max(38px, 34px * Theme.text-scale);
+    HorizontalLayout {
+        padding: 5px; padding-left: 9px; padding-right: 9px; spacing: 6px;
+        Button { text: "Restore"; primary: chosen; compact: true; glyph: FileIcon.path("undo"); enabled: chosen && !FileDesk.job-running; clicked => { FileDesk.bin-action(0); } }
+        Button { text: "Delete permanently"; compact: true; enabled: chosen && !FileDesk.job-running; clicked => { FileDesk.bin-action(1); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: "Empty Recycle Bin"; compact: true; enabled: filled && !FileDesk.job-running; clicked => { FileDesk.bin-action(2); } }
+    }
+}

@@ -61,6 +61,15 @@ pub(super) fn open(path: &Path, key: FileKey, slides: bool, cancelled: &AtomicBo
     Ok(Arc::new(Book { key, sizes, slides, worker: Mutex::new(Some(worker)) }))
 }
 
+/// The first page alone, without keeping the document open.
+pub(super) fn cover(path: &Path, edge: u32, cancelled: &AtomicBool) -> Option<Pixels> {
+    let mut worker = Pages::open(path).ok()?;
+    let Some(Reply::Sizes(sizes)) = worker.wait(Duration::from_secs(8), cancelled) else { return None };
+    let (width, height) = *sizes.first()?;
+    let width = if height > width { edge as f32 * width / height } else { edge as f32 };
+    worker.render(0, width.round().max(16.) as u32, cancelled)
+}
+
 #[derive(Default)]
 struct Queue {
     wanted: Mutex<Vec<(u32, u32)>>,

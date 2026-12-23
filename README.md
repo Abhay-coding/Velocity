@@ -61,7 +61,7 @@ Read PDFs, slides, Office files, code and archives, look closely at photos, and 
 
 [![Two folders open side by side](docs/screenshots/split-panes.png)](docs/screenshots/split-panes.png)
 
-Open folders in tabs, split a tab into two panes, and copy or move files between them. Collect files from different places on the Shelf, then save the workspace to return to it later.
+Open folders in tabs, split a tab into two panes, and copy or move files between them. Collect files from different places on the Shelf, then save the workspace to return to it later. [See how transfers, tags, batch rename and the Recycle Bin work](docs/file-management.md).
 
 ### Looks right in dark and light
 
@@ -95,9 +95,9 @@ Velocity indexes the folders you choose on your PC. Try these queries with the n
 | `folder: studio` | Folders whose names contain “studio” |
 | `ext:pdf in:"Client Work" exclude:draft` | PDFs under Client Work with drafts excluded |
 
-For a date filter, try `PDFs in Downloads modified last week`. Review the dates Velocity suggests, then press <kbd>Enter</kbd> to apply them. Save repeat searches for later.
+Or describe it: `PDFs in Downloads from last week`, `videos larger than 200 MB`. Velocity turns the words into filters you can remove with a click, forgives typing mistakes and works without an online service. Searching inside documents is available when you turn it on.
 
-[All search operators](docs/usage.md#search-examples)
+[Everything search understands](docs/intelligent-search.md)
 
 ## Keyboard shortcuts
 

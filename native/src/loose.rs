@@ -47,7 +47,7 @@ pub(crate) async fn find(terms: &[Term], entries: &[Arc<Entry>], names: Option<&
             if words.iter().any(|word| (word.seen & !seen).count_ones() as usize > word.allowed) {
                 continue;
             }
-            let Some(score) = score(&words, name, |_| {}) else { continue };
+            let Some(score) = score(&words, name, seen, |_| {}) else { continue };
             if best.len() == limit && best.last().is_some_and(|(worst, _)| *worst <= score) {
                 continue;
             }
@@ -63,7 +63,7 @@ pub(crate) async fn find(terms: &[Term], entries: &[Arc<Entry>], names: Option<&
     best.into_iter().map(|(_, index)| {
         let entry = &entries[index];
         let mut ranges = Vec::new();
-        let _ = score(&words, entry.name_key(), |range| ranges.push(range));
+        let _ = score(&words, entry.name_key(), u64::MAX, |range| ranges.push(range));
         let mut result = entry.result();
         result.suggested_name = highlight(&result.name, &ranges);
         result
@@ -84,13 +84,15 @@ fn bit(ch: char) -> u64 {
     if ch.is_alphanumeric() { 1 << (ch as u32 % 64) } else { 0 }
 }
 
-fn score(words: &[Word], name: &str, mut matched: impl FnMut(Range<usize>)) -> Option<Score> {
+/// `seen` marks the letters in `name`. A word with a letter that is missing there can only match by mistakes.
+fn score(words: &[Word], name: &str, seen: u64, mut matched: impl FnMut(Range<usize>)) -> Option<Score> {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| if stem.is_empty() { name } else { stem });
     let mut total = (0, 0, name.len());
     for word in words {
-        let (kind, extra) = joined(&word.letters, stem, &mut matched)
+        let complete = word.seen & !seen == 0;
+        let (kind, extra) = complete.then(|| joined(&word.letters, stem, &mut matched)).flatten()
             .or_else(|| two_mistakes(word, stem, &mut matched))
-            .or_else(|| initials(&word.letters, stem, &mut matched))?;
+            .or_else(|| complete.then(|| initials(&word.letters, stem, &mut matched)).flatten())?;
         total.0 += kind;
         total.1 += extra;
     }
@@ -131,10 +133,11 @@ fn two_mistakes(word: &Word, stem: &str, matched: &mut impl FnMut(Range<usize>))
     let mut best: Option<(usize, usize, Range<usize>)> = None;
     let mut start = 0;
     for (end, separator) in stem.match_indices(|ch: char| !ch.is_alphanumeric()).chain([(stem.len(), "")]) {
-        let letters: Vec<_> = stem[start..end].char_indices().collect();
-        if letters.len() + allowed >= word.len() && letters.first().is_some_and(|first| word[..2].contains(&first.1)) {
+        let part = &stem[start..end];
+        if part.len() + allowed >= word.len() && part.chars().next().is_some_and(|first| word[..2].contains(&first)) {
+            let letters: Vec<_> = part.char_indices().take(word.len() + allowed).collect();
             if let Some((edits, width)) = prefix_edits(word, &letters, allowed) {
-                let extra = letters.len() - width;
+                let extra = part.chars().count() - width;
                 if best.as_ref().is_none_or(|current| (edits, extra) < (current.0, current.1)) {
                     let stop = letters.get(width).map_or(end, |(at, _)| start + at);
                     best = Some((edits, extra, start..stop));

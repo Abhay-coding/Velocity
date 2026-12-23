@@ -67,6 +67,12 @@ impl Browser {
             }
         });
         let (this, weak) = (menu.clone(), ui.as_weak());
+        ui.global::<crate::FileDesk>().on_drag_results(move || {
+            if let Some(ui) = weak.upgrade() {
+                super::drag::begin(&ui, this.targets(&ui).files);
+            }
+        });
+        let (this, weak) = (menu.clone(), ui.as_weak());
         ui.on_finish_result_rename(move |save| {
             if let Some(ui) = weak.upgrade() {
                 this.finish_rename(&ui, save);
@@ -172,6 +178,13 @@ impl SearchMenu {
                 crate::shelf::add(files, None);
                 crate::shelf::show(ui.get_dark());
             }
+            Choice::Command(Action::Tags) => self.browser.edit_tags(ui, files),
+            Choice::Command(Action::Favorite) => {
+                if let Some(path) = files.into_iter().next() {
+                    self.browser.toggle_favorite(path);
+                    ui.set_result_notice(true);
+                }
+            }
             Choice::Command(action) => {
                 self.notify(ui, "");
                 let weak = ui.as_weak();
@@ -182,7 +195,7 @@ impl SearchMenu {
                     }
                 });
             }
-            Choice::Options | Choice::Refresh => {}
+            Choice::Bin(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
         }
     }
 

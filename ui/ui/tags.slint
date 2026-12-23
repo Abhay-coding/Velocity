@@ -1,0 +1,182 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+import { Field, Label, Sheet } from "batch.slint";
+
+// state: 0 on none of the items, 1 on all, 2 on some
+export struct TagRow { id: int, name: string, color: int, state: int, count: int }
+
+export global TagDesk {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <string> message;
+    in property <bool> can-mark;
+    in property <[TagRow]> rows;
+    // The tag being changed, or 0 for a new one.
+    in-out property <int> editing;
+    in-out property <string> name;
+    in-out property <int> color;
+    callback toggle(int);
+    callback save();
+    callback remove(int);
+    callback dismissed();
+}
+
+// Places in the sidebar: favorites and tags have a menu of their own.
+// action: 0 open in a new tab, 1 move up, 2 move down, 3 remove from favorites, 4 edit tags
+export global PlaceDesk {
+    in-out property <int> menu: -1;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+    in property <string> menu-glyph;
+    in property <bool> menu-first;
+    in property <bool> menu-last;
+    in-out property <int> renaming: -1;
+    in-out property <string> new-name;
+    callback prepare(int);
+    callback act(int, int);
+    callback renamed(int);
+    callback changed();
+    public function open-menu(index: int, x: length, y: length) {
+        prepare(index); menu-x = x; menu-y = y; menu = index;
+    }
+}
+
+export component Dot inherits Rectangle {
+    in property <int> hue;
+    width: 9px; height: 9px; border-radius: self.width / 2;
+    background: Theme.tag(hue);
+    border-width: Theme.high-contrast ? 1px : 0px; border-color: Theme.ink;
+    accessible-role: none;
+}
+
+// Up to four colors, one in each base 16 digit.
+export component Dots inherits HorizontalLayout {
+    in property <int> colors;
+    spacing: 3px;
+    for step[i] in [1, 16, 256, 4096]: Rectangle {
+        property <int> digit: mod(floor(colors / step), 16);
+        width: digit > 0 ? 9px : 0px;
+        if digit > 0: Dot { hue: digit - 1; }
+    }
+}
+
+export component TagSheet inherits Sheet {
+    callback closed();
+    property <int> removing;
+    function finish() { TagDesk.open = false; TagDesk.dismissed(); closed(); }
+    title: TagDesk.title; wanted-width: 430px; wanted-height: 440px;
+    close => { finish(); }
+    Rectangle {
+        vertical-stretch: 1; min-height: 60px; background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim; clip: true;
+        if TagDesk.rows.length == 0: Text { text: "No tags yet. Add one below."; color: Theme.muted; font-size: 13px * Theme.text-scale; }
+        ListView {
+            x: 1px; y: 5px; width: parent.width - 2px; height: parent.height - 10px;
+            horizontal-scrollbar-policy: always-off; accessible-label: "Tags";
+            for item[index] in TagDesk.rows: Rectangle {
+                height: 36px * Theme.text-scale;
+                Rectangle {
+                    x: 6px; width: parent.width - 12px; border-radius: 7px;
+                    background: TagDesk.editing == item.id ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+                    accessible-role: checkbox; accessible-checkable: true; accessible-checked: item.state == 1; accessible-label: item.name + ", " + item.count + " items";
+                    accessible-action-default => { TagDesk.toggle(index); }
+                    hit := TouchArea { enabled: TagDesk.can-mark; mouse-cursor: pointer; clicked => { TagDesk.toggle(index); } }
+                    HorizontalLayout {
+                        padding-left: 9px; padding-right: 4px; spacing: 10px;
+                        if TagDesk.can-mark: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 17px; height: 17px; border-radius: 5px; border-width: item.state > 0 ? 0px : 1px; border-color: Theme.icon;
+                                background: item.state > 0 ? Theme.accent : transparent;
+                                if item.state > 0: Text { text: item.state == 1 ? "✓" : "–"; color: Theme.action-ink; font-size: 12px; font-weight: 700; }
+                            }
+                        }
+                        VerticalLayout { alignment: center; Dot { hue: item.color; } }
+                        Text {
+                            horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: 13px * Theme.text-scale;
+                            text: removing == item.id ? "Remove from " + item.count + (item.count == 1 ? " item?" : " items?") : item.name;
+                            color: removing == item.id ? Theme.danger : Theme.ink;
+                        }
+                        if removing != item.id: Text { text: item.count; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
+                        if removing != item.id: VerticalLayout { alignment: center; Button {
+                            text: "Edit"; accessible-name: "Edit tag " + item.name; compact: true; quiet: true; hide-caption: true; glyph: "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
+                            clicked => { TagDesk.editing = item.id; TagDesk.name = item.name; TagDesk.color = item.color; name-field.focus-field(); }
+                        } }
+                        if removing != item.id: VerticalLayout { alignment: center; Button {
+                            text: "Remove"; accessible-name: "Remove tag " + item.name; compact: true; quiet: true; hide-caption: true; glyph: "M 1 4 H 15 M 6 4 V 2 H 10 V 4 M 3 4 L 4 14 H 12 L 13 4 M 7 6 V 12 M 9 6 V 12";
+                            clicked => { removing = item.id; }
+                        } }
+                        if removing == item.id: VerticalLayout { alignment: center; Button { text: "Keep"; compact: true; init => { self.focus-button(); } clicked => { removing = 0; } } }
+                        if removing == item.id: VerticalLayout { alignment: center; Button { text: "Remove tag"; compact: true; clicked => { removing = 0; TagDesk.remove(item.id); } } }
+                    }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        vertical-stretch: 0; spacing: 6px;
+        Label { text: TagDesk.editing > 0 ? "Change tag" : TagDesk.can-mark ? "New tag for this selection" : "New tag"; }
+        HorizontalLayout {
+            spacing: 6px;
+            name-field := Field {
+                horizontal-stretch: 1; text <=> TagDesk.name; name: "Tag name"; hint: "Tag name";
+                init => { self.focus-field(); }
+                accepted => { if self.text != "" { TagDesk.save(); } }
+            }
+            if TagDesk.editing > 0: Button { text: "Cancel"; clicked => { TagDesk.editing = 0; TagDesk.name = ""; } }
+            Button { text: TagDesk.editing > 0 ? "Save" : "Add"; primary: true; enabled: TagDesk.name != ""; clicked => { TagDesk.save(); } }
+        }
+        HorizontalLayout {
+            alignment: start; spacing: 4px;
+            for label[i] in ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Gray"]: Rectangle {
+                width: 28px; height: 28px; border-radius: 14px;
+                border-width: 2px; border-color: TagDesk.color == i ? Theme.accent : swatch.has-hover ? Theme.line : transparent;
+                accessible-role: radio-button; accessible-label: label; accessible-checkable: true; accessible-checked: TagDesk.color == i;
+                accessible-action-default => { TagDesk.color = i; }
+                Dot { width: 16px; height: 16px; hue: i; }
+                swatch := TouchArea { mouse-cursor: pointer; clicked => { TagDesk.color = i; } }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            text: TagDesk.message != "" ? TagDesk.message : "Tags stay in Velocity. Your files are not changed.";
+            color: TagDesk.message != "" ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale;
+            horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+        }
+        Button { text: "Done"; clicked => { finish(); } }
+    }
+}
+
+export component PlaceMenu inherits Rectangle {
+    callback closed();
+    property <int> index: PlaceDesk.menu;
+    property <length> line: max(30px, 26px * Theme.text-scale);
+    property <int> lines: PlaceDesk.menu-glyph == "pin" ? 5 : PlaceDesk.menu-glyph == "tag" ? 2 : 1;
+    function leave() { PlaceDesk.menu = -1; closed(); }
+    function act(action: int) { let place = index; leave(); PlaceDesk.act(place, action); }
+    TouchArea {
+        clicked => { leave(); }
+        pointer-event(event) => { if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { leave(); } }
+    }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => { if event.text == Key.Escape { leave(); } return accept; }
+        Rectangle {
+            x: clamp(PlaceDesk.menu-x, 8px, max(8px, root.width - self.width - 8px)); y: clamp(PlaceDesk.menu-y, 8px, max(8px, root.height - self.height - 8px));
+            width: 210px * Theme.text-scale; height: lines * line + 12px;
+            background: Theme.chrome; border-radius: 10px; border-width: 1px; border-color: Theme.line;
+            drop-shadow-blur: 18px; drop-shadow-offset-y: 5px; drop-shadow-color: #0006;
+            TouchArea { }
+            VerticalLayout {
+                padding: 6px;
+                Button { height: line; text: "Open in new tab"; quiet: true; compact: true; fill-width: true; align-left: true; init => { self.focus-button(); } clicked => { act(0); } }
+                if PlaceDesk.menu-glyph == "tag": Button { height: line; text: "Edit tags…"; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(4); } }
+                if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Rename"; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { let place = index; leave(); PlaceDesk.renaming = place; } }
+                if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Move up"; enabled: !PlaceDesk.menu-first; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(1); } }
+                if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Move down"; enabled: !PlaceDesk.menu-last; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(2); } }
+                if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Remove from favorites"; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(3); } }
+            }
+        }
+    }
+}

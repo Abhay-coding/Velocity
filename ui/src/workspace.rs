@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -24,30 +25,42 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     commands::{self, Action, Commands, Context, Target},
-    open_path, shell_open, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
+    open_path, shell_open, FileCommand, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
+mod batch_dialog;
 mod clipboard;
 mod context_menu;
 mod convert;
 mod dock;
+mod drag;
+mod duplicates;
 #[cfg(test)]
 mod explorer_habits;
+mod favorites;
 mod file_commands;
 mod model;
 mod photos;
 mod places;
+mod queue;
+mod recycle_bin;
+mod rename_batch;
 mod search_menu;
 pub(crate) use places::home_folder;
+mod resume;
 mod sessions;
+mod sizes;
+mod tags;
+pub(crate) use tags::moved;
+mod toolbar;
 mod thumbnails;
 mod transfers;
 use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
 use sessions::Sessions;
 
 #[cfg(feature = "desktop-acceptance")]
-pub(crate) use thumbnails::REQUESTS as THUMBNAIL_REQUESTS;
+pub(crate) use {drag::rehearse, thumbnails::REQUESTS as THUMBNAIL_REQUESTS};
 
 thread_local! {
     static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
@@ -69,7 +82,7 @@ struct Services {
     index_revision: AtomicU64,
     sessions: Sessions,
     preview: (bool, u64),
-    history_path: Option<PathBuf>,
+    keeper: Arc<resume::Keeper>,
     transfers: Arc<transfers::State>,
 }
 
@@ -84,9 +97,17 @@ pub(crate) struct Browser {
     dock: dock::Dock,
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
+    sizes: sizes::Sizes,
+    dialogs: batch_dialog::Dialogs,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
     renaming: Arc<Mutex<Option<PathBuf>>>,
+    asking: Rc<RefCell<Option<Answer>>>,
+    /// Items whose tags are open.
+    tagging: Rc<RefCell<Vec<PathBuf>>>,
+    keep: Rc<slint::Timer>,
 }
+
+type Answer = Box<dyn FnOnce(&Browser, &WorkspaceWindow)>;
 
 impl Browser {
     pub(crate) fn new(
@@ -97,6 +118,7 @@ impl Browser {
         commands: Commands,
         preview: (bool, u64),
     ) -> Self {
+        tags::open(path.as_ref().map(|file| file.with_file_name("tags.toml")));
         Self::create(
             ui,
             Arc::new(Services {
@@ -104,9 +126,7 @@ impl Browser {
                 index,
                 index_revision: AtomicU64::new(0),
                 slots: Arc::new(Semaphore::new(4)),
-                history_path: path
-                    .as_ref()
-                    .map(|file| file.with_file_name("history.toml")),
+                keeper: Arc::new(resume::Keeper::new(path.as_ref().map(|file| file.with_file_name("last-session.toml")))),
                 sessions: Sessions::new(path),
                 preview,
                 transfers: Arc::default(),
@@ -129,8 +149,13 @@ impl Browser {
             state: Arc::default(),
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            sizes: Default::default(),
+            dialogs: Default::default(),
             review_plan: Arc::default(),
             renaming: Arc::default(),
+            asking: Rc::default(),
+            tagging: Rc::default(),
+            keep: Rc::default(),
             places: Arc::default(),
             services,
             detached,
@@ -145,21 +170,30 @@ impl Browser {
                 crate::quick_look::sync(&ui);
             }
         });
+        browser.services.keeper.follow(&browser.state);
         browser.wire(ui);
         browser.wire_context_menu(ui);
         browser.wire_file_commands(ui);
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
+        browser.wire_dialogs(ui);
+        browser.wire_drag(ui);
+        browser.wire_questions(ui);
+        browser.wire_places(ui);
+        browser.wire_tags(ui);
+        browser.wire_toolbar(ui);
         // The primary window routes commands and close requests for both views in main.
         if detached.is_none() {
+            // The listener lives as long as the window it repaints.
+            let this = browser.clone();
+            browser.commands.on_change(move || this.each_window(|ui| this.paint_toolbar(ui)));
             return browser;
         }
         browser.wire_commands(ui);
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
-            this.services.transfers.unpause();
             let mut state = this.state.lock().unwrap();
             if let Some(ui) = weak.upgrade() {
                 save_scroll(&ui, &mut state);
@@ -173,6 +207,39 @@ impl Browser {
             slint::CloseRequestResponse::HideWindow
         });
         browser
+    }
+
+    fn wire_questions(&self, ui: &WorkspaceWindow) {
+        let desk = ui.global::<crate::FileDesk>();
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_answer(move |yes| {
+            let action = this.asking.borrow_mut().take();
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<crate::FileDesk>().set_question("".into());
+            if let Some(action) = action.filter(|_| yes) {
+                action(&this, &ui);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_find_copies(move || {
+            if let Some(ui) = weak.upgrade() {
+                this.find_copies(&ui);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_bin_action(move |action| {
+            if let Some(ui) = weak.upgrade() {
+                this.bin_action(&ui, action);
+            }
+        });
+    }
+
+    /// Asks before something that cannot be undone. Cancel has the focus.
+    fn ask(&self, ui: &WorkspaceWindow, text: &str, button: &str, action: impl FnOnce(&Browser, &WorkspaceWindow) + 'static) {
+        *self.asking.borrow_mut() = Some(Box::new(action));
+        let desk = ui.global::<crate::FileDesk>();
+        desk.set_question_button(button.into());
+        desk.set_question(text.into());
     }
 
     fn release_window(&self) {
@@ -241,6 +308,7 @@ impl Browser {
                 }
             });
         }
+        ui.global::<crate::FileDesk>().invoke_window_shown();
         if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
             unsafe {
                 if IsIconic(hwnd) != 0 {
@@ -324,6 +392,7 @@ impl Browser {
         for request in requests {
             self.load(ui, request);
         }
+        (0..2).for_each(|slot| self.measure_pane(ui, slot));
     }
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
@@ -577,15 +646,21 @@ impl Browser {
             this.open_place(&ui, index as usize);
         });
         handle!(on_change_view, |this, ui, setting, value| {
+            // A new thumbnail size only changes the layout. The files stay as they are.
+            if setting == 6 {
+                let mut state = this.state.lock().unwrap();
+                if let Some(tab) = state.active_mut() {
+                    let slot = tab.active;
+                    let size = value.clamp(*model::TILE_RANGE.start() as i32, *model::TILE_RANGE.end() as i32);
+                    tab.active_mut().layout.tile = size as u32;
+                    paint_pane(&ui, tab.active(), slot, false);
+                }
+                return;
+            }
             this.navigate(&ui, |pane| {
                 match setting {
                     0 => {
-                        pane.layout.mode = match value {
-                            1 => ViewMode::Grid,
-                            2 => ViewMode::Compact,
-                            3 => ViewMode::Columns,
-                            _ => ViewMode::Details,
-                        };
+                        pane.layout.mode = ViewMode::from_number(value);
                         pane.set_scroll(0.);
                     }
                     1 => {
@@ -606,6 +681,7 @@ impl Browser {
                     3 => pane.layout.date = value != 0,
                     4 => pane.layout.size = value != 0,
                     5 => pane.layout.kind = value != 0,
+                    7 => pane.layout.folder_sizes = value != 0,
                     _ => return false,
                 }
                 true
@@ -714,19 +790,16 @@ impl Browser {
     }
 
     fn refresh_places(&self, ui: &WorkspaceWindow) {
-        let (weak, state, history) = (
-            ui.as_weak(),
-            self.places.clone(),
-            self.services.history_path.clone(),
-        );
+        let (weak, state) = (ui.as_weak(), self.places.clone());
         self.services.runtime.spawn_blocking(move || {
-            let places = places::list(history.as_deref());
+            let places = places::list();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let rows = places
                     .iter()
                     .map(|place| WorkspacePlace {
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
+                        color: place.color,
                         address: match &place.destination {
                             places::Destination::Folder(path) => display(path).into(),
                             _ => Default::default(),
@@ -742,17 +815,12 @@ impl Browser {
     fn open_place(&self, ui: &WorkspaceWindow, index: usize) {
         let place = self.places.lock().unwrap().get(index).cloned();
         let Some(place) = place else { return };
-        let location = match place.destination {
-            places::Destination::Folder(path) => Location::folder(path),
-            places::Destination::Computer => Location::Computer,
-            places::Destination::Shell(target) if place.glyph == "settings" => {
+        if let places::Destination::Shell(target) = &place.destination {
+            if place.glyph == "settings" {
                 return self.open_shell_item(ui, PathBuf::from(target));
             }
-            places::Destination::Shell(target) => Location::Namespace {
-                name: place.name,
-                address: target.to_string_lossy().into_owned(),
-            },
-        };
+        }
+        let location = place.location();
         if ui.get_browsing() {
             self.navigate(ui, |pane| {
                 pane.visit_location(location);
@@ -784,42 +852,30 @@ impl Browser {
         let Some(pane) = tab
             .panes
             .get(slot)
-            .filter(|pane| pane.layout.mode == ViewMode::Grid && (slot == 0 || tab.split))
+            .filter(|pane| pane.layout.mode.tiled() && (slot == 0 || tab.split))
         else {
             return;
         };
         if pane_ui.revision != revision(pane) {
             return;
         }
+        let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
+        let edge = thumbnails::edge_for(width as f32 * ui.window().scale_factor() * ui.global::<Theme>().get_text_scale());
+        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge);
+        // The next screen follows the visible one, so slow scrolling finds its pictures ready.
         let files = pane
             .entries
             .iter()
             .enumerate()
             .skip(first)
-            .take(end - first)
-            .filter_map(|(index, entry)| {
-                if entry.row.folder
-                    || entry.shell
-                    || pane_ui
-                        .thumbnails
-                        .row_data(index)
-                        .is_some_and(|image| image.size().width > 0)
-                {
-                    return None;
-                }
-                let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
-                matches!(extension.as_str(), "png" | "jpeg" | "jpg" | "bmp" | "webp")
-                    .then(|| (index, entry.path.clone()))
+            .take((end - first) * 2)
+            .filter(|(index, entry)| {
+                !entry.row.folder && !entry.shell && !ready.contains(index) && crate::preview::has_thumbnail(&entry.path)
             })
+            .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
-        self.thumbnails.load(
-            ui,
-            slot,
-            pane_ui.revision,
-            files,
-            token,
-            &self.services.runtime,
-        );
+        let wanted = thumbnails::Wanted { slot, revision: pane_ui.revision, files, edge, visible: (first, end) };
+        self.thumbnails.load(ui, wanted, token, &self.services.runtime);
     }
 
     fn wire_commands(&self, ui: &WorkspaceWindow) {
@@ -880,6 +936,7 @@ impl Browser {
                     true
                 });
             }
+            Target::Action(action) if !ui.get_browsing() && action.on_results(ui) => {}
             Target::Action(action) => match action {
                 Action::Terminal | Action::PowerShell | Action::Notepad => {
                     let target = {
@@ -917,6 +974,37 @@ impl Browser {
                 Action::MoveTabRight => ui.invoke_move_tab(false),
                 Action::Reveal => ui.invoke_show_other(),
                 Action::FolderSize => self.measure_folder(ui),
+                Action::FindCopies => self.find_copies(ui),
+                Action::Cut => ui.invoke_file_command(FileCommand::Cut),
+                Action::Copy => ui.invoke_file_command(FileCommand::Copy),
+                Action::Paste => ui.invoke_file_command(FileCommand::Paste),
+                Action::Rename => ui.invoke_file_command(FileCommand::Rename),
+                Action::Delete => ui.invoke_file_command(FileCommand::Delete),
+                Action::NewFolder => ui.invoke_file_command(FileCommand::NewFolder),
+                Action::Undo => ui.invoke_file_command(FileCommand::Undo),
+                Action::Redo => ui.invoke_file_command(FileCommand::Redo),
+                Action::SelectAll => ui.invoke_file_command(FileCommand::SelectAll),
+                Action::Refresh => ui.invoke_refresh(),
+                Action::Back => ui.invoke_go_back(),
+                Action::Forward => ui.invoke_go_forward(),
+                Action::Up => ui.invoke_go_up(),
+                Action::Places => ui.invoke_toggle_places(),
+                Action::Toolbar => ui.global::<crate::BarDesk>().invoke_customize(),
+                // The closing command list gives the focus back to the files first.
+                Action::Address | Action::Filter => {
+                    let weak = ui.as_weak();
+                    slint::Timer::single_shot(Duration::ZERO, move || match weak.upgrade() {
+                        Some(ui) if action == Action::Address => ui.invoke_edit_address(),
+                        Some(ui) => ui.invoke_focus_filter(),
+                        None => {}
+                    });
+                }
+                Action::Tags => self.edit_tags(ui, self.selected_files()),
+                Action::Favorite => {
+                    if let Some(path) = self.favorite_target() {
+                        self.toggle_favorite(path);
+                    }
+                }
                 Action::AddToShelf => {
                     crate::shelf::add(self.selected_files(), None);
                     crate::shelf::show(ui.get_dark());
@@ -1093,7 +1181,11 @@ impl Browser {
             return;
         };
         if shell {
-            if folder {
+            if self.in_bin() {
+                ui.set_action_notice("Restore this item to open it".into());
+            } else if self.state.lock().unwrap().active().is_some_and(|tab| tab.active().view().location.is_tag()) {
+                ui.set_action_notice("This item was moved or deleted outside Velocity, or its drive is not connected".into());
+            } else if folder {
                 self.navigate(ui, |pane| {
                     let name = pane.entries[index].row.name.to_string();
                     pane.visit_location(Location::Namespace { name, address: display(&path) });
@@ -1223,13 +1315,14 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
     let visit = tab.active().view();
     let (name, address) = match &visit.location {
         Location::Folder { path } => (
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            folder_name(path),
             display(path),
         ),
         Location::Namespace { name, address } => (name.clone(), address.clone()),
+        Location::Tag { id, name } => {
+            let name = tags::name(*id).unwrap_or_else(|| name.clone());
+            (name.clone(), format!("Tag · {name}"))
+        }
         Location::Computer => ("This PC".into(), "This PC".into()),
         Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         Location::Indexed => (
@@ -1246,6 +1339,10 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
 
 fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 fn crumbs(path: &Path) -> Vec<&Path> {
@@ -1288,6 +1385,7 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     )));
     let address = match &pane.view().location {
         Location::Namespace { name, .. } => name.clone(),
+        Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()),
         _ => path.map(display).unwrap_or_default(),
     };
     ui.invoke_show_address(address.into());
@@ -1303,7 +1401,9 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let scope = match &visit.location {
         Location::Indexed => "Indexed search",
         Location::Computer => "Drives and devices",
+        location if location.is_bin() => "Recycle Bin",
         Location::Namespace { .. } => "Windows collection",
+        Location::Tag { .. } => "Tagged items",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -1342,7 +1442,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         )
     };
     let revision = revision(pane);
-    let images = if pane.layout.mode != ViewMode::Grid {
+    let images = if !pane.layout.mode.tiled() {
         ModelRc::default()
     } else if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
     {
@@ -1355,12 +1455,17 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             Location::Namespace { name, .. } => name.as_str().into(),
             _ => visit.location.path().map(display).unwrap_or_default().into(),
         },
+        title: match &visit.location {
+            Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()).into(),
+            _ => Default::default(),
+        },
         scope: scope.into(),
         query: visit.query.as_str().into(),
         status: status.into(),
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
+        bin: visit.location.is_bin(),
         recursive: visit.recursive,
         loading: pane.loading(),
         descending: pane.descending,
@@ -1368,12 +1473,9 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         revision,
         thumbnails: images,
         view: FolderView {
-            mode: match pane.layout.mode {
-                ViewMode::Details => 0,
-                ViewMode::Grid => 1,
-                ViewMode::Compact => 2,
-                ViewMode::Columns => 3,
-            },
+            mode: pane.layout.mode.number(),
+            tile: pane.layout.tile as i32,
+            folder_sizes: pane.layout.folder_sizes,
             sort: match pane.layout.sort {
                 SortBy::Name => 0,
                 SortBy::Modified => 1,
@@ -1403,9 +1505,11 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             ModelRc::new(VecModel::from(
                 pane.entries
                     .iter()
-                    .map(|entry| {
+                    .zip(tags::look_up(pane.entries.iter().map(|entry| entry.path.as_path())))
+                    .map(|(entry, (dots, names))| {
                         let mut row = entry.row.clone();
                         row.marked = visit.marks.contains(&entry.path);
+                        (row.tags, row.tag_names) = (dots, names.into());
                         row
                     })
                     .collect::<Vec<_>>(),
@@ -1441,6 +1545,17 @@ fn paint_marks(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
         let marked = pane.view().marks.contains(&entry.path);
         if let Some(mut row) = rows.row_data(index).filter(|row| row.marked != marked) {
             row.marked = marked;
+            rows.set_row_data(index, row);
+        }
+    }
+}
+
+fn paint_tags(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
+    let rows = if slot == 0 { ui.get_first() } else { ui.get_second() }.rows;
+    let looks = tags::look_up(pane.entries.iter().map(|entry| entry.path.as_path()));
+    for (index, (dots, names)) in looks.into_iter().enumerate() {
+        if let Some(mut row) = rows.row_data(index).filter(|row| row.tags != dots || row.tag_names != names.as_str()) {
+            (row.tags, row.tag_names) = (dots, names.into());
             rows.set_row_data(index, row);
         }
     }

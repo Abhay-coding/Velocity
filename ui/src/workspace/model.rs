@@ -16,7 +16,10 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
-const MAX_ITEMS: usize = 10_000;
+/// More rows than this are cut off, and the pane says so.
+const MAX_ITEMS: usize = 100_000;
+/// A filter over subfolders stops looking after this many items.
+const MAX_SCAN: usize = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReadKey {
@@ -32,6 +35,7 @@ pub(super) enum Location {
     Indexed,
     Computer,
     Namespace { name: String, address: String },
+    Tag { id: u32, name: String },
 }
 
 impl Location {
@@ -41,7 +45,7 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer | Self::Namespace { .. } => None,
+            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } => None,
         }
     }
 }
@@ -54,6 +58,25 @@ pub(super) enum ViewMode {
     Grid,
     Compact,
     Columns,
+    Thumbnails,
+}
+
+impl ViewMode {
+    pub fn number(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_number(number: i32) -> Self {
+        [Self::Details, Self::Grid, Self::Compact, Self::Columns, Self::Thumbnails]
+            .into_iter()
+            .find(|mode| mode.number() == number)
+            .unwrap_or_default()
+    }
+
+    /// Items stand side by side and may show a picture.
+    pub fn tiled(self) -> bool {
+        matches!(self, Self::Grid | Self::Thumbnails)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,7 +98,12 @@ pub(super) struct ViewSettings {
     pub date: bool,
     pub size: bool,
     pub kind: bool,
+    /// Width of a thumbnail before Windows scaling.
+    pub tile: u32,
+    pub folder_sizes: bool,
 }
+
+pub(super) const TILE_RANGE: std::ops::RangeInclusive<u32> = 96..=320;
 
 impl Default for ViewSettings {
     fn default() -> Self {
@@ -86,6 +114,8 @@ impl Default for ViewSettings {
             date: true,
             size: true,
             kind: true,
+            tile: 168,
+            folder_sizes: false,
         }
     }
 }
@@ -202,6 +232,25 @@ impl Pane {
         PaneSnapshot {
             history: self.history.clone(),
             current: self.current,
+            descending: self.descending,
+            layout: self.layout.clone(),
+        }
+    }
+
+    /// A snapshot without selections and with a short history.
+    fn brief(&self) -> PaneSnapshot {
+        let first = self.current.saturating_sub(14);
+        let history = self.history[first..].iter().take(20).map(|visit| Visit {
+            location: visit.location.clone(),
+            query: visit.query.clone(),
+            recursive: visit.recursive,
+            selected: visit.selected.clone(),
+            marks: Marks::default(),
+            scroll: visit.scroll,
+        });
+        PaneSnapshot {
+            history: history.collect(),
+            current: self.current - first,
             descending: self.descending,
             layout: self.layout.clone(),
         }
@@ -375,6 +424,13 @@ impl Pane {
         )
     }
 
+    /// Selected items of the Recycle Bin.
+    pub fn chosen_deleted(&self) -> Vec<PathBuf> {
+        let listed: HashSet<_> = self.entries.iter().map(|entry| entry.path.as_path()).collect();
+        let cursor = self.selected().map(|index| self.entries[index].path.as_path());
+        self.view().marks.paths(|path| listed.contains(path), cursor)
+    }
+
     /// Finds the next item whose name starts with the typed text, wrapping at the end.
     pub fn jump(&self, typed: &str) -> Option<usize> {
         let typed = typed.to_lowercase();
@@ -516,6 +572,16 @@ impl Tab {
     pub fn snapshot(&self) -> TabSnapshot {
         TabSnapshot {
             panes: self.panes.iter().map(Pane::snapshot).collect(),
+            split: self.split,
+            active: self.active,
+        }
+    }
+}
+
+impl Tab {
+    pub fn brief(&self) -> TabSnapshot {
+        TabSnapshot {
+            panes: self.panes.iter().map(Pane::brief).collect(),
             split: self.split,
             active: self.active,
         }
@@ -842,6 +908,12 @@ mod tests {
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    if request.view.location.is_bin() {
+        return super::recycle_bin::list(request);
+    }
+    if let Location::Tag { id, .. } = &request.view.location {
+        return super::tags::list(request, *id);
+    }
     if let Location::Namespace { address, .. } = &request.view.location {
         return super::places::namespace(request, address);
     }
@@ -882,7 +954,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             scanned += 1;
-            if entries.len() == MAX_ITEMS || scanned > 100_000 {
+            if entries.len() == MAX_ITEMS || scanned > MAX_SCAN {
                 partial = true;
                 break 'scan;
             }
@@ -1058,6 +1130,8 @@ pub(super) fn entry(
         date_group: "".into(),
         date_sections: 0,
         marked: false,
+        tags: 0,
+        tag_names: "".into(),
         name: name.into(),
         folder,
         size: size.map(format_bytes).unwrap_or_default().into(),

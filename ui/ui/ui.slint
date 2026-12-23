@@ -1,3 +1,4 @@
+import { FileDesk } from "files.slint";
 import { FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ArchiveWindow, ArchiveRow } from "archives.slint";
@@ -16,6 +17,12 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
+export { FileDesk, TransferRow } from "files.slint";
+import { BarDesk, BarSheet } from "toolbar.slint";
+export { BarDesk, BarItem } from "toolbar.slint";
+import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
+export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
+export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { MenuButton, RenameField, WorkspaceMenu, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -228,6 +235,7 @@ struct QueryAction {
 }
 
 struct LocationItem {
+    name: string,
     path: string,
     selected: bool,
 }
@@ -425,8 +433,6 @@ export component SearchBar inherits VelocityWindow {
     in property <string> preview-name <=> shell.preview-name;
     in property <string> action-notice <=> shell.action-notice;
     in property <bool> transfer-busy <=> shell.transfer-busy;
-    in property <bool> transfer-paused <=> shell.transfer-paused;
-    in property <bool> can-pause-transfer <=> shell.can-pause-transfer;
     in-out property <bool> verify-copy <=> shell.verify-copy;
     in property <bool> can-undo-transfer <=> shell.can-undo-transfer;
     in property <bool> can-redo-transfer <=> shell.can-redo-transfer;
@@ -434,7 +440,6 @@ export component SearchBar inherits VelocityWindow {
     in-out property <bool> keep-both <=> shell.keep-both;
     in-out property <int> archive-format <=> shell.archive-format;
     in-out property <bool> confirm-recycle <=> shell.confirm-recycle;
-    in-out property <bool> edit-filename <=> shell.edit-filename;
     in property <string> delete-prompt <=> shell.delete-prompt;
     in-out property <bool> renaming <=> shell.renaming;
     in-out property <string> rename-text <=> shell.rename-text;
@@ -477,15 +482,12 @@ export component SearchBar inherits VelocityWindow {
     callback show-disk-usage <=> shell.show-disk-usage;
     callback create-archive <=> shell.create-archive;
     callback append-zip <=> shell.append-zip;
-    callback rename-selection <=> shell.rename-selection;
-    callback plan-rename <=> shell.plan-rename;
     callback plan-organize <=> shell.plan-organize;
     callback apply-rename <=> shell.apply-rename;
     callback duplicate-selection <=> shell.duplicate-selection;
     callback recycle-selection <=> shell.recycle-selection;
     callback paste-text-file <=> shell.paste-text-file;
     callback cancel-transfer <=> shell.cancel-transfer;
-    callback pause-transfer <=> shell.pause-transfer;
     callback reverse-transfer <=> shell.reverse-transfer;
     callback refresh-transfer-state <=> shell.refresh-transfer-state;
     callback transfer-done <=> shell.transfer-done;
@@ -504,6 +506,8 @@ export component SearchBar inherits VelocityWindow {
     callback refresh-workspaces <=> shell.refresh-workspaces;
     callback index-published <=> shell.index-published;
     callback return-to-search <=> shell.return-to-search;
+    in-out property <bool> reopen-tabs <=> shell.reopen-tabs;
+    callback reopen-tabs-changed <=> shell.reopen-tabs-changed;
     callback mark-row <=> shell.mark-row;
     callback pick-row <=> shell.pick-row;
     callback file-command <=> shell.file-command;
@@ -523,6 +527,9 @@ export component SearchBar inherits VelocityWindow {
     public function show-address(value: string) { shell.show-address(value); }
     public function show-workspaces() { shell.show-workspaces(); }
     public function close-address() { shell.close-address(); }
+    public function edit-address() { shell.edit-address(); }
+    public function focus-filter() { shell.focus-filter(); }
+    public function toggle-places() { shell.toggle-places(); }
     public function resize-places(size: float) { shell.resize-places(size); }
     out property <length> places-visible-width <=> shell.places-visible-width;
     public function reveal-tab(index: int) { shell.reveal-tab(index); }
@@ -630,6 +637,7 @@ export component SearchBar inherits VelocityWindow {
     in property <string> content-status;
     // 0 adds a folder, 1 removes one, 2 changes related words, 3 turns it off.
     callback content-action(int, int);
+    property <bool> narrow-hints: query != "" && !failed && active-filter-count + operator-suggestions.length + search-suggestions.length == 0;
     property <bool> show-query-row: native-backend && !needs-folder && !launcher-view && (query != "" || visual-filters != "");
     // 1 is the order menu and 2 the location menu.
     property <int> search-menu;
@@ -643,6 +651,7 @@ export component SearchBar inherits VelocityWindow {
         search-menu-y = toolbar-bottom + 4px;
         search-menu = kind;
     }
+    public function show-saved-searches() { saved-open = true; saved-confirmation = ""; }
     public function show-filter(kind: string, label: string) { filters-open = true; open-filter(kind, label); }
     function accept-suggestion() {
         if operator-suggestions.length > 0 { restore-search(operator-suggestions[0].expression, result-filter); }
@@ -858,16 +867,6 @@ export component SearchBar inherits VelocityWindow {
 
     function result-key(event: KeyEvent) -> EventResult {
         if command-key(event, false) { return accept; }
-        if has-selection && !preview-open && !event.modifiers.alt && !event.modifiers.shift {
-            if event.modifiers.control {
-                if event.text == "c" || event.text == "C" { result-command(FileCommand.copy); return accept; }
-                if event.text == "x" || event.text == "X" { result-command(FileCommand.cut); return accept; }
-                if event.text == "z" || event.text == "Z" { result-command(FileCommand.undo); return accept; }
-            } else {
-                if event.text == Key.F2 { result-command(FileCommand.rename); return accept; }
-                if event.text == Key.Delete { result-command(FileCommand.delete); return accept; }
-            }
-        }
         if event.text == Key.Escape {
             if preview-open { close-preview(); }
             else { escape-pressed(); }
@@ -1244,6 +1243,20 @@ export component SearchBar inherits VelocityWindow {
                         text: item.label; accessible-name: item.description + ": " + item.label; compact: true;
                         clicked => { restore-search(item.expression, result-filter); }
                     }
+                    // With nothing else to say, the row offers common ways to shorten the list.
+                    if narrow-hints: Text {
+                        text: "Narrow to"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center;
+                    }
+                    for hint in narrow-hints ? [
+                        { label: "Documents", expression: "type:document", description: "" },
+                        { label: "Images", expression: "type:image", description: "" },
+                        { label: "Folders", expression: "type:folder", description: "" },
+                        { label: "Last 7 days", expression: "modified:\"last 7 days\"", description: "" },
+                        { label: "Larger than 10 MB", expression: "size:>10mb", description: "" },
+                    ] : []: Button {
+                        text: hint.label; accessible-name: "Narrow to " + hint.label; compact: true;
+                        clicked => { restore-search(query + " " + hint.expression, result-filter); }
+                    }
                     if operator-suggestions.length + search-suggestions.length > 0 && root.roomy: HorizontalLayout {
                         padding-left: 4px; spacing: 5px;
                         VerticalLayout { alignment: center; ShortcutKey { text: "Alt+→"; } }
@@ -1252,17 +1265,17 @@ export component SearchBar inherits VelocityWindow {
                 }
             }
             if filters-open && !launcher-view: ScrollView {
-                height: max(40px, 38px * Theme.text-scale);
+                height: max(30px, 28px * Theme.text-scale);
                 HorizontalLayout {
                     alignment: start;
                     spacing: 6px;
-                    Button { text: "Type"; active: filter-kind == "type"; clicked => { open-filter("type", self.text); } }
-                    Button { text: "Size"; active: filter-kind == "size"; clicked => { open-filter("size", self.text); } }
-                    Button { text: "File format"; active: filter-kind == "ext"; clicked => { open-filter("ext", self.text); } }
-                    Button { text: "In folder"; active: filter-kind == "in"; clicked => { open-filter("in", self.text); } }
-                    Button { text: "Exclude"; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
-                    Button { text: "Modified"; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
-                    Button { text: "Text inside files"; active: filter-kind == "content"; clicked => { open-filter("content", self.text); } }
+                    Button { text: "Type"; compact: true; active: filter-kind == "type"; clicked => { open-filter("type", self.text); } }
+                    Button { text: "Size"; compact: true; active: filter-kind == "size"; clicked => { open-filter("size", self.text); } }
+                    Button { text: "File format"; compact: true; active: filter-kind == "ext"; clicked => { open-filter("ext", self.text); } }
+                    Button { text: "In folder"; compact: true; active: filter-kind == "in"; clicked => { open-filter("in", self.text); } }
+                    Button { text: "Exclude"; compact: true; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
+                    Button { text: "Modified"; compact: true; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
+                    Button { text: "Text inside files"; compact: true; active: filter-kind == "content"; clicked => { open-filter("content", self.text); } }
                 }
             }
             if filters-open && filter-kind != "" && !launcher-view: VerticalLayout {
@@ -1280,6 +1293,7 @@ export component SearchBar inherits VelocityWindow {
                     }
                 }
                 if filter-kind == "content": HorizontalLayout {
+                    height: max(36px, 34px * Theme.text-scale);
                     spacing: 6px;
                     Text {
                         text: content-enabled ? content-status :
@@ -1310,9 +1324,11 @@ export component SearchBar inherits VelocityWindow {
                     }
                 }
                 if filter-kind != "type" && (filter-kind != "modified" || date-entry-open) && (filter-kind != "content" || content-enabled): HorizontalLayout {
+                    height: max(36px, 34px * Theme.text-scale);
                     alignment: start;
                     spacing: 6px;
                     filter-edit := SearchField {
+                        preferred-width: 300px * Theme.text-scale;
                         text <=> filter-value;
                         label: filter-label;
                         placeholder: filter-kind == "ext" ? "e.g. pdf" :
@@ -1537,6 +1553,7 @@ export component SearchBar inherits VelocityWindow {
                             height: row-height;
                             property <bool> marked: index < marked-results.length && marked-results[index];
                             property <bool> ctrl-click;
+                            property <bool> dragged;
                             accessible-role: list-item;
                             accessible-label: item.name + ", " + item.path
                                 + (item.match_note == "" ? "" : ", " + item.match_note)
@@ -1571,11 +1588,13 @@ export component SearchBar inherits VelocityWindow {
                                         font-size: 13px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
                                     if item.suggested && index < suggestion-highlights.length: Rectangle {
+                                        x: 0px;
                                         width: wide ? table.name-column : parent.width;
                                         height: wide ? parent.height : 20px * Theme.text-scale;
                                         y: wide ? 0px : 2px;
                                         clip: true;
                                         HorizontalLayout {
+                                            x: 0px;
                                             alignment: start;
                                             for span in suggestion-highlights[index].spans: Text {
                                                 text: span.text;
@@ -1600,8 +1619,9 @@ export component SearchBar inherits VelocityWindow {
                                     }
                                     if wide && item.match_note != "": Text {
                                         x: table.name-column + 12px;
+                                        y: 2px;
                                         width: max(0px, parent.width - self.x);
-                                        height: 20px * Theme.text-scale;
+                                        height: 18px * Theme.text-scale;
                                         text: item.location; color: selected == index ? Theme.selection-ink : Theme.muted;
                                         font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide;
                                     }
@@ -1610,10 +1630,17 @@ export component SearchBar inherits VelocityWindow {
                             row := TouchArea {
                                 mouse-cursor: pointer;
                                 pointer-event(event) => {
-                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; }
+                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; dragged = false; }
                                     if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { pick-result(index); open-result-menu(row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
                                 }
-                                clicked => { pick-result(index); result-keys.focus(); if ctrl-click { mark-result(item.id); } }
+                                moved => {
+                                    if self.pressed && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                        dragged = true;
+                                        if !marked { pick-result(index); }
+                                        FileDesk.drag-results();
+                                    }
+                                }
+                                clicked => { if dragged { return; } pick-result(index); result-keys.focus(); if ctrl-click { mark-result(item.id); } }
                                 double-clicked => { if !ctrl-click { choose(index); result-opened(item.id); } }
                             }
                             if result-rename-path != "" && item.path == result-rename-path: RenameField {
@@ -2467,7 +2494,7 @@ export component SearchBar inherits VelocityWindow {
                         height: line + 2px;
                         MenuButton {
                             width: parent.width; height: line;
-                            text: (item.selected ? "✓  " : "") + item.path; accessible-name: "Search in " + item.path;
+                            text: (item.selected ? "✓  " : "") + (item.name == "" ? "" : item.name + "  ·  ") + item.path; accessible-name: "Search in " + item.path;
                             filter: true; active: item.selected;
                             clicked => { location-requested(index); }
                         }
@@ -2484,6 +2511,18 @@ export component SearchBar inherits VelocityWindow {
             file-menu-open = false;
             if browsing { root.focus-list(); run-context(i); } else { result-keys.focus(); run-result-menu(i); }
         }
+    }
+    if PlaceDesk.menu >= 0: PlaceMenu {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if BarDesk.open: BarSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if TagDesk.open: TagSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
     }
     CommandPalette { width: root.width; height: root.height; }
 }

@@ -1,9 +1,10 @@
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -17,9 +18,10 @@ use tokio::runtime::Handle;
 use velocity_core::{VelocityError, VelocityResult};
 use velocity_native::FolderProvider;
 
-use crate::{folder_setup, open_path, OpenError, QuickItem, SearchBar, SearchState};
+use crate::{folder_setup, open_path, OpenError, PlaceDesk, QuickItem, SearchBar, SearchState};
 
 const LIMIT: usize = 12;
+const PIN_LIMIT: usize = 24;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +31,76 @@ pub(crate) struct History {
     pub(crate) launch_usage: Vec<crate::launcher::Usage>,
     pins: Vec<PathBuf>,
     recent: Vec<PathBuf>,
+    /// Names the user gave to pins, by path.
+    pin_names: BTreeMap<String, String>,
+}
+
+/// A pinned folder. The workspace shows the same ones in its sidebar.
+#[derive(Clone)]
+pub(crate) struct Favorite {
+    pub path: PathBuf,
+    /// Empty to use the folder's own name.
+    pub name: String,
+}
+
+impl Favorite {
+    pub(crate) fn label(&self) -> String {
+        if self.name.is_empty() {
+            self.path.file_name().unwrap_or(self.path.as_os_str()).to_string_lossy().into_owned()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+static FAVORITES: Mutex<Vec<Favorite>> = Mutex::new(Vec::new());
+thread_local! {
+    static OWNER: RefCell<Weak<QuickAccess>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(crate) fn favorites() -> Vec<Favorite> {
+    FAVORITES.lock().unwrap().clone()
+}
+
+/// The search window owns the pins. Every change goes through it, so nothing is overwritten.
+pub(crate) fn change_favorites(
+    ui: &SearchBar,
+    change: impl FnOnce(&mut Vec<Favorite>) -> Result<String, String>,
+) -> Result<String, String> {
+    let owner = OWNER.with_borrow(Weak::upgrade).ok_or("Favorites need Velocity's own index")?;
+    let mut list = favorites();
+    let message = change(&mut list)?;
+    let mut next = owner.history.borrow().clone();
+    next.set_favorites(list);
+    if !owner.writable {
+        return Err("The saved favorites could not be read, so they were left as they are".into());
+    }
+    if !owner.persist(ui, next) {
+        return Err(ui.get_quick_message().into());
+    }
+    owner.refresh(ui, true);
+    Ok(message)
+}
+
+impl History {
+    fn favorites(&self) -> Vec<Favorite> {
+        self.pins
+            .iter()
+            .map(|path| Favorite {
+                path: path.clone(),
+                name: path.to_str().and_then(|path| self.pin_names.get(path)).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn set_favorites(&mut self, list: Vec<Favorite>) {
+        self.pin_names = list
+            .iter()
+            .filter(|item| !item.name.is_empty())
+            .filter_map(|item| Some((item.path.to_str()?.to_owned(), item.name.clone())))
+            .collect();
+        self.pins = list.into_iter().map(|item| item.path).collect();
+    }
 }
 
 pub(crate) struct QuickAccess {
@@ -72,6 +144,9 @@ impl QuickAccess {
             revision: Arc::default(),
             _timer: Timer::default(),
         });
+        *FAVORITES.lock().unwrap() = access.history.borrow().favorites();
+        OWNER.set(Rc::downgrade(&access));
+        ui.global::<PlaceDesk>().invoke_changed();
         let weak_ui = ui.as_weak();
         let refresh = access.clone();
         ui.on_refresh_quick(move || {
@@ -102,7 +177,7 @@ impl QuickAccess {
                 let mut next = pin.history.borrow().clone();
                 if next.pins.contains(&folder) {
                     ui.set_quick_message("This folder is already pinned".into());
-                } else if next.pins.len() >= LIMIT {
+                } else if next.pins.len() >= PIN_LIMIT {
                     ui.set_quick_message("Remove a pin before adding another".into());
                 } else {
                     next.pins.push(folder);
@@ -211,7 +286,18 @@ impl QuickAccess {
             return false;
         }
         ui.set_recent_enabled(next.recent_enabled);
+        let pins = next.favorites();
+        let moved = {
+            let mut shown = FAVORITES.lock().unwrap();
+            let same = |a: &Favorite, b: &Favorite| a.path == b.path && a.name == b.name;
+            let moved = shown.len() != pins.len() || !shown.iter().zip(&pins).all(|(a, b)| same(a, b));
+            *shown = pins;
+            moved
+        };
         *self.history.borrow_mut() = next;
+        if moved {
+            ui.global::<PlaceDesk>().invoke_changed();
+        }
         ui.set_quick_message("".into());
         true
     }
@@ -298,15 +384,11 @@ fn load(path: &Path) -> VelocityResult<History> {
         history.launch_usage.clear();
     }
     crate::launcher::prune(&mut history.launch_usage);
-    for paths in [&mut history.pins, &mut history.recent] {
+    for (paths, limit) in [(&mut history.pins, PIN_LIMIT), (&mut history.recent, LIMIT)] {
         paths.retain(|path| path.is_absolute());
-        paths.truncate(LIMIT);
+        paths.truncate(limit);
     }
     Ok(history)
-}
-
-pub(crate) fn pinned_folders(path: &Path) -> Vec<PathBuf> {
-    load(path).map(|history| history.pins).unwrap_or_default()
 }
 
 fn available(path: &Path, directory: bool) -> bool {
@@ -327,15 +409,20 @@ mod tests {
     fn pinned_paths_persist_with_recents_disabled() {
         let path =
             std::env::temp_dir().join(format!("velocity-history-{}.toml", std::process::id()));
-        let history = History {
+        let mut history = History {
             pins: vec![PathBuf::from(r"C:\Work")],
             recent: vec![PathBuf::from(r"C:\Work\Notes.txt")],
             ..History::default()
         };
+        let mut list = history.favorites();
+        list.insert(0, Favorite { path: PathBuf::from(r"D:\Clients"), name: "Customers".into() });
+        history.set_favorites(list);
         folder_setup::save(&path, &history).unwrap();
         let restored = load(&path).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(restored.pins, history.pins);
         assert!(restored.recent.is_empty());
+        let labels: Vec<_> = restored.favorites().iter().map(Favorite::label).collect();
+        assert_eq!(labels, ["Customers", "Work"]);
     }
 }

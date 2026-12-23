@@ -1,0 +1,74 @@
+# Searching in Velocity
+
+[Back to using Velocity](usage.md)
+
+Type part of a name, or describe what you want. Velocity reads a request with fixed rules on this PC. It uses no online service or language model, and it never sends file names, document contents or searches anywhere.
+
+## Describe what you want
+
+| Try typing | Filters that appear |
+| :--- | :--- |
+| `PDFs in Downloads from last week` | PDFs · In Downloads · Modified last week |
+| `invoice pdfs larger than 10 MB` | PDFs · Larger than 10 MB, with “invoice” in the name |
+| `photos in the summer trip folder` | Images · In summer trip |
+| `notes modified between monday and today` | Modified monday to today |
+| `holiday photos from last year but not draft` | Images · Modified last year · Exclude draft |
+| `large videos on the D drive` | Large · Videos · In D:\ |
+| `latest presentations` | Presentations, newest first |
+| `documents in this folder` | Documents · In the folder that is open |
+| `files containing payment terms` | Files only · Containing payment terms |
+
+Each filter is a chip under the search box. Click one to remove it. **Search exact words** ignores the filters and looks for the words as you typed them.
+
+A request that could also be a file name, such as `holiday photos`, is searched as a name first. The filtered reading is offered beside it. Dates such as `01/12/2026` can mean two different days, so Velocity asks for `YYYY-MM-DD` instead of guessing.
+
+## Filters you can type
+
+| Filter | Examples |
+| :--- | :--- |
+| `type:` | `image`, `video`, `audio`, `document`, `pdf`, `spreadsheet`, `presentation`, `archive`, `code`, `program`, `folder` |
+| `ext:` | `ext:pdf`, `ext:pdf;docx` |
+| `size:` | `size:>10mb`, `size:1mb..5mb`, `size:empty`, `size:small`, `size:medium`, `size:large`, `size:huge` |
+| `modified:` | `today`, `yesterday`, `"last week"`, `"last 7 days"`, `"3 weeks ago"`, `friday`, `"march 2025"`, `2026-12-01..2026-12-05`, `">=2026-01-01"` |
+| `in:` | `in:Downloads`, `in:"Client Work"`, `in:"D:\Work"` |
+| `exclude:` | `exclude:draft` |
+| `content:` | `content:"payment terms"`. See [Search inside files](#search-inside-files). |
+| `sort:` | `newest`, `relevance`, `name`, `size` |
+| `file:`, `folder:` | Files only, folders only |
+
+Quotation marks keep words together, as in `"budget draft"`. Dates follow the time zone of this PC and use the last modification.
+
+## Typing mistakes
+
+If no name matches, Velocity shows close names with the matching letters highlighted. It allows for a wrong, missing, extra or swapped letter, and for two of them in words of eight letters or more. It also finds `budget-report` for `budgetreport`, and “Quarterly business review” for `qbr`. Filters still apply. Words in quotation marks are never changed.
+
+## Suggestions
+
+Suggestions finish the word or filter you are typing. They come from names in your index, your saved searches and, if you turned it on, your recent searches. Click one, or press **Alt+→** at the end of the text to use the first. When there is nothing to suggest, the row offers common filters.
+
+## Order and location
+
+The order button offers **Newest first**, **Best match first**, **Name A to Z** and **Largest first**. The choice is kept. The order covers every match, not only the first page, so scrolling further never brings a newer file than the ones above it.
+
+The location button limits a search to the folder that is open, or to any of the drives and folders in the index.
+
+## Saved and recent searches
+
+**Saved searches** keeps the text, filters, locations and order. Relative dates stay relative, so “last week” is always the previous week.
+
+**Recent searches** is off until you turn it on in the same panel. It keeps the last 50 searches that led you to open something, in `search-preferences.toml` on this PC. **Clear** removes them. Turning it off removes them too.
+
+## Search inside files
+
+This is off until you choose a folder. Open **Filters → Text inside files** and select **Choose a folder**. Velocity then reads documents in that folder in the background, at low priority, and follows changes.
+
+- **What is read:** plain text, Markdown, CSV, code and settings files up to 4 MB, and DOCX, XLSX, PPTX, ODT and ODS files up to 32 MB. PDFs are not read. Files that exist only in the cloud are skipped, because reading them would download them.
+- **Matches:** files that contain all the words in that order. The last word may be unfinished. Results show the matching line.
+- **Memory:** the index stops growing at 192 MB and says so.
+- **Turning it off:** **Turn off** stops the work and deletes the stored index at once. A folder you remove is dropped from the index as well.
+
+**Related words** also finds common words with a similar meaning, such as “migration” for “moving” and “database” for “Postgres”. It is a short fixed list in English, not a language model, and it is off by default. It does not understand meaning in general.
+
+The index is stored in `%LOCALAPPDATA%\Velocity\content`. It contains words from your documents and is not encrypted.
+
+[Measured search times](benchmarks/2026-12-23-intelligent-search.md)

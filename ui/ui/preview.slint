@@ -425,7 +425,9 @@ component TableViewer inherits Rectangle {
     public function scroll(distance: length) { rows.content-y = clamp(rows.content-y - distance, min(0px, rows.visible-height - rows.content-height), 0px); }
 }
 
-component Slider inherits Rectangle {
+export component Slider inherits Rectangle {
+    // Reports every step while dragging, not only the last one.
+    in property <bool> live;
     in property <float> value;
     in property <string> name;
     in property <float> step: 0.05;
@@ -450,7 +452,7 @@ component Slider inherits Rectangle {
             if event.kind == PointerEventKind.down { drag = clamp(self.mouse-x / parent.width, 0, 1); keys.focus(); }
             if event.kind == PointerEventKind.up { root.changed-to(drag); }
         }
-        moved => { if self.pressed { drag = clamp(self.mouse-x / parent.width, 0, 1); } }
+        moved => { if self.pressed { drag = clamp(self.mouse-x / parent.width, 0, 1); if live { root.changed-to(drag); } } }
     }
     keys := FocusScope {
         width: 0px; height: 0px; focus-on-click: false;

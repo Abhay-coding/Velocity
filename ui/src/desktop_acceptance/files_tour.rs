@@ -1,0 +1,735 @@
+//! Drives the file manager in the real app, checks the result on disk and saves pictures.
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use slint::{
+    platform::{PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalSize, Model, Weak,
+};
+use tokio::time::sleep;
+use velocity_core::VelocityResult;
+
+use super::{failure, on_ui, ui_wait};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PlaceDesk, SearchBar, TagDesk};
+
+/// Runs a command by its name, as from the palette.
+fn command(ui: &SearchBar, name: &str) {
+    let palette = ui.global::<CommandState>();
+    palette.invoke_show(0);
+    palette.set_query(name.into());
+    palette.invoke_filter(name.into());
+    palette.invoke_choose(0);
+}
+
+struct Tour<'a> {
+    ui: &'a Weak<SearchBar>,
+    root: PathBuf,
+    shots: PathBuf,
+}
+
+fn ensure(ok: bool, message: &str) -> VelocityResult<()> {
+    ok.then_some(()).ok_or_else(|| failure(message))
+}
+
+async fn until(what: &str, mut ready: impl FnMut() -> bool) -> VelocityResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        ensure(Instant::now() < deadline, &format!("Waited too long for {what}"))?;
+        sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+impl Tour<'_> {
+    async fn shot(&self, name: &str) -> VelocityResult<()> {
+        sleep(Duration::from_millis(400)).await;
+        let path = self.shots.join(format!("{name}.png"));
+        on_ui(self.ui, move |ui| {
+            let Ok(picture) = ui.window().take_snapshot() else { return false };
+            image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok()
+        })
+        .await?
+        .then_some(())
+        .ok_or_else(|| failure(&format!("Could not capture {name}")))
+    }
+
+    /// A real click, for menus that only the pointer opens.
+    async fn click(&self, x: f32, y: f32) -> VelocityResult<()> {
+        on_ui(self.ui, move |ui| {
+            let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                let _ = ui.window().dispatch_event_with_result(event);
+            }
+        })
+        .await
+    }
+
+    async fn go(&self, folder: PathBuf) -> VelocityResult<()> {
+        let place = folder.to_string_lossy().into_owned();
+        let wanted = place.clone();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        ui_wait(self.ui, "the folder", move |ui| {
+            let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
+            pane.location == wanted.as_str() && !pane.loading
+        })
+        .await
+    }
+
+    async fn pick(&self, name: &str) -> VelocityResult<()> {
+        let wanted = name.to_owned();
+        let found = on_ui(self.ui, move |ui| {
+            let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
+            let row = pane.rows.iter().position(|row| row.name == wanted.as_str());
+            if let Some(row) = row {
+                ui.invoke_pick_row(row as i32, false, false);
+            }
+            row.is_some()
+        })
+        .await?;
+        ensure(found, &format!("{name} is not listed"))
+    }
+
+    /// Holds files over the window, moving until the wanted target is below. Then drops them, or leaves.
+    async fn drag(&self, files: Vec<PathBuf>, own: bool, wanted: (i32, i32, i32), shot: &str, drop: bool) -> VelocityResult<String> {
+        let (enter, held) = (files.clone(), files.clone());
+        on_ui(self.ui, move |ui| rehearse::enter(&ui, enter, own)).await?;
+        let mut spot = None;
+        let (width, height) = on_ui(self.ui, |ui| {
+            let size = ui.window().size().to_logical(ui.window().scale_factor());
+            (size.width, size.height)
+        })
+        .await?;
+        let mut y = 40.;
+        while spot.is_none() && y < height {
+            spot = on_ui(self.ui, move |ui| {
+                let desk = ui.global::<FileDesk>();
+                let mut x = 30.;
+                while x < width {
+                    rehearse::over(&ui, x, y);
+                    if (desk.get_drop_kind(), desk.get_drop_slot(), desk.get_drop_index()) == wanted {
+                        return Some((x + 20., y + 5.));
+                    }
+                    x += 60.;
+                }
+                None
+            })
+            .await?;
+            y += 10.;
+        }
+        let Some((x, y)) = spot else { return Err(failure(&format!("No drop target {wanted:?}"))) };
+        on_ui(self.ui, move |ui| rehearse::over(&ui, x, y)).await?;
+        let hint = on_ui(self.ui, |ui| ui.global::<FileDesk>().get_drop_hint().to_string()).await?;
+        if !shot.is_empty() {
+            self.shot(shot).await?;
+        }
+        on_ui(self.ui, move |ui| if drop { rehearse::drop_files(&ui, held, x, y) } else { rehearse::leave(&ui) }).await?;
+        Ok(hint)
+    }
+
+    async fn row(&self, name: &str) -> VelocityResult<i32> {
+        let wanted = name.to_owned();
+        on_ui(self.ui, move |ui| ui.get_first().rows.iter().position(|row| row.name == wanted.as_str()))
+            .await?
+            .map(|row| row as i32)
+            .ok_or_else(|| failure(&format!("{name} is not listed")))
+    }
+
+    async fn dragging(&self) -> VelocityResult<()> {
+        let work = self.root.join("Work");
+        std::fs::create_dir_all(work.join("Archive"))?;
+        std::fs::create_dir_all(work.join("Clients"))?;
+        for name in ["Budget 2026.xlsx", "Meeting notes.md", "Site plan.pdf", "Invoice 114.pdf", "Team photo.jpg"] {
+            std::fs::write(work.join(name), format!("Contents of {name}"))?;
+        }
+        self.go(work.clone()).await?;
+        let target = self.row("Clients").await?;
+        let hint = self.drag(vec![work.join("Site plan.pdf")], true, (1, 0, target), "drag-to-folder", true).await?;
+        ensure(hint == "Move Site plan.pdf to Clients", &hint)?;
+        until("the move", || work.join("Clients/Site plan.pdf").exists() && !work.join("Site plan.pdf").exists()).await?;
+
+        // From another app, out of the temporary folder: always a copy, even after the source is deleted.
+        sleep(Duration::from_millis(600)).await;
+        let foreign = self.root.join("from another app.txt");
+        std::fs::write(&foreign, "foreign")?;
+        let target = self.row("Archive").await?;
+        let hint = self.drag(vec![foreign.clone()], false, (1, 0, target), "", true).await?;
+        ensure(hint.starts_with("Copy "), &hint)?;
+        std::fs::remove_file(&foreign)?;
+        until("the copy", || std::fs::read(work.join("Archive/from another app.txt")).is_ok_and(|text| text == b"foreign")).await?;
+
+        // Nothing may happen when a folder is held over itself.
+        sleep(Duration::from_millis(600)).await;
+        let target = self.row("Clients").await?;
+        let hint = self.drag(vec![work.join("Clients")], true, (1, 0, target), "", true).await?;
+        ensure(hint.is_empty() && work.join("Clients").is_dir(), "A folder was dropped into itself")?;
+
+        // Resting on a tab opens it.
+        on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+        self.go(work.join("Archive")).await?;
+        let (first, now) = on_ui(self.ui, |ui| (ui.get_tabs().row_data(0).unwrap().id, ui.get_active_tab())).await?;
+        ensure(first != now, "The second tab did not open")?;
+        let hint = self.drag(vec![work.join("Invoice 114.pdf")], true, (3, 0, first), "drag-to-tab", false).await?;
+        ensure(hint.is_empty(), "Its own folder is no target")?;
+        Ok(())
+    }
+
+    async fn recycle_bin(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Deleted from here");
+        std::fs::create_dir_all(&folder)?;
+        let names = ["velocity-tour report.txt", "velocity-tour photo.jpg", "velocity-tour old.txt"];
+        let files: Vec<_> = names.iter().map(|name| folder.join(name)).collect();
+        for file in &files {
+            std::fs::write(file, "tour")?;
+        }
+        rehearse::recycle(files.clone());
+        ensure(files.iter().all(|file| !file.exists()), "The files did not leave")?;
+        on_ui(self.ui, |ui| ui.invoke_enter_address("shell:RecycleBinFolder".into())).await?;
+        ui_wait(self.ui, "the Recycle Bin", |ui| ui.get_first().bin && !ui.get_first().loading).await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_filter("velocity-tour".into(), false)).await?;
+        ui_wait(self.ui, "deleted files", |ui| !ui.get_first().loading && ui.get_first().rows.row_count() >= 3).await?;
+        self.pick(names[0]).await?;
+        self.shot("recycle-bin").await?;
+        // The old name is taken, so the restored file gets another one.
+        std::fs::write(&files[0], "newer")?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_bin_action(0)).await?;
+        until("the restored file", || folder.join("velocity-tour report (2).txt").exists()).await?;
+        ensure(std::fs::read(&files[0])? == b"newer", "Restoring replaced a file")?;
+        for (name, yes) in [(names[1], false), (names[1], true), (names[2], true)] {
+            ui_wait(self.ui, "the list", |ui| !ui.get_first().loading && !ui.get_transfer_busy() && ui.get_first().rows.row_count() > 0).await?;
+            self.pick(name).await?;
+            on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_bin_action(1)).await?;
+            ui_wait(self.ui, "the question", |ui| !ui.global::<FileDesk>().get_question().is_empty()).await?;
+            if !yes {
+                self.shot("recycle-bin-question").await?;
+            }
+            let before = on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await?;
+            on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_answer(yes)).await?;
+            if yes {
+                ui_wait(self.ui, "the deletion", move |ui| !ui.get_first().loading && ui.get_first().rows.row_count() < before).await?;
+            } else {
+                sleep(Duration::from_millis(300)).await;
+                ensure(on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await? == before, "Cancel deleted something")?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn views(&self) -> VelocityResult<()> {
+        let photos = self.root.join("Photos");
+        for (name, bytes) in [("Raw files/Camera one", 5_000_000), ("Raw files/Camera two", 3_000_000), ("Edited", 1_500_000)] {
+            std::fs::create_dir_all(photos.join(name))?;
+            std::fs::write(photos.join(name).join("data.bin"), vec![1u8; bytes])?;
+        }
+        std::fs::create_dir_all(photos.join("Empty"))?;
+        self.go(photos.clone()).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 4)).await?;
+        ui_wait(self.ui, "pictures", |ui| ui.get_first().thumbnails.iter().filter(|picture| picture.size().width > 0).count() >= 12).await?;
+        self.shot("thumbnails").await?;
+        let revision = on_ui(self.ui, |ui| ui.get_first().revision).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 300)).await?;
+        sleep(Duration::from_secs(2)).await;
+        let (kept, tile) = on_ui(self.ui, |ui| (ui.get_first().revision, ui.get_first().view.tile)).await?;
+        ensure(kept == revision && tile == 300, "A new thumbnail size read the folder again")?;
+        self.click(615., 119.).await?;
+        self.shot("thumbnails-large").await?;
+        self.click(615., 119.).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 5000)).await?;
+        ensure(on_ui(self.ui, |ui| ui.get_first().view.tile).await? == 320, "The size has no upper limit")?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 112)).await?;
+        ui_wait(self.ui, "a picture for all 22 photos and documents", |ui| {
+            ui.get_first().thumbnails.iter().filter(|picture| picture.size().width > 0).count() == 22
+        })
+        .await?;
+        self.shot("thumbnails-small").await?;
+        for (mode, name) in [(1, "grid"), (2, "list")] {
+            on_ui(self.ui, move |ui| ui.invoke_change_view(0, mode)).await?;
+            ui_wait(self.ui, "the view", move |ui| ui.get_first().view.mode == mode && !ui.get_first().loading).await?;
+            sleep(Duration::from_secs(2)).await;
+            self.shot(&format!("view-{name}")).await?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 0)).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(7, 1)).await?;
+        ui_wait(self.ui, "folder sizes", |ui| {
+            ui.get_first().rows.iter().any(|row| row.name == "Raw files" && row.size == crate::format_bytes(8_000_000).as_str())
+        })
+        .await?;
+        self.shot("folder-sizes").await?;
+        self.click(615., 119.).await?;
+        self.shot("view-menu").await?;
+        self.click(615., 119.).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(7, 0)).await?;
+        Ok(())
+    }
+
+    async fn mark_all(&self) -> VelocityResult<()> {
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::SelectAll)).await
+    }
+
+    async fn batch_rename(&self) -> VelocityResult<()> {
+        let trip = self.root.join("Trip");
+        std::fs::create_dir_all(&trip)?;
+        for name in ["DSC_0410.jpg", "DSC_0411.jpg", "DSC_0412.jpg", "DSC_0413.jpg", "DSC_0414.jpg", "Packing list.txt", "Route.pdf"] {
+            std::fs::write(trip.join(name), name)?;
+        }
+        std::fs::write(trip.join("Taken.md"), "stays")?;
+        self.go(trip.clone()).await?;
+        self.mark_all().await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        ui_wait(self.ui, "the names", |ui| !ui.global::<BatchDialog>().get_reading()).await?;
+        let set = |pattern: &'static str, find: &'static str, replace: &'static str| {
+            on_ui(self.ui, move |ui| {
+                let dialog = ui.global::<BatchDialog>();
+                dialog.set_pattern(pattern.into());
+                dialog.set_find(find.into());
+                dialog.set_replace(replace.into());
+                dialog.set_digits(2);
+                dialog.invoke_edited();
+            })
+        };
+        set("Coast trip {n}", "", "").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 8).await?;
+        self.shot("batch-rename").await?;
+        set("same", "", "").await?;
+        ui_wait(self.ui, "conflicts", |ui| ui.global::<BatchDialog>().get_problems() == 5).await?;
+        self.shot("batch-rename-conflicts").await?;
+        set("{name}", "DSC_", "Beach ").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 5).await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<BatchDialog>().set_open(false);
+            ui.global::<BatchDialog>().invoke_apply();
+        })
+        .await?;
+        until("the new names", || trip.join("Beach 0414.jpg").exists() && !trip.join("DSC_0410.jpg").exists()).await?;
+        ui_wait(self.ui, "the job", |ui| !ui.global::<FileDesk>().get_job_running()).await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        until("the old names", || trip.join("DSC_0414.jpg").exists() && !trip.join("Beach 0410.jpg").exists()).await?;
+        ensure(std::fs::read(trip.join("DSC_0412.jpg"))? == b"DSC_0412.jpg", "Undo mixed up files")?;
+
+        let many = self.root.join("Many");
+        std::fs::create_dir_all(&many)?;
+        for number in 0..2000 {
+            std::fs::write(many.join(format!("scan {number}.txt")), number.to_string())?;
+        }
+        self.go(many.clone()).await?;
+        self.mark_all().await?;
+        let started = Instant::now();
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        ui_wait(self.ui, "2,000 names", |ui| !ui.global::<BatchDialog>().get_reading()).await?;
+        let read = started.elapsed();
+        let started = Instant::now();
+        set("Page {n}", "", "").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 2000).await?;
+        let preview = started.elapsed();
+        let started = Instant::now();
+        on_ui(self.ui, |ui| {
+            ui.global::<BatchDialog>().set_open(false);
+            ui.global::<BatchDialog>().invoke_apply();
+        })
+        .await?;
+        let mut slowest = Duration::ZERO;
+        loop {
+            let asked = Instant::now();
+            let busy = on_ui(self.ui, |ui| ui.global::<FileDesk>().get_job_running()).await?;
+            slowest = slowest.max(asked.elapsed());
+            if !busy {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        let renamed = std::fs::read_dir(&many)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with("Page ")).count();
+        ensure(renamed == 2000, &format!("{renamed} of 2000 renamed"))?;
+        println!("2,000 files: read {read:?}, preview {preview:?}, renamed {:?}, longest wait for the window {slowest:?}", started.elapsed());
+        Ok(())
+    }
+
+    async fn identical_files(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Library");
+        std::fs::create_dir_all(folder.join("Backup/2025"))?;
+        std::fs::create_dir_all(folder.join("Phone"))?;
+        let photo = std::fs::read(self.root.join("Photos/Alps at dawn.jpg"))?;
+        let report = std::fs::read(self.root.join("Photos/Quarterly report.pdf"))?;
+        for name in ["Alps.jpg", "Backup/2025/Alps.jpg", "Phone/IMG_2201.jpg"] {
+            std::fs::write(folder.join(name), &photo)?;
+            sleep(Duration::from_millis(20)).await;
+        }
+        for name in ["Report.pdf", "Backup/Report final.pdf"] {
+            std::fs::write(folder.join(name), &report)?;
+        }
+        let mut other = photo.clone();
+        *other.last_mut().unwrap() ^= 1;
+        std::fs::write(folder.join("Alps edited.jpg"), other)?;
+        self.go(folder.clone()).await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_find_copies()).await?;
+        ui_wait(self.ui, "the comparison", |ui| !ui.global::<CopyFinder>().get_working()).await?;
+        let rows = on_ui(self.ui, |ui| ui.global::<CopyFinder>().get_rows().row_count()).await?;
+        ensure(rows == 7, &format!("{rows} rows instead of 7"))?;
+        on_ui(self.ui, |ui| ui.global::<CopyFinder>().invoke_choose(1)).await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<CopyFinder>().get_chosen()).await? == 3, "One copy of each must stay")?;
+        self.shot("identical-files").await?;
+        on_ui(self.ui, |ui| ui.global::<CopyFinder>().invoke_clean()).await?;
+        ui_wait(self.ui, "the question", |ui| !ui.global::<FileDesk>().get_question().is_empty()).await?;
+        self.shot("identical-files-question").await?;
+        // The answer stays no, so the tour leaves nothing in the Recycle Bin.
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_answer(false)).await?;
+        sleep(Duration::from_millis(300)).await;
+        ensure(folder.join("Phone/IMG_2201.jpg").exists() && folder.join("Backup/2025/Alps.jpg").exists(), "Cancel removed a file")?;
+        on_ui(self.ui, |ui| {
+            ui.global::<CopyFinder>().set_open(false);
+            ui.global::<CopyFinder>().invoke_dismissed();
+        })
+        .await
+    }
+
+    async fn place(&self, name: &str) -> VelocityResult<i32> {
+        let wanted = name.to_owned();
+        ui_wait(self.ui, &format!("{name} in the sidebar"), move |ui| ui.get_places().iter().any(|place| place.name == wanted.as_str())).await?;
+        let wanted = name.to_owned();
+        Ok(on_ui(self.ui, move |ui| ui.get_places().iter().position(|place| place.name == wanted.as_str())).await?.unwrap_or(0) as i32)
+    }
+
+    async fn tags(&self) -> VelocityResult<()> {
+        let desk = self.root.join("Studio");
+        std::fs::create_dir_all(desk.join("Contracts"))?;
+        for name in ["Budget.xlsx", "Contracts/Lease.pdf", "Logo draft.png", "Meeting notes.md", "Press kit.zip"] {
+            std::fs::write(desk.join(name), name)?;
+        }
+        self.go(desk.clone()).await?;
+        // One tag on everything, then a new one on a single file.
+        self.mark_all().await?;
+        on_ui(self.ui, |ui| command(&ui, "Edit tags")).await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().invoke_toggle(1)).await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().set_open(false)).await?;
+        self.pick("Meeting notes.md").await?;
+        on_ui(self.ui, |ui| {
+            command(&ui, "Edit tags");
+            let desk = ui.global::<TagDesk>();
+            desk.set_name("Client".into());
+            desk.set_color(6);
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().invoke_save()).await?;
+        self.shot("tags-dialog").await?;
+        on_ui(self.ui, |ui| ui.global::<TagDesk>().set_open(false)).await?;
+        let names = on_ui(self.ui, |ui| ui.get_first().rows.iter().map(|row| row.tag_names.to_string()).collect::<Vec<_>>()).await?;
+        ensure(names.iter().filter(|names| *names == "In progress").count() == 4, &format!("Tags on rows: {names:?}"))?;
+        ensure(names.iter().any(|names| names == "In progress, Client"), "The new tag is missing")?;
+        self.shot("tags-details").await?;
+
+        // A tag stays with a file that is renamed, also through undo.
+        self.pick("Meeting notes.md").await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_file_command(FileCommand::Rename);
+            ui.set_rename_text("Kickoff notes.md".into());
+            ui.invoke_finish_rename(true);
+        })
+        .await?;
+        until("the rename", || desk.join("Kickoff notes.md").exists()).await?;
+        ui_wait(self.ui, "the renamed row", |ui| ui.get_first().rows.iter().any(|row| row.name == "Kickoff notes.md" && row.tag_names == "In progress, Client")).await?;
+
+        let client = self.place("Client").await?;
+        on_ui(self.ui, move |ui| ui.invoke_open_place(client)).await?;
+        ui_wait(self.ui, "the tag", |ui| ui.get_first().title == "Client" && !ui.get_first().loading).await?;
+        let rows = on_ui(self.ui, |ui| ui.get_first().rows.row_count()).await?;
+        ensure(rows == 1, &format!("{rows} items with the new tag"))?;
+        let busy = self.place("In progress").await?;
+        on_ui(self.ui, move |ui| ui.invoke_open_place(busy)).await?;
+        ui_wait(self.ui, "the tag", |ui| ui.get_first().title == "In progress" && ui.get_first().rows.row_count() == 5).await?;
+        // Deleted outside Velocity: the row says so and offers nothing to do.
+        std::fs::remove_file(desk.join("Press kit.zip"))?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        ui_wait(self.ui, "the missing item", |ui| ui.get_first().rows.iter().any(|row| row.parent.starts_with("Not found"))).await?;
+        self.shot("tag-view").await
+    }
+
+    async fn toolbar(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("Brief.txt"), "brief")?;
+        self.go(folder.clone()).await?;
+        self.pick("Brief.txt").await?;
+        self.shot("toolbar-default").await?;
+        on_ui(self.ui, |ui| command(&ui, "Customize toolbar")).await?;
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<BarDesk>();
+            desk.invoke_add("tags".into());
+            desk.invoke_add("terminal".into());
+            // Terminal moves to the front, and the first divider goes.
+            for index in (1..desk.get_items().row_count()).rev() {
+                desk.invoke_change(index as i32, 0);
+            }
+            desk.invoke_change(2, 2);
+        })
+        .await?;
+        self.shot("toolbar-customize").await?;
+        let ids = on_ui(self.ui, |ui| ui.global::<BarDesk>().get_items().iter().map(|item| item.id.to_string()).collect::<Vec<_>>()).await?;
+        ensure(ids[..3] == ["terminal", "new_folder", "cut"] && ids.last().is_some_and(|id| id == "tags"), &format!("Toolbar: {ids:?}"))?;
+        on_ui(self.ui, |ui| ui.global::<BarDesk>().set_open(false)).await?;
+        self.shot("toolbar-custom").await?;
+        // A narrow window keeps the first commands as icons.
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(620., 620.))).await?;
+        self.shot("toolbar-narrow").await?;
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(1180., 760.))).await?;
+
+        // A new key for an everyday command works at once, and the old one stops.
+        on_ui(self.ui, |ui| {
+            command(&ui, "Keyboard shortcuts");
+            let palette = ui.global::<CommandState>();
+            palette.set_query("New folder".into());
+            palette.invoke_filter("New folder".into());
+        })
+        .await?;
+        self.shot("shortcut-list").await?;
+        on_ui(self.ui, |ui| ui.global::<CommandState>().invoke_choose(0)).await?;
+        self.shot("shortcut-capture").await?;
+        let (old, new) = on_ui(self.ui, |ui| {
+            let palette = ui.global::<CommandState>();
+            palette.invoke_key_input(slint::platform::Key::F7.into(), false, false, false, false);
+            let old = palette.invoke_key_input("N".into(), true, false, true, false);
+            (old, palette.invoke_key_input(slint::platform::Key::F7.into(), false, false, false, false))
+        })
+        .await?;
+        ensure(!old && new, "The new shortcut was not used")?;
+        until("the new folder", || folder.join("New folder").is_dir()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_finish_rename(false);
+            ui.global::<BarDesk>().invoke_reset();
+            command(&ui, "Keyboard shortcuts");
+            let palette = ui.global::<CommandState>();
+            palette.set_query("Restore all".into());
+            palette.invoke_filter("Restore all".into());
+            palette.invoke_choose(0);
+            palette.set_open(false);
+        })
+        .await?;
+        let back = on_ui(self.ui, |ui| ui.global::<BarDesk>().get_items().row_count()).await?;
+        ensure(back == 14, "The default toolbar did not come back")
+    }
+
+    /// Waits for something in the window and returns how long it took, and the longest time the window was busy.
+    async fn timed(&self, what: &str, ready: impl Fn(&SearchBar) -> bool + Clone + Send + 'static) -> VelocityResult<(Duration, Duration)> {
+        let (started, mut slowest) = (Instant::now(), Duration::ZERO);
+        loop {
+            let (asked, ready) = (Instant::now(), ready.clone());
+            let done = on_ui(self.ui, move |ui| ready(&ui)).await?;
+            slowest = slowest.max(asked.elapsed());
+            if done {
+                return Ok((started.elapsed(), slowest));
+            }
+            ensure(started.elapsed() < Duration::from_secs(60), &format!("Waited too long for {what}"))?;
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn large_folder(&self) -> VelocityResult<()> {
+        const FILES: usize = 30_000;
+        const SOME: usize = 3_000;
+        let (many, target) = (self.root.join("Thirty thousand"), self.root.join("Copies"));
+        std::fs::create_dir_all(&many)?;
+        std::fs::create_dir_all(&target)?;
+        for number in 0..FILES {
+            std::fs::write(many.join(format!("Record {number:05}.txt")), "x")?;
+        }
+        let place = many.to_string_lossy().into_owned();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        let opened = self.timed("the large folder", |ui| ui.get_first().rows.row_count() == FILES && !ui.get_first().loading).await?;
+        println!("{FILES} files: opened in {:?}, longest wait for the window {:?}", opened.0, opened.1);
+        let started = Instant::now();
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::SelectAll)).await?;
+        println!("{FILES} files: selected in {:?}", started.elapsed());
+        self.shot("large-folder").await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_filter("2999".into(), false)).await?;
+        let filtered = self.timed("the filter", |ui| ui.get_first().rows.row_count() == 13 && !ui.get_first().loading).await?;
+        println!("{FILES} files: filtered in {:?}, longest wait {:?}", filtered.0, filtered.1);
+
+        // Thousands of files are copied and then taken back with one undo.
+        for number in SOME..FILES {
+            std::fs::remove_file(many.join(format!("Record {number:05}.txt")))?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_clear_filter()).await?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        self.timed("the shorter list", |ui| ui.get_first().rows.row_count() == SOME && !ui.get_first().loading).await?;
+        // Copied to the other pane, so the clipboard of the user stays as it is.
+        on_ui(self.ui, |ui| {
+            ui.invoke_toggle_split();
+            ui.invoke_activate_pane(1);
+        })
+        .await?;
+        self.go(target.clone()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_activate_pane(0);
+            ui.invoke_file_command(FileCommand::SelectAll);
+            ui.invoke_transfer_selection(false, false);
+        })
+        .await?;
+        let count = |folder: &Path| std::fs::read_dir(folder).map_or(0, |items| items.flatten().filter(|item| !item.file_name().to_string_lossy().starts_with(".velocity-")).count());
+        let (started, mut slowest) = (Instant::now(), Duration::ZERO);
+        while count(&target) < SOME || on_ui(self.ui, |ui| ui.global::<FileDesk>().get_job_running()).await? {
+            let asked = Instant::now();
+            on_ui(self.ui, |ui| ui.get_active_tab()).await?;
+            slowest = slowest.max(asked.elapsed());
+            if started.elapsed() > Duration::from_secs(60) {
+                let notice = on_ui(self.ui, |ui| ui.get_action_notice().to_string()).await?;
+                return Err(failure(&format!("{} of {SOME} copied. {notice}", count(&target))));
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        println!("{SOME} files: copied in {:?}, longest wait {slowest:?}", started.elapsed());
+        self.shot("thousands-copied").await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        let undone = Instant::now();
+        while count(&target) > 0 {
+            ensure(undone.elapsed() < Duration::from_secs(70), &format!("{} left after undo", count(&target)))?;
+            sleep(Duration::from_millis(20)).await;
+        }
+        println!("{SOME} files: undone in {:?}", undone.elapsed());
+        ensure(count(&many) == SOME, "The originals changed")
+    }
+
+    async fn hard_places(&self) -> VelocityResult<()> {
+        let tool = |name: &str, args: &[&std::ffi::OsStr]| std::process::Command::new(name).args(args).output().is_ok_and(|output| output.status.success());
+        let locked = self.root.join("No access");
+        std::fs::create_dir_all(&locked)?;
+        ensure(tool("icacls", &[locked.as_os_str(), "/deny".as_ref(), "*S-1-1-0:(RD)".as_ref()]), "Could not deny access")?;
+        let place = locked.to_string_lossy().into_owned();
+        on_ui(self.ui, move |ui| ui.invoke_enter_address(place.into())).await?;
+        let shown = ui_wait(self.ui, "the refusal", |ui| ui.get_first().problem.contains("denied")).await;
+        let picture = self.shot("no-access").await;
+        ensure(tool("icacls", &[locked.as_os_str(), "/remove:d".as_ref(), "*S-1-1-0".as_ref()]), "Could not restore access")?;
+        shown?;
+        picture?;
+
+        let disk = self.root.join("Travel drive");
+        std::fs::create_dir_all(&disk)?;
+        std::fs::write(disk.join("Itinerary.txt"), "plan")?;
+        let drive = (b'G'..=b'Y')
+            .rev()
+            .map(|letter| format!("{}:", char::from(letter)))
+            .find(|drive| !Path::new(&format!("{drive}\\")).exists())
+            .ok_or_else(|| failure("No drive letter is free"))?;
+        ensure(tool("subst", &[drive.as_ref(), disk.as_os_str()]), "Could not add a drive")?;
+        let opened = async {
+            self.go(PathBuf::from(format!("{drive}\\"))).await?;
+            self.pick("Itinerary.txt").await
+        }
+        .await;
+        ensure(tool("subst", &[drive.as_ref(), "/D".as_ref()]), "Could not remove the drive")?;
+        opened?;
+        on_ui(self.ui, |ui| ui.invoke_refresh()).await?;
+        ui_wait(self.ui, "the lost drive", |ui| !ui.get_first().problem.is_empty()).await?;
+        self.shot("lost-drive").await?;
+        // Deleting what is still listed fails with a message, and the window keeps working.
+        on_ui(self.ui, |ui| ui.invoke_recycle_selection()).await?;
+        sleep(Duration::from_millis(600)).await;
+        ensure(disk.join("Itinerary.txt").exists(), "A file on a lost drive changed")?;
+        self.go(disk.clone()).await?;
+        self.pick("Itinerary.txt").await
+    }
+
+    async fn favorites(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(folder.join("Contracts"))?;
+        std::fs::create_dir_all(folder.join("Archive 2025"))?;
+        for name in ["Contracts", "Archive 2025"] {
+            self.go(folder.clone()).await?;
+            self.pick(name).await?;
+            on_ui(self.ui, |ui| command(&ui, "Add or remove favorite")).await?;
+            self.place(name).await?;
+        }
+        let second = self.place("Archive 2025").await?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().invoke_open_menu(second, 120., 420.)).await?;
+        self.shot("favorite-menu").await?;
+        on_ui(self.ui, move |ui| {
+            ui.global::<PlaceDesk>().set_menu(-1);
+            ui.global::<PlaceDesk>().invoke_act(second, 1);
+        })
+        .await?;
+        ui_wait(self.ui, "the new order", move |ui| ui.get_places().row_data(second as usize - 1).is_some_and(|place| place.name == "Archive 2025")).await?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().set_renaming(second - 1)).await?;
+        self.shot("favorite-rename").await?;
+        on_ui(self.ui, move |ui| {
+            let desk = ui.global::<PlaceDesk>();
+            desk.set_renaming(-1);
+            desk.set_new_name("Old projects".into());
+            desk.invoke_renamed(second - 1);
+        })
+        .await?;
+        let renamed = self.place("Old projects").await?;
+        ensure(folder.join("Archive 2025").exists(), "Renaming a favorite must not rename the folder")?;
+        on_ui(self.ui, move |ui| ui.global::<PlaceDesk>().invoke_act(renamed, 3)).await?;
+        ui_wait(self.ui, "the removal", |ui| !ui.get_places().iter().any(|place| place.name == "Old projects")).await?;
+        ensure(folder.join("Archive 2025").exists(), "Removing a favorite must not remove the folder")
+    }
+
+    /// The first start leaves tabs behind. The second must bring them back by itself.
+    async fn leave_session(&self) -> VelocityResult<()> {
+        for name in ["Photos", "Studio", "Library"] {
+            let folder = self.root.join(name);
+            std::fs::create_dir_all(&folder)?;
+            on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+            self.go(folder).await?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+        // Long enough for the regular save. The next start reads what it wrote.
+        sleep(Duration::from_secs(5)).await;
+        Ok(())
+    }
+}
+
+/// Runs in a fresh process, before anything else is opened.
+pub(super) async fn verify_session(ui: &Weak<SearchBar>, shots: &Path) -> VelocityResult<()> {
+    ui_wait(ui, "the reopened tabs", |ui| ui.get_browsing() && !ui.get_first().loading).await?;
+    let tabs = on_ui(ui, |ui| ui.get_tabs().iter().map(|tab| tab.name.to_string()).collect::<Vec<_>>()).await?;
+    ensure(tabs.ends_with(&["Photos".into(), "Studio".into(), "Library".into()]), &format!("Reopened {tabs:?}"))?;
+    ensure(on_ui(ui, |ui| ui.get_split()).await?, "The split view did not come back")?;
+    let tour = Tour { ui, root: PathBuf::new(), shots: shots.to_owned() };
+    tour.shot("session-restored").await?;
+    println!("Reopened {tabs:?}");
+    Ok(())
+}
+
+pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
+    let shots = PathBuf::from(std::env::var_os("VELOCITY_PREVIEW_SHOTS").ok_or_else(|| failure("No picture folder"))?);
+    std::fs::create_dir_all(&shots)?;
+    let tour = Tour { ui, root: root.to_owned(), shots };
+    let only = std::env::var("VELOCITY_FILES_ONLY").unwrap_or_default();
+    if only == "session_restored" {
+        return verify_session(ui, &tour.shots).await;
+    }
+    on_ui(ui, |ui| {
+        ui.window().set_size(LogicalSize::new(1180., 760.));
+        ui.set_dark(true);
+        ui.invoke_open_home_folder("Downloads".into());
+    })
+    .await?;
+    ui_wait(ui, "a folder tab", |ui| ui.get_browsing() && !ui.get_first().loading).await?;
+    sleep(Duration::from_millis(400)).await;
+    macro_rules! stage {
+        ($name:ident) => {
+            if only.is_empty() || only.split(',').any(|name| name == stringify!($name)) {
+                let started = Instant::now();
+                tour.$name().await?;
+                println!("{} passed in {:?}", stringify!($name), started.elapsed());
+            }
+        };
+    }
+    stage!(dragging);
+    stage!(recycle_bin);
+    stage!(views);
+    stage!(batch_rename);
+    stage!(identical_files);
+    stage!(tags);
+    stage!(favorites);
+    stage!(toolbar);
+    stage!(hard_places);
+    stage!(large_folder);
+    if only.contains("leave_session") {
+        tour.leave_session().await?;
+    }
+    Ok(())
+}

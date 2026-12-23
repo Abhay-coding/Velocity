@@ -1,18 +1,22 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, EntryIcon, Glyph, Theme, VelocityWindow } from "theme.slint";
-import { PreviewContent, PreviewView, PreviewDivider, PreviewHost } from "preview.slint";
+import { PreviewContent, PreviewView, PreviewDivider, PreviewHost, Slider } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
+import { BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
+import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
+import { Dots, PlaceDesk } from "tags.slint";
+import { BarDesk } from "toolbar.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string }
-export struct WorkspacePlace { name: string, glyph: string, address: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
+export struct WorkspacePlace { name: string, glyph: string, address: string, color: int }
 export struct WorkspaceCrumb { name: string, address: string }
-export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool }
+export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
 export struct WorkspacePane {
-    location: string, scope: string, query: string, status: string, problem: string,
-    indexed: bool, computer: bool, recursive: bool, loading: bool, descending: bool, selected: int,
+    location: string, title: string, scope: string, query: string, status: string, problem: string,
+    indexed: bool, computer: bool, bin: bool, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
     siblings: [WorkspaceRow],
     view: FolderView,
@@ -22,6 +26,7 @@ export struct WorkspacePane {
 
 component PlaceButton inherits Button {
     in property <string> kind;
+    in property <int> hue;
     quiet: true; compact: true; fill-width: true; align-left: true;
     horizontal-stretch: 1; text-size: 13px;
     if root.active && !Theme.high-contrast: Rectangle {
@@ -42,6 +47,7 @@ component PlaceButton inherits Button {
         kind == "cloud" ? "M 4.4 13 C 0.4 13 0.4 7.6 4 7.4 C 4.4 2.6 10.8 2.2 11.8 6.6 C 15.6 6.6 15.6 13 12 13 Z" :
         kind == "network" ? "M 7 1.8 H 9 Q 10 1.8 10 2.8 V 4.8 Q 10 5.8 9 5.8 H 7 Q 6 5.8 6 4.8 V 2.8 Q 6 1.8 7 1.8 Z M 2 10.4 H 4.2 Q 5 10.4 5 11.2 V 13.4 Q 5 14.2 4.2 14.2 H 2 Q 1.2 14.2 1.2 13.4 V 11.2 Q 1.2 10.4 2 10.4 Z M 11.8 10.4 H 14 Q 14.8 10.4 14.8 11.2 V 13.4 Q 14.8 14.2 14 14.2 H 11.8 Q 11 14.2 11 13.4 V 11.2 Q 11 10.4 11.8 10.4 Z" :
         kind == "library" ? "M 1.5 3 H 5 V 14 H 1.5 Z M 5 3 H 8.5 V 14 H 5 Z M 9.8 3.8 L 12.6 3 L 15 13 L 12.2 13.8 Z" :
+        kind == "tag" ? "M 2 3 Q 2 2 3 2 H 8 L 14.4 8.4 L 8.4 14.4 L 2 8 Z" :
         kind == "trash" ? "M 3.6 4.4 H 12.4 L 11.7 13.2 Q 11.6 14.2 10.6 14.2 H 5.4 Q 4.4 14.2 4.3 13.2 Z" :
         "";
     property <string> detail: kind == "home" ? "M 6.3 14 V 10.4 Q 6.3 9.6 7.1 9.6 H 8.9 Q 9.7 9.6 9.7 10.4 V 14" :
@@ -55,12 +61,13 @@ component PlaceButton inherits Button {
         kind == "video" ? "M 6.6 5.6 L 10.6 8 L 6.6 10.4 Z" :
         kind == "network" ? "M 8 5.8 V 8 M 3.1 10.4 V 8 H 12.9 V 10.4" :
         kind == "trash" ? "M 2 4.4 H 14 M 5.8 4.4 V 2.8 Q 5.8 1.8 6.8 1.8 H 9.2 Q 10.2 1.8 10.2 2.8 V 4.4 M 6.8 7.2 V 11.4 M 9.2 7.2 V 11.4" :
+        kind == "tag" ? "M 5.2 5 V 5.4" :
         kind == "pin" ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" :
         self.glyph-body != "" ? "" :
         "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
     glyph: self.glyph-body + " " + detail;
     // The same colors as the file icons in the lists. Windows places stay neutral.
-    glyph-color: kind == "document" || kind == "desktop" || kind == "cloud" ? Theme.document :
+    glyph-color: kind == "tag" ? Theme.tag(hue) : kind == "document" || kind == "desktop" || kind == "cloud" ? Theme.document :
         kind == "picture" || kind == "gallery" || kind == "download" ? Theme.picture :
         kind == "music" || kind == "video" ? Theme.media :
         kind == "library" ? Theme.folder : Theme.icon;
@@ -109,16 +116,40 @@ export component MenuButton inherits Button {
 
 component PanePanel inherits Rectangle {
     in property <WorkspacePane> pane;
+    in property <int> slot;
     in property <bool> active;
+    // Files held near an edge scroll the list.
+    property <length> drop-place: FileDesk.drop-y - viewport.absolute-position.y;
+    property <length> drop-step: drop-place < 34px ? -row-height / 2 : drop-place > viewport.height - 34px ? row-height / 2 : 0px;
+    Timer {
+        interval: 40ms;
+        running: FileDesk.dropping && FileDesk.drop-slot == slot && (FileDesk.drop-kind == 1 || FileDesk.drop-kind == 2) && drop-step != 0px;
+        triggered => {
+            if tiled { tiles.content-y = clamp(tiles.content-y - drop-step, min(0px, tiles.visible-height - tiles.content-height), 0px); }
+            else { entries.content-y = clamp(entries.content-y - drop-step, min(0px, entries.visible-height - entries.content-height), 0px); }
+        }
+    }
     in property <string> position-label;
     property <length> section-height: pane.view.mode == 0 ? 29px * Theme.text-scale : 0px;
     function row-top(index: int) -> length {
         return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
     }
     // Whole screen pixels, so every row and icon looks equally sharp.
-    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.indexed || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
-    property <length> tile-height: 120px * Theme.text-scale;
-    property <int> tile-columns: max(1, floor((root.width - 12px) / (128px * Theme.text-scale)));
+    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.indexed || pane.bin || pane.title != "" || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
+    property <bool> tiled: pane.view.mode == 1 || pane.view.mode == 4;
+    property <bool> pictures: pane.view.mode == 4;
+    property <length> tile-width: (pictures ? max(96, pane.view.tile) * 1px : 128px) * Theme.text-scale;
+    property <length> tile-height: round((pictures ? tile-width * 0.8 + 34px * Theme.text-scale : 120px * Theme.text-scale) / 1phx) * 1phx;
+    property <int> tile-columns: max(1, floor((root.width - 12px) / tile-width));
+    property <int> tile-size: pane.view.tile;
+    changed tile-size => { if pictures { request-visible-thumbs(); } }
+    callback resize-tiles(int);
+    // Ctrl with the wheel changes the size, as in File Explorer.
+    function wheel(event: PointerScrollEvent) -> EventResult {
+        if !event.modifiers.control || !pictures || event.delta-y == 0px { return reject; }
+        resize-tiles(pane.view.tile + (event.delta-y > 0px ? 24 : -24));
+        return accept;
+    }
     property <int> tile-rows: ceil(pane.rows.length / max(1, tile-columns));
     property <int> thumb-start: max(0, floor(-tiles.content-y / tile-height)) * tile-columns;
     property <int> thumb-end: min(pane.rows.length, ceil((-tiles.content-y + tiles.visible-height) / tile-height) * tile-columns);
@@ -169,14 +200,14 @@ component PanePanel inherits Rectangle {
         else { focus-filter(); }
     }
     public function list-scroll() -> float {
-        return (pending-scroll >= 0px ? pending-scroll : pane.view.mode == 1 ? -tiles.content-y : -entries.content-y) / 1px;
+        return (pending-scroll >= 0px ? pending-scroll : tiled ? -tiles.content-y : -entries.content-y) / 1px;
     }
     public function restore-scroll(offset: float) {
         pending-scroll = max(0px, offset * 1px);
         apply-scroll();
     }
     function apply-scroll() {
-        if pane.view.mode == 1 { tiles.content-y = -pending-scroll; }
+        if tiled { tiles.content-y = -pending-scroll; }
         else { entries.content-y = -pending-scroll; }
     }
     // A replacement list model can reset its viewport during layout.
@@ -200,17 +231,17 @@ component PanePanel inherits Rectangle {
         reveal(next);
     }
     public function reveal(index: int) {
-        let top = pane.view.mode == 1 ? floor(index / tile-columns) * tile-height : row-top(index);
-        let size = pane.view.mode == 1 ? tile-height : row-height;
+        let top = tiled ? floor(index / tile-columns) * tile-height : row-top(index);
+        let size = tiled ? tile-height : row-height;
         let now = list-scroll() * 1px;
         let target = top < now ? top : top + size > now + viewport.height ? top + size - viewport.height : now;
         if target != now {
             // A scroll that is still being restored would overwrite this one.
             if pending-scroll >= 0px { pending-scroll = target; }
-            if pane.view.mode == 1 { tiles.content-y = -target; } else { entries.content-y = -target; }
+            if tiled { tiles.content-y = -target; } else { entries.content-y = -target; }
         }
     }
-    property <int> page-rows: max(1, floor(viewport.height / (pane.view.mode == 1 ? tile-height : row-height)) - 1) * (pane.view.mode == 1 ? tile-columns : 1);
+    property <int> page-rows: max(1, floor(viewport.height / (tiled ? tile-height : row-height)) - 1) * (tiled ? tile-columns : 1);
 
     background: Theme.surface; border-radius: 12px; clip: true;
     border-width: 1px;
@@ -270,7 +301,7 @@ component PanePanel inherits Rectangle {
                     }
                 }
             }
-            if !pane.indexed && !pane.computer: Button {
+            if !pane.indexed && !pane.computer && pane.title == "": Button {
                 text: "Subfolders"; accessible-name: "Include subfolders";
                 filter: true; active: pane.recursive; quiet: true; compact: true;
                 glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z M 8 8 V 11 M 6.5 9.5 H 9.5";
@@ -282,6 +313,7 @@ component PanePanel inherits Rectangle {
                 clicked => { activate(); submit(filter.text, pane.recursive); keys.focus(); }
             }
         }
+        if pane.bin: BinBar { chosen: pane.selected >= 0; filled: pane.rows.length > 0; }
         if pane.view.mode == 0: Rectangle {
             height: max(30px, 26px * Theme.text-scale);
             property <length> corner: position-label == "" && !(filter-expanded || pane.indexed || pane.query != "" || pane.recursive) ? 11px : 0px;
@@ -295,7 +327,7 @@ component PanePanel inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if show-date: Button {
-                    text: "Date modified" + (pane.view.sort == 1 ? pane.descending ? " ↓" : " ↑" : "");
+                    text: (pane.bin ? "Date deleted" : "Date modified") + (pane.view.sort == 1 ? pane.descending ? " ↓" : " ↑" : "");
                     width: date-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
                     clicked => { activate(); sort-column(1); }
                 }
@@ -321,7 +353,7 @@ component PanePanel inherits Rectangle {
                 }
                 if (event.text == Key.F10 && event.modifiers.shift) || event.text == Key.Menu {
                     file-menu(pane.selected, viewport.absolute-position.x + min(viewport.width / 2, 220px),
-                        viewport.absolute-position.y + (pane.view.mode == 1 ? viewport.height / 2 :
+                        viewport.absolute-position.y + (tiled ? viewport.height / 2 :
                         clamp(row-top(pane.selected) + row-height + entries.content-y, 0px, viewport.height)));
                     return accept;
                 }
@@ -329,25 +361,20 @@ component PanePanel inherits Rectangle {
                 if !event.modifiers.alt && !event.modifiers.meta {
                     let range = event.modifiers.shift;
                     let keep = event.modifiers.control;
-                    let line = pane.view.mode == 1 ? tile-columns : 1;
+                    let line = tiled ? tile-columns : 1;
                     if event.text == Key.DownArrow { move-selection(pane.selected < 0 ? 0 : pane.selected + line, range, keep); return accept; }
                     if event.text == Key.UpArrow { move-selection(pane.selected - line, range, keep); return accept; }
-                    if pane.view.mode == 1 && event.text == Key.RightArrow { move-selection(pane.selected + 1, range, keep); return accept; }
-                    if pane.view.mode == 1 && event.text == Key.LeftArrow { move-selection(pane.selected - 1, range, keep); return accept; }
+                    if tiled && event.text == Key.RightArrow { move-selection(pane.selected + 1, range, keep); return accept; }
+                    if tiled && event.text == Key.LeftArrow { move-selection(pane.selected - 1, range, keep); return accept; }
                     if event.text == Key.Home { move-selection(0, range, keep); return accept; }
                     if event.text == Key.End { move-selection(pane.rows.length - 1, range, keep); return accept; }
                     if event.text == Key.PageDown { move-selection(pane.selected + page-rows, range, keep); return accept; }
                     if event.text == Key.PageUp { move-selection(pane.selected - page-rows, range, keep); return accept; }
-                    if event.text == Key.Delete && !range && !keep { command(FileCommand.delete); return accept; }
                     if event.text == Key.Backspace && !range && !keep { back(); return accept; }
                 }
-                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
-                    if event.text == "c" || event.text == "C" { command(FileCommand.copy); return accept; }
-                    if event.text == "x" || event.text == "X" { command(FileCommand.cut); return accept; }
-                    if event.text == "v" || event.text == "V" { command(FileCommand.paste); return accept; }
-                    if event.text == "z" || event.text == "Z" { command(FileCommand.undo); return accept; }
-                    if event.text == "y" || event.text == "Y" { command(FileCommand.redo); return accept; }
-                    if event.text == "a" || event.text == "A" { command(FileCommand.select-all); return accept; }
+                if pictures && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                    if event.text == "+" || event.text == "=" { resize-tiles(pane.view.tile + 24); return accept; }
+                    if event.text == "-" { resize-tiles(pane.view.tile - 24); return accept; }
                 }
                 if event.text == Key.Return && pane.selected >= 0 { open(pane.selected); return accept; }
                 if event.text == Key.Escape && quick-shown { quick-look(false); return accept; }
@@ -381,7 +408,7 @@ component PanePanel inherits Rectangle {
             }
             if viewport.columns-open: Rectangle { x: viewport.column-width; y: 0px; width: 1px; height: parent.height; background: Theme.line; }
         entries := ListView {
-            visible: pane.view.mode != 1;
+            visible: !tiled;
             x: viewport.column-width; y: 0px; width: parent.width - self.x; height: parent.height;
             horizontal-scrollbar-policy: always-off;
             for item[index] in pane.rows: Rectangle {
@@ -396,14 +423,18 @@ component PanePanel inherits Rectangle {
                     y: heading-height; height: row-height; width: parent.width; border-radius: 6px;
                     property <bool> ctrl-click;
                     property <bool> shift-click;
+                    property <bool> dragged;
                     background: row.pressed ? Theme.pressed : index == pane.selected || item.marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                     accessible-role: list-item;
-                    accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "");
+                    accessible-label: item.name + (item.folder ? ", Folder" : "") + (item.parent != "" ? ", " + item.parent : "") + (item.tag-names != "" ? ", tagged " + item.tag-names : "");
                     accessible-item-selected: index == pane.selected || item.marked;
                     accessible-action-default => { select(index); open(index); }
                     if index == pane.selected: Rectangle {
                         x: 2px; y: 5px; width: keys.has-focus ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
                         background: Theme.accent;
+                    }
+                    if FileDesk.drop-ok && FileDesk.drop-kind == 1 && FileDesk.drop-slot == slot && FileDesk.drop-index == index: Rectangle {
+                        border-radius: 6px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
                     }
                     HorizontalLayout {
                         padding-left: 10px; padding-right: 13px; spacing: 10px;
@@ -431,6 +462,14 @@ component PanePanel inherits Rectangle {
                                 font-size: 10px * Theme.text-scale; overflow: elide;
                             }
                         }
+                        if item.tags > 0: HorizontalLayout {
+                            horizontal-stretch: 0; spacing: 6px;
+                            VerticalLayout { alignment: center; Dots { colors: item.tags; } }
+                            if entries.width > 560px: Text {
+                                text: item.tag-names; width: min(self.preferred-width, 130px); color: index == pane.selected ? Theme.selection-ink : Theme.muted;
+                                font-size: 11px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                            }
+                        }
                         if show-date && pane.view.mode == 0: Text { text: item.modified; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
                         if show-kind && pane.view.mode == 0: Text { text: item.kind; width: type-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
                         if show-size && pane.view.mode == 0: Text { text: item.size; width: size-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
@@ -438,13 +477,19 @@ component PanePanel inherits Rectangle {
                     row := TouchArea {
                         mouse-cursor: pointer;
                         pointer-event(event) => {
-                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; shift-click = event.modifiers.shift; }
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; shift-click = event.modifiers.shift; dragged = false; }
+                            if event.kind == PointerEventKind.move { FileDesk.drop-at(1, slot, index); }
                             if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(index, row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
                         }
-                        clicked => { pick(index, ctrl-click, shift-click); keys.focus(); }
+                        moved => {
+                            if self.pressed && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                dragged = true; FileDesk.drag-out(slot, index);
+                            }
+                        }
+                        clicked => { if !dragged { pick(index, ctrl-click, shift-click); } keys.focus(); }
                         double-clicked => { if !ctrl-click && !shift-click { pick(index, false, false); open(index); keys.focus(); } }
                     }
-                    if renaming && pane.view.mode != 1 && index == pane.selected: RenameField {
+                    if renaming && !tiled && index == pane.selected: RenameField {
                         x: 34px; y: 2px; width: min(420px, parent.width - self.x - 8px); height: parent.height - 4px;
                         initial: rename-text; stem: rename-stem;
                         edited(text) => { rename-edited(text); }
@@ -454,7 +499,7 @@ component PanePanel inherits Rectangle {
             }
         }
             grid-container := Rectangle {
-                visible: root.shown && pane.view.mode == 1;
+                visible: root.shown && tiled;
                 x: 0px; y: 0px; width: parent.width; height: parent.height; clip: true;
                 tiles := ListView {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -475,19 +520,33 @@ component PanePanel inherits Rectangle {
                                 if exists: VerticalLayout {
                                     padding: 6px; spacing: 4px;
                                     accessible-role: list-item;
-                                    accessible-label: item.name; accessible-item-selected: row-index == pane.selected || item.marked;
+                                    accessible-label: item.name + (item.tag-names != "" ? ", tagged " + item.tag-names : ""); accessible-item-selected: row-index == pane.selected || item.marked;
                                     accessible-action-default => { select(row-index); open(row-index); }
                                     Rectangle {
                                         vertical-stretch: 1;
-                                        if thumbnail.width > 0: Image { width: parent.width; height: parent.height; source: thumbnail; image-fit: contain; }
+                                        if thumbnail.width > 0: Image {
+                                            // Small pictures keep their own size instead of being blown up.
+                                            width: min(parent.width, thumbnail.width * 1phx); height: min(parent.height, thumbnail.height * 1phx);
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: thumbnail; image-fit: contain;
+                                        }
+                                        if thumbnail.width > 0 && item.marked: Rectangle {
+                                            x: 2px; y: 2px; width: 20px * Theme.text-scale; height: self.width; border-radius: self.width / 2; background: Theme.accent;
+                                            Text { text: "✓"; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 700; }
+                                        }
                                         if thumbnail.width == 0 && item.marked: Text {
                                             width: parent.width; height: parent.height;
                                             text: "✓";
                                             color: Theme.accent; font-size: 30px * Theme.text-scale;
                                             horizontal-alignment: center; vertical-alignment: center;
                                         }
+                                        if item.tags > 0: Rectangle {
+                                            x: parent.width - self.width - 2px; y: 2px; width: tile-dots.preferred-width + 8px; height: 15px; border-radius: 7.5px;
+                                            background: Theme.chrome; border-width: 1px; border-color: Theme.rim;
+                                            tile-dots := Dots { x: 4px; y: 3px; width: self.preferred-width; height: 9px; colors: item.tags; }
+                                        }
                                         if thumbnail.width == 0 && !item.marked: EntryIcon {
-                                            width: 28px; height: 28px; folder: item.folder; category: item.category;
+                                            width: pictures ? clamp(tile-width * 0.3, 30px, 72px) : 28px; height: self.width; folder: item.folder; category: item.category;
                                             selected: row-index == pane.selected;
                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                         }
@@ -497,15 +556,26 @@ component PanePanel inherits Rectangle {
                                 }
                                 property <bool> ctrl;
                                 property <bool> shift;
+                                property <bool> dragged;
+                                if FileDesk.drop-ok && FileDesk.drop-kind == 1 && FileDesk.drop-slot == slot && FileDesk.drop-index == row-index: Rectangle {
+                                    border-radius: 9px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
+                                }
                                 tile-hit := TouchArea {
+                                    scroll-event(event) => { return wheel(event); }
                                     pointer-event(event) => {
-                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl = event.modifiers.control; shift = event.modifiers.shift; }
+                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl = event.modifiers.control; shift = event.modifiers.shift; dragged = false; }
+                                        if event.kind == PointerEventKind.move { FileDesk.drop-at(exists ? 1 : 2, slot, exists ? row-index : -1); }
                                         if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(exists ? row-index : -1, tile-hit.absolute-position.x + tile-hit.mouse-x, tile-hit.absolute-position.y + tile-hit.mouse-y); }
                                     }
-                                    clicked => { if exists || !(ctrl || shift) { pick(exists ? row-index : -1, ctrl, shift); } keys.focus(); }
+                                    moved => {
+                                        if self.pressed && exists && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                            dragged = true; FileDesk.drag-out(slot, row-index);
+                                        }
+                                    }
+                                    clicked => { if !dragged && (exists || !(ctrl || shift)) { pick(exists ? row-index : -1, ctrl, shift); } keys.focus(); }
                                     double-clicked => { if exists && !ctrl && !shift { pick(row-index, false, false); open(row-index); keys.focus(); } }
                                 }
-                                if renaming && pane.view.mode == 1 && exists && row-index == pane.selected: RenameField {
+                                if renaming && tiled && exists && row-index == pane.selected: RenameField {
                                     x: 3px; y: parent.height - self.height - 2px; width: parent.width - 6px; height: 26px * Theme.text-scale;
                                     initial: rename-text; stem: rename-stem;
                                     edited(text) => { rename-edited(text); }
@@ -518,16 +588,21 @@ component PanePanel inherits Rectangle {
             }
             // The empty space below the last item belongs to the folder itself.
             blank := TouchArea {
-                property <length> used: pane.rows.length == 0 ? 0px : pane.view.mode == 1 ?
+                property <length> used: pane.rows.length == 0 ? 0px : tiled ?
                     tile-rows * tile-height + tiles.content-y : row-top(pane.rows.length - 1) + row-height + entries.content-y;
                 property <bool> modified;
-                x: pane.view.mode == 1 ? 0px : viewport.column-width; width: parent.width - self.x;
+                scroll-event(event) => { return wheel(event); }
+                x: tiled ? 0px : viewport.column-width; width: parent.width - self.x;
                 y: max(0px, used); height: max(0px, parent.height - self.y);
                 pointer-event(event) => {
+                    if event.kind == PointerEventKind.move { FileDesk.drop-at(2, slot, -1); }
                     if event.kind == PointerEventKind.down { modified = event.modifiers.control || event.modifiers.shift; }
                     if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(-1, blank.absolute-position.x + blank.mouse-x, blank.absolute-position.y + blank.mouse-y); }
                 }
                 clicked => { activate(); if !modified { pick(-1, false, false); } keys.focus(); }
+            }
+            if FileDesk.drop-ok && FileDesk.drop-kind == 2 && FileDesk.drop-slot == slot: Rectangle {
+                border-width: 2px; border-color: Theme.accent; border-radius: 9px;
             }
         }
         Rectangle { height: 1px; background: Theme.divider; }
@@ -580,8 +655,6 @@ export component WorkspaceShell inherits Rectangle {
     in property <string> preview-name;
     in property <string> action-notice;
     in property <bool> transfer-busy;
-    in property <bool> transfer-paused;
-    in property <bool> can-pause-transfer;
     in-out property <bool> verify-copy;
     in property <bool> can-undo-transfer;
     in property <bool> can-redo-transfer;
@@ -589,7 +662,6 @@ export component WorkspaceShell inherits Rectangle {
     in-out property <bool> keep-both;
     in-out property <int> archive-format;
     in-out property <bool> confirm-recycle;
-    in-out property <bool> edit-filename;
     in property <string> delete-prompt: "Move the selected files to the Recycle Bin?";
     in-out property <bool> renaming;
     in-out property <string> rename-text;
@@ -671,15 +743,12 @@ export component WorkspaceShell inherits Rectangle {
     callback show-disk-usage();
     callback create-archive(int);
     callback append-zip(string);
-    callback rename-selection(string);
-    callback plan-rename(string);
     callback plan-organize(int, string);
     callback apply-rename(bool);
     callback duplicate-selection();
     callback recycle-selection();
     callback paste-text-file();
     callback cancel-transfer();
-    callback pause-transfer();
     callback reverse-transfer(bool);
     callback refresh-transfer-state();
     callback transfer-done();
@@ -699,6 +768,10 @@ export component WorkspaceShell inherits Rectangle {
     callback refresh-workspaces();
     callback index-published();
     callback return-to-search();
+    in-out property <bool> reopen-tabs: true;
+    callback reopen-tabs-changed(bool);
+    property <int> renaming-place: PlaceDesk.renaming;
+    changed renaming-place => { if renaming-place >= 0 && !places-wide { toggle-places(); } }
     callback mark-row(int);
     callback pick-row(int, bool, bool);
     callback file-command(FileCommand);
@@ -728,17 +801,21 @@ export component WorkspaceShell inherits Rectangle {
     public function close-address() { editing-address = false; }
     public function resize-places(size: float) { places-width = clamp(size * 1px, 115px, 260px); }
     out property <length> places-visible-width: rail.width;
-    function toggle-places() {
+    public function toggle-places() {
         let expand = !places-wide;
         expand-places-when-narrow = expand && stacked;
         places-expanded = expand;
     }
     public function reveal-row(slot: int, index: int) { if slot == 1 { right.reveal(index); } else { left.reveal(index); } }
-    function bar-command(command: FileCommand) { close-menus(); focus-list(); file-command(command); }
+    // Where a menu below the toolbar starts, and how wide its button is.
+    property <length> bar-menu-x;
+    property <length> bar-menu-width;
+    function bar-run(id: string) { close-menus(); focus-list(); BarDesk.run(id); }
     function close-menus() { tab-menu = false; workspace-menu = false; view-menu = false; sort-menu = false; }
-    function edit-address() { editing-address = true; address.focus(); address.select-all(); }
+    public function focus-filter() { if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
+    public function edit-address() { editing-address = true; address.focus(); address.select-all(); }
     function remember-command-focus() {
-        command-origin = renaming ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused) ? 2 : 0;
+        command-origin = renaming || PlaceDesk.renaming >= 0 ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused) ? 2 : 0;
     }
     function show-commands(mode: int) { close-menus(); remember-command-focus(); CommandState.show(mode); }
     public function reveal-tab(index: int) {
@@ -783,15 +860,25 @@ export component WorkspaceShell inherits Rectangle {
                     // ListView never reports less than 50px, which is wider than the collapsed rail.
                     width: min(place-list.visible-width, rail.width - 12px);
                     height: hidden-place ? 0px : round(max(32px, 26px * Theme.text-scale) / 1phx) * 1phx;
-                    if place.glyph == "computer": Rectangle {
+                    if place.glyph == "computer" || (place.glyph == "tag" && index > 0 && places[index - 1].glyph != "tag"): Rectangle {
                         x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                     }
                     if !hidden-place: PlaceButton {
                         y: 1px; width: parent.width; height: parent.height - 2px;
                         kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
-                        active: browsing && ((place.address != "" && place.address == location) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
+                        active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "tag" && place.name == current.title) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
+                        hue: place.color;
                         clicked => { open-place(index); }
+                        context(x, y) => { close-menus(); PlaceDesk.open-menu(index, x, y); }
                     }
+                    if PlaceDesk.renaming == index && places-wide: RenameField {
+                        x: 26px; y: 2px; width: parent.width - 30px; height: parent.height - 4px;
+                        initial: place.name; stem: 999;
+                        edited(text) => { PlaceDesk.new-name = text; }
+                        init => { PlaceDesk.new-name = place.name; }
+                        finish(save) => { PlaceDesk.renaming = -1; if save { PlaceDesk.renamed(index); } }
+                    }
+                    if FileDesk.dropping && !hidden-place: DropSpot { kind: 4; index: index; }
                 }
             }
             Rectangle { height: 1px; background: Theme.divider; }
@@ -820,6 +907,7 @@ export component WorkspaceShell inherits Rectangle {
                         Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
                             clicked => { close-menus(); close-tab(tab.id); } }
                     }
+                    if FileDesk.dropping: DropSpot { kind: 3; index: tab.id; }
                 }
             }
             if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
@@ -840,11 +928,11 @@ export component WorkspaceShell inherits Rectangle {
             if event.text == Key.Escape && menu-open {
                 if tab-menu { tabs-button.focus-button(); }
                 else if workspace-menu { workspaces-button.focus-button(); }
-                else if sort-menu { sort-button.focus-button(); }
-                else { view-button.focus-button(); }
+                else { focus-list(); }
                 close-menus(); return accept;
             }
-            if !commands-open && !event.modifiers.meta {
+            // The question about deleting names what is selected now, so nothing may change that meanwhile.
+            if !commands-open && !confirm-recycle && !event.modifiers.meta {
                 remember-command-focus();
                 if CommandState.key-input(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, command-origin != 0) {
                     if commands-open { close-menus(); }
@@ -852,25 +940,8 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
-            if event.modifiers.control && (event.text == "l" || event.text == "L") {
-                edit-address(); return accept;
-            }
-            if event.modifiers.control && (event.text == "f" || event.text == "F") {
-                if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); }
-                return accept;
-            }
-            if event.modifiers.alt && event.text == Key.LeftArrow { go-back(); return accept; }
-            if event.modifiers.alt && event.text == Key.RightArrow { go-forward(); return accept; }
-            if event.modifiers.alt && event.text == Key.UpArrow { go-up(); return accept; }
-            if event.text == Key.F5 { refresh(); return accept; }
-            if command-origin == 0 && event.text == Key.F2 { file-command(FileCommand.rename); return accept; }
-            if command-origin == 0 && event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "n" || event.text == "N") {
-                file-command(FileCommand.new-folder); return accept;
-            }
             if event.text == Key.Escape && confirm-recycle { confirm-recycle = false; focus-list(); return accept; }
-            if event.text == Key.Escape && edit-filename { edit-filename = false; focus-list(); return accept; }
             if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
-            if event.text == Key.F9 { toggle-places(); return accept; }
             return reject;
         }
 
@@ -913,6 +984,7 @@ export component WorkspaceShell inherits Rectangle {
                                             clicked => { close-menus(); close-tab(tab.id); }
                                         }
                                     }
+                                    if FileDesk.dropping: DropSpot { kind: 3; index: tab.id; }
                                 }
                             }
                         }
@@ -972,7 +1044,7 @@ export component WorkspaceShell inherits Rectangle {
                                 clicked => { enter-crumb(crumbs.length - 2); }
                             }
                             Text {
-                                text: crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                text: current.title != "" ? current.title : crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
                                 color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
@@ -1009,53 +1081,48 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             command-bar := Rectangle {
-                property <bool> icons-only: self.width < 720px * Theme.text-scale;
+                property <bool> icons-only: self.width < (BarDesk.wide + 46) * 1px * Theme.text-scale;
+                // Every icon is as wide as the next one, so the number that fits is known.
+                property <int> fits: icons-only ? max(1, floor((self.width - (self.width > 520px ? 130px : 50px) * Theme.text-scale) / 31px)) : 1000;
                 property <bool> chosen: selected-row >= 0 && !current.computer;
                 property <bool> in-folder: location != "" && !current.computer && !current.indexed;
                 height: max(36px, 32px * Theme.text-scale);
                 background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim;
                 accessible-role: groupbox; accessible-label: "File commands";
+                TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { close-menus(); BarDesk.customize(); } } }
                 HorizontalLayout {
                     padding: 3px; padding-left: 5px; padding-right: 5px; spacing: 3px;
+                    for item[index] in BarDesk.items: HorizontalLayout {
+                        horizontal-stretch: item.kind == 2 ? 1 : 0;
+                        property <bool> shown: index < command-bar.fits;
+                        if shown && item.kind == 1: BarDivider { }
+                        if shown && item.kind == 2: Rectangle { horizontal-stretch: 1; }
+                        if shown && item.kind == 0 && (item.id != "reveal" || split) && (item.id != "preview" || preview-enabled): Button {
+                            text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint;
+                            quiet: true; compact: true; glyph: FileIcon.path(item.icon);
+                            glyph-color: item.id == "new_folder" ? Theme.accent : Theme.icon;
+                            hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
+                            active: item.id == "preview" && preview-shown;
+                            enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder)) && !(item.waits && FileDesk.job-running);
+                            clicked => { bar-run(item.id); }
+                            context(x, y) => { close-menus(); BarDesk.customize(); }
+                        }
+                        if shown && item.kind >= 3: Button {
+                            text: item.label; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true;
+                            glyph: FileIcon.path(item.icon); hide-caption: command-bar.icons-only;
+                            clicked => {
+                                let show = item.kind == 3 ? !sort-menu : !view-menu;
+                                close-menus();
+                                bar-menu-x = self.absolute-position.x; bar-menu-width = self.width;
+                                if item.kind == 3 { sort-menu = show; } else { view-menu = show; }
+                            }
+                            context(x, y) => { close-menus(); BarDesk.customize(); }
+                        }
+                    }
+                    if !BarDesk.spaced || command-bar.fits < BarDesk.items.length: Rectangle { horizontal-stretch: 1; }
                     Button {
-                        text: "New folder"; accessible-name: "New folder, Control Shift N"; quiet: true; compact: true;
-                        glyph: FileIcon.path("new-folder"); glyph-color: Theme.accent; hide-caption: command-bar.width < 520px * Theme.text-scale;
-                        enabled: command-bar.in-folder && !transfer-busy;
-                        clicked => { bar-command(FileCommand.new-folder); }
-                    }
-                    BarDivider { }
-                    Button { text: "Cut"; accessible-name: "Cut, Control X"; glyph: FileIcon.path("cut"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.cut); } }
-                    Button { text: "Copy"; accessible-name: "Copy, Control C"; glyph: FileIcon.path("copy"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.copy); } }
-                    Button { text: "Paste"; accessible-name: "Paste, Control V"; glyph: FileIcon.path("paste"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.in-folder && !transfer-busy; clicked => { bar-command(FileCommand.paste); } }
-                    Button { text: "Rename"; accessible-name: "Rename, F2"; glyph: FileIcon.path("rename"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !transfer-busy; clicked => { bar-command(FileCommand.rename); } }
-                    Button { text: "Delete"; accessible-name: "Delete, Del"; glyph: FileIcon.path("delete"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !transfer-busy; clicked => { bar-command(FileCommand.delete); } }
-                    BarDivider { }
-                    sort-button := Button {
-                        text: "Sort"; filter: true; active: sort-menu; compact: true; hide-caption: command-bar.icons-only;
-                        glyph: FileIcon.path("sort");
-                        clicked => { let show = !sort-menu; close-menus(); sort-menu = show; }
-                    }
-                    view-button := Button {
-                        text: "View"; filter: true; active: view-menu; compact: true;
-                        glyph: "M 2 3 H 14 V 5 H 2 Z M 2 8 H 14 M 2 11 H 14 M 2 14 H 14";
-                        hide-caption: command-bar.icons-only;
-                        clicked => { let show = !view-menu; close-menus(); view-menu = show; }
-                    }
-                    Button {
-                        text: split ? "Unsplit" : "Split"; compact: true; quiet: true;
-                        glyph: "M 1 3 H 15 V 13 H 1 Z M 8 3 V 13"; hide-caption: command-bar.icons-only;
-                        clicked => { toggle-split(); }
-                    }
-                    if split: Button {
-                        text: "Reveal"; accessible-name: "Show in other pane"; quiet: true; compact: true;
-                        enabled: selected-row >= 0; clicked => { show-other(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if preview-enabled: Button {
-                        text: "Preview"; accessible-name: "Preview, Alt P";
-                        quiet: true; compact: true; active: preview-shown; hide-caption: command-bar.icons-only;
-                        glyph: "M 1 2 H 15 V 14 H 1 Z M 10 2 V 14 M 12 5 H 13 M 12 8 H 13";
-                        clicked => { close-menus(); toggle-preview(); }
+                        text: "Customize toolbar"; quiet: true; compact: true; hide-caption: true;
+                        glyph: "M 3 8 H 3.1 M 8 8 H 8.1 M 13 8 H 13.1"; clicked => { close-menus(); BarDesk.customize(); }
                     }
                 }
             }
@@ -1070,7 +1137,7 @@ export component WorkspaceShell inherits Rectangle {
                     x: 0px; y: 0px;
                     width: split && !stacked ? (parent.width - 9px) / 2 : parent.width;
                     height: split && stacked ? (parent.height - 9px) / 2 : parent.height;
-                    pane: first; active: active-pane == 0; position-label: split ? stacked ? "Top" : "Left" : "";
+                    pane: first; slot: 0; active: active-pane == 0; position-label: split ? stacked ? "Top" : "Left" : "";
                     activate => { activate-pane(0); }
                     select(index) => { activate-pane(0); select-row(index); }
                     open(index) => { activate-pane(0); open-row(index); }
@@ -1089,13 +1156,14 @@ export component WorkspaceShell inherits Rectangle {
                     file-menu(index, mx, my) => { activate-pane(0); close-menus(); context-requested(index, mx, my); }
                     sort-column(column) => { change-view(1, column); }
                     sibling(index) => { open-sibling(0, index); }
+                    resize-tiles(size) => { activate-pane(0); change-view(6, size); }
                     thumbnails(start, end) => { request-thumbnails(0, start, end); }
                 }
                 right := PanePanel {
                     visible: split;
                     x: stacked ? 0px : left.width + 9px; y: stacked ? left.height + 9px : 0px;
                     width: left.width; height: left.height;
-                    pane: second; active: active-pane == 1; position-label: stacked ? "Bottom" : "Right";
+                    pane: second; slot: 1; active: active-pane == 1; position-label: stacked ? "Bottom" : "Right";
                     activate => { activate-pane(1); }
                     shown: split;
                     select(index) => { activate-pane(1); select-row(index); }
@@ -1115,6 +1183,7 @@ export component WorkspaceShell inherits Rectangle {
                     file-menu(index, mx, my) => { activate-pane(1); close-menus(); context-requested(index, mx, my); }
                     sort-column(column) => { change-view(1, column); }
                     sibling(index) => { open-sibling(1, index); }
+                    resize-tiles(size) => { activate-pane(1); change-view(6, size); }
                     thumbnails(start, end) => { request-thumbnails(1, start, end); }
                 }
                 }
@@ -1190,20 +1259,19 @@ export component WorkspaceShell inherits Rectangle {
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Copy across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(false, keep-both); } }
-                Button { text: "Move across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(true, keep-both); } }
+                Button { text: "Copy across"; compact: true; enabled: split; clicked => { transfer-selection(false, keep-both); } }
+                Button { text: "Move across"; compact: true; enabled: split; clicked => { transfer-selection(true, keep-both); } }
                 Button { text: keep-both ? "Keep both" : "Skip conflicts"; accessible-name: "Conflict policy: " + self.text; compact: true; quiet: true; clicked => { keep-both = !keep-both; } }
                 Rectangle { horizontal-stretch: 1; }
-                if !transfer-busy: Button { text: "Verify copies"; compact: true; quiet: true; active: verify-copy; clicked => { verify-copy = !verify-copy; } }
-                if transfer-busy && can-pause-transfer: Button { text: transfer-paused ? "Resume" : "Pause"; compact: true; clicked => { pause-transfer(); } }
-                Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !transfer-busy; clicked => { reverse-transfer(false); } }
-                Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !transfer-busy; clicked => { reverse-transfer(true); } }
-                if transfer-busy: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if !FileDesk.job-running: Button { text: "Verify copies"; compact: true; quiet: true; active: verify-copy; clicked => { verify-copy = !verify-copy; } }
+                Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !FileDesk.job-running; clicked => { reverse-transfer(false); } }
+                Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !FileDesk.job-running; clicked => { reverse-transfer(true); } }
+                if FileDesk.job-running: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Copy files"; compact: true; enabled: !transfer-busy; clicked => { copy-files(); } }
-                Button { text: "Paste files"; compact: true; enabled: !transfer-busy; clicked => { paste-files(keep-both); } }
+                Button { text: "Copy files"; compact: true; clicked => { copy-files(); } }
+                Button { text: "Paste files"; compact: true; clicked => { paste-files(keep-both); } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "Properties"; compact: true; quiet: true; clicked => { inspect-file(0); } }
                 Button { text: "Copy SHA-256"; compact: true; quiet: true; clicked => { inspect-file(1); } }
@@ -1213,19 +1281,20 @@ export component WorkspaceShell inherits Rectangle {
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
                 Button { text: archive-format == 0 ? "ZIP" : archive-format == 1 ? "7z" : "tar.zst"; accessible-name: "Archive format: " + self.text; quiet: true; compact: true; clicked => { archive-format = archive-format == 2 ? 0 : archive-format + 1; } }
-                Button { text: "Create archive"; compact: true; enabled: !transfer-busy; clicked => { create-archive(archive-format); } }
-                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-zip = !edit-zip; } }
+                Button { text: "Create archive"; compact: true; enabled: !FileDesk.job-running; clicked => { create-archive(archive-format); } }
+                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { edit-zip = !edit-zip; } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "More file tools"; compact: true; quiet: true; active: more-file-tools; clicked => { more-file-tools = !more-file-tools; } }
             }
             if transfer-panel && more-file-tools: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { paste-text-file(); } }
-                Button { text: "Duplicate"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { duplicate-selection(); } }
+                Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { paste-text-file(); } }
+                Button { text: "Duplicate"; compact: true; quiet: true; clicked => { duplicate-selection(); } }
+                Button { text: "Find identical files"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { FileDesk.find-copies(); } }
                 Rectangle { horizontal-stretch: 1; }
-                Button { text: "Rename"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-filename = !edit-filename; } }
-                Button { text: "Organize"; compact: true; quiet: true; enabled: split && !transfer-busy; clicked => { organize-panel = !organize-panel; } }
-                Button { text: "Delete"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { file-command(FileCommand.delete); } }
+                Button { text: "Rename"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { file-command(FileCommand.rename); } }
+                Button { text: "Organize"; compact: true; quiet: true; enabled: split && !FileDesk.job-running; clicked => { organize-panel = !organize-panel; } }
+                Button { text: "Delete"; compact: true; quiet: true; clicked => { file-command(FileCommand.delete); } }
             }
             if transfer-panel && organize-panel: HorizontalLayout {
                 spacing: 5px;
@@ -1245,7 +1314,7 @@ export component WorkspaceShell inherits Rectangle {
                     }
                     rule-value := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "Organizer rule value"; }
                 }
-                Button { text: "Review moves"; compact: true; primary: true; enabled: !transfer-busy && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
+                Button { text: "Review moves"; compact: true; primary: true; enabled: !FileDesk.job-running && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
                 Button { text: "Close"; compact: true; quiet: true; clicked => { organize-panel = false; } }
             }
             if transfer-panel && edit-zip: HorizontalLayout {
@@ -1259,17 +1328,6 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Choose ZIP…"; primary: true; compact: true; clicked => { append-zip(secret.text); secret.text = ""; edit-zip = false; } }
                 Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-zip = false; } }
             }
-            if edit-filename: HorizontalLayout {
-                spacing: 5px;
-                Rectangle {
-                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 31px;
-                    Text { x: 7px; height: parent.height; text: "New filename or template with {n}, {name}, {ext}"; vertical-alignment: center; color: Theme.muted; visible: name.text == "" && !name.has-focus; }
-                    name := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "New filename"; init => { self.focus(); } accepted => { if self.text != "" { rename-selection(self.text); edit-filename = false; } } }
-                }
-                Button { text: "Rename item"; primary: true; compact: true; enabled: name.text != ""; clicked => { rename-selection(name.text); edit-filename = false; } }
-                Button { text: "Review batch"; compact: true; enabled: name.text != ""; clicked => { plan-rename(name.text); } }
-                Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-filename = false; } }
-            }
             if rename-plan.length > 0: VerticalLayout {
                 spacing: 3px;
                 ListView {
@@ -1280,7 +1338,7 @@ export component WorkspaceShell inherits Rectangle {
                 HorizontalLayout {
                     spacing: 5px;
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !transfer-busy; clicked => { apply-rename(true); edit-filename = false; } }
+                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !FileDesk.job-running; clicked => { apply-rename(true); } }
                     Button { text: "Discard plan"; compact: true; quiet: true; clicked => { apply-rename(false); } }
                 }
             }
@@ -1290,16 +1348,35 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Move to Recycle Bin"; compact: true; primary: true; init => { self.focus-button(); } clicked => { confirm-recycle = false; recycle-selection(); focus-list(); } }
                 Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
             }
+            if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             HorizontalLayout {
                 spacing: 4px;
                 Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
-                if transfer-busy && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if FileDesk.job-running && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                Button {
+                    text: "Transfers"; compact: true; quiet: true; active: FileDesk.transfers-open;
+                    clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
+                }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
-                    transfer-panel = !transfer-panel; confirm-recycle = false; edit-filename = false;
+                    transfer-panel = !transfer-panel; confirm-recycle = false;
                     edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();
                 } }
             }
         }
+        if FileDesk.transfers-open: TransferPanel {
+            width: min(keyboard.width - 20px, max(430px, 380px * Theme.text-scale));
+            height: min(main-area.height - 8px, max(330px, 300px * Theme.text-scale));
+            x: keyboard.width - self.width - 14px;
+            y: keyboard.height - self.height - max(46px, 40px * Theme.text-scale);
+            close => { FileDesk.transfers-open = false; focus-list(); }
+        }
+        if FileDesk.dropping && FileDesk.drop-hint != "": DropHint {
+            max-hint: parent.width - 40px;
+            x: (parent.width - self.width) / 2; y: parent.height - self.height - 54px;
+        }
+        if BatchDialog.open: BatchRename { closed => { focus-list(); } }
+        if CopyFinder.open: CopySheet { closed => { focus-list(); } }
+        if FileDesk.question != "": Question { closed => { focus-list(); } }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);
             clicked => { close-menus(); focus-list(); }
@@ -1328,7 +1405,7 @@ export component WorkspaceShell inherits Rectangle {
             y: workspaces-button.absolute-position.y - header-height + workspaces-button.height + 4px;
             width: min(keyboard.width - 16px, max(290px, 246px * Theme.text-scale));
             height: min(keyboard.height - self.y - 8px,
-                47px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
+                47px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + 35px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
             VerticalLayout {
                 padding: 7px; spacing: 5px;
                 HorizontalLayout {
@@ -1357,6 +1434,11 @@ export component WorkspaceShell inherits Rectangle {
                     text: session-message; color: Theme.muted; font-size: 12px * Theme.text-scale;
                     overflow: elide; accessible-live-region: polite;
                 }
+                MenuButton {
+                    height: max(28px, 25px * Theme.text-scale); vertical-stretch: 0;
+                    text: "Reopen tabs at the next start"; filter: true; active: reopen-tabs;
+                    clicked => { reopen-tabs = !reopen-tabs; reopen-tabs-changed(reopen-tabs); }
+                }
                 if saved.length > 0: ListView {
                     vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
                     accessible-label: "Saved workspaces";
@@ -1372,8 +1454,8 @@ export component WorkspaceShell inherits Rectangle {
             }
         }
         if sort-menu: WorkspaceMenu {
-            x: min(keyboard.width - self.width - 8px, sort-button.absolute-position.x - sidebar-space);
-            y: sort-button.absolute-position.y - header-height + sort-button.height + 4px;
+            x: min(keyboard.width - self.width - 8px, bar-menu-x - sidebar-space);
+            y: command-bar.absolute-position.y - header-height + command-bar.height + 1px;
             width: max(190px, 168px * Theme.text-scale);
             height: 5 * max(28px, 24px * Theme.text-scale) + 21px;
             VerticalLayout {
@@ -1389,32 +1471,42 @@ export component WorkspaceShell inherits Rectangle {
             }
         }
         if view-menu: WorkspaceMenu {
-            x: min(keyboard.width - self.width - 8px, view-button.absolute-position.x - sidebar-space + view-button.width - self.width);
-            y: view-button.absolute-position.y - header-height + view-button.height + 4px;
-            width: min(keyboard.width - 16px, max(319px, 266px * Theme.text-scale));
-            height: min(keyboard.height - self.y - 8px, max(258px, 240px * Theme.text-scale));
-            VerticalLayout {
+            x: clamp(bar-menu-x - sidebar-space + bar-menu-width - self.width, 8px, max(8px, keyboard.width - self.width - 8px));
+            y: command-bar.absolute-position.y - header-height + command-bar.height + 1px;
+            width: min(keyboard.width - 16px, max(330px, 280px * Theme.text-scale));
+            height: min(keyboard.height - self.y - 8px, view-body.preferred-height);
+            view-body := VerticalLayout {
                 padding: 8px; spacing: 3px;
                 HorizontalLayout {
                     spacing: 8px;
                     VerticalLayout {
                         spacing: 3px; horizontal-stretch: 1;
                         Text { text: "Layout"; color: Theme.muted; font-size: 11px * Theme.text-scale; }
-                        for label[index] in ["Details", "Grid", "Compact", "Columns"]: MenuButton {
-                            text: label; filter: true; active: current.view.mode == index;
-                            init => { if index == current.view.mode { self.focus-button(); } }
-                            clicked => { change-view(0, index); }
+                        for option in [{ name: "Details", mode: 0 }, { name: "List", mode: 2 }, { name: "Grid", mode: 1 }, { name: "Thumbnails", mode: 4 }, { name: "Columns", mode: 3 }]: MenuButton {
+                            text: option.name; filter: true; active: current.view.mode == option.mode;
+                            init => { if option.mode == current.view.mode { self.focus-button(); } }
+                            clicked => { change-view(0, option.mode); }
                         }
                         MenuButton { text: "Group by type"; filter: true; active: current.view.grouped; clicked => { change-view(2, current.view.grouped ? 0 : 1); } }
                     }
                     VerticalLayout {
-                        spacing: 3px; horizontal-stretch: 1;
+                        spacing: 3px; horizontal-stretch: 1; alignment: start;
                         Text { text: "Sort"; color: Theme.muted; font-size: 11px * Theme.text-scale; }
                         for label[index] in ["Name", "Date", "Size", "Type"]: MenuButton {
                             text: label + (current.view.sort == index ? current.descending ? " ↓" : " ↑" : "");
                             filter: true; active: current.view.sort == index;
                             clicked => { change-view(1, index); }
                         }
+                    }
+                }
+                if current.view.mode == 4: Rectangle { height: 1px; background: Theme.divider; }
+                if current.view.mode == 4: HorizontalLayout {
+                    height: 32px * Theme.text-scale; padding-left: 9px; padding-right: 9px; spacing: 10px;
+                    Text { text: "Thumbnail size"; color: Theme.ink; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1; live: true; name: "Thumbnail size"; step: 0.1;
+                        value: (current.view.tile - 96) / 224;
+                        changed-to(value) => { change-view(6, round(96 + value * 224)); }
                     }
                 }
                 if current.view.mode == 0: Rectangle { height: 1px; background: Theme.divider; }
@@ -1424,6 +1516,7 @@ export component WorkspaceShell inherits Rectangle {
                     MenuButton { text: "Size column"; filter: true; active: current.view.size; clicked => { change-view(4, current.view.size ? 0 : 1); } }
                     MenuButton { text: "Type column"; filter: true; active: current.view.kind; clicked => { change-view(5, current.view.kind ? 0 : 1); } }
                 }
+                if current.view.mode == 0: MenuButton { text: "Folder sizes"; accessible-name: "Show folder sizes in the Size column"; filter: true; active: current.view.folder-sizes; enabled: current.view.size && !current.computer; clicked => { change-view(7, current.view.folder-sizes ? 0 : 1); } }
                 Rectangle { height: 1px; background: Theme.divider; }
                 MenuButton { text: "Windows accent"; filter: true; active: Theme.windows-accent; clicked => { Theme.windows-accent = !Theme.windows-accent; } }
             }

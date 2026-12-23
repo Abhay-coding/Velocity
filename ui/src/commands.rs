@@ -37,15 +37,35 @@ pub(crate) enum Action {
     MoveTabRight,
     Reveal,
     FolderSize,
+    FindCopies,
+    Tags,
+    Favorite,
     AddToShelf,
     Shelf,
     Downloads,
     Discovery,
     Shortcuts,
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Delete,
+    NewFolder,
+    Undo,
+    Redo,
+    SelectAll,
+    Refresh,
+    Back,
+    Forward,
+    Up,
+    Address,
+    Filter,
+    Places,
+    Toolbar,
 }
 
 impl Action {
-    const ALL: [Self; 28] = [
+    pub(crate) const ALL: [Self; 48] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -66,6 +86,9 @@ impl Action {
         Self::MoveTabRight,
         Self::Reveal,
         Self::FolderSize,
+        Self::FindCopies,
+        Self::Tags,
+        Self::Favorite,
         Self::AddToShelf,
         Self::Shelf,
         Self::Downloads,
@@ -74,9 +97,26 @@ impl Action {
         Self::PowerShell,
         Self::Notepad,
         Self::Shortcuts,
+        Self::Cut,
+        Self::Copy,
+        Self::Paste,
+        Self::Rename,
+        Self::Delete,
+        Self::NewFolder,
+        Self::Undo,
+        Self::Redo,
+        Self::SelectAll,
+        Self::Refresh,
+        Self::Back,
+        Self::Forward,
+        Self::Up,
+        Self::Address,
+        Self::Filter,
+        Self::Places,
+        Self::Toolbar,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Terminal => "Open Windows Terminal here",
             Self::PowerShell => "Open PowerShell here",
@@ -101,12 +141,149 @@ impl Action {
             Self::MoveTabRight => "Move tab right",
             Self::Reveal => "Show in other pane",
             Self::FolderSize => "Calculate folder size",
+            Self::FindCopies => "Find identical files",
+            Self::Tags => "Edit tags",
+            Self::Favorite => "Add or remove favorite",
             Self::AddToShelf => "Add to Shelf",
             Self::Shelf => "Open Shelf",
             Self::Downloads => "Downloads reminders",
             Self::Discovery => "Find in files",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::Rename => "Rename",
+            Self::Delete => "Delete",
+            Self::NewFolder => "New folder",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+            Self::SelectAll => "Select all",
+            Self::Refresh => "Refresh",
+            Self::Back => "Back",
+            Self::Forward => "Forward",
+            Self::Up => "Up one folder",
+            Self::Address => "Edit folder address",
+            Self::Filter => "Filter this folder",
+            Self::Places => "Show or hide place names",
+            Self::Toolbar => "Customize toolbar",
         }
+    }
+
+    /// The name in saved settings.
+    pub(crate) fn id(self) -> String {
+        toml::Value::try_from(self).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+    }
+
+    /// A shorter name for the toolbar.
+    pub(crate) fn caption(self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::PowerShell => "PowerShell",
+            Self::Notepad => "Notepad",
+            Self::Preview => "Preview",
+            Self::Mark => "Mark",
+            Self::OpenContaining => "Show folder",
+            Self::Split => "Split",
+            Self::SearchTab => "Search tab",
+            Self::Reveal => "Reveal",
+            Self::FolderSize => "Folder size",
+            Self::FindCopies => "Identical files",
+            Self::Tags => "Tags",
+            Self::Favorite => "Favorite",
+            Self::Shelf => "Shelf",
+            Self::Downloads => "Downloads",
+            Self::Shortcuts => "Shortcuts",
+            Self::Up => "Up",
+            Self::Address => "Address",
+            Self::Filter => "Filter",
+            Self::Places => "Places",
+            Self::Toolbar => "Toolbar",
+            _ => self.name(),
+        }
+    }
+
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Self::Cut => "cut",
+            Self::Copy | Self::DuplicateTab | Self::FindCopies => "copy",
+            Self::Paste => "paste",
+            Self::Rename | Self::Address => "rename",
+            Self::Delete => "delete",
+            Self::NewFolder => "new-folder",
+            Self::Undo | Self::ReopenTab => "undo",
+            Self::Redo => "redo",
+            Self::SelectAll | Self::Mark => "select",
+            Self::Refresh => "refresh",
+            Self::Back | Self::MoveTabLeft => "back",
+            Self::Forward | Self::MoveTabRight => "forward",
+            Self::Up => "up",
+            Self::Filter => "filter",
+            Self::Places => "places",
+            Self::Toolbar => "options",
+            Self::Terminal | Self::PowerShell => "terminal",
+            Self::Notepad | Self::CopyName => "text",
+            Self::FindTab | Self::SearchTab | Self::Discovery => "search",
+            Self::VisitedFolders | Self::OpenWorkspace => "open",
+            Self::SwitchPane => "convert",
+            Self::Preview => "preview",
+            Self::CopyPath => "link",
+            Self::OpenContaining | Self::DetachTab | Self::Reveal => "reveal",
+            Self::Split => "split",
+            Self::NewTab => "plus",
+            Self::CloseTab => "close",
+            Self::FolderSize => "properties",
+            Self::Tags => "tag",
+            Self::Favorite => "favorite",
+            Self::AddToShelf | Self::Shelf | Self::Downloads => "shelf",
+            Self::Shortcuts => "keyboard",
+        }
+    }
+
+    /// What a toolbar button waits for: 1 a selected item, 2 an open folder. Then whether a running job blocks it.
+    pub(crate) fn needs(self) -> (i32, bool) {
+        match self {
+            Self::Rename => (1, true),
+            Self::NewFolder => (2, true),
+            Self::Cut | Self::Copy | Self::Delete | Self::Notepad | Self::Reveal | Self::FolderSize | Self::Tags => (1, false),
+            action if action.file() => (1, false),
+            Self::Paste | Self::Terminal | Self::PowerShell | Self::FindCopies | Self::Favorite => (2, false),
+            _ => (0, false),
+        }
+    }
+
+    /// Runs the command on the search results. False when it is not one for them.
+    pub(crate) fn on_results(self, ui: &crate::SearchBar) -> bool {
+        let command = match self {
+            Self::Cut => crate::FileCommand::Cut,
+            Self::Copy => crate::FileCommand::Copy,
+            Self::Rename => crate::FileCommand::Rename,
+            Self::Delete => crate::FileCommand::Delete,
+            Self::Undo => crate::FileCommand::Undo,
+            _ => return false,
+        };
+        // The preview covers the results, so nothing happens behind it.
+        if !ui.get_preview_open() {
+            ui.invoke_result_command(command);
+        }
+        true
+    }
+
+    /// These work on the list. While a name or an address is being typed, the keys belong to the text.
+    fn edits(self) -> bool {
+        self.file()
+            || matches!(
+                self,
+                Self::Cut
+                    | Self::Copy
+                    | Self::Paste
+                    | Self::Rename
+                    | Self::Delete
+                    | Self::NewFolder
+                    | Self::Undo
+                    | Self::Redo
+                    | Self::SelectAll
+                    | Self::Tags
+            )
     }
 
     fn default_key(self) -> &'static str {
@@ -119,9 +296,26 @@ impl Action {
             Self::CopyPath => "Ctrl+Shift+C",
             Self::CopyName => "Alt+C",
             Self::OpenContaining => "Alt+O",
+            Self::Tags => "Alt+T",
             Self::NewTab => "Ctrl+T",
             Self::CloseTab => "Ctrl+W",
             Self::ReopenTab => "Ctrl+Shift+T",
+            Self::Cut => "Ctrl+X",
+            Self::Copy => "Ctrl+C",
+            Self::Paste => "Ctrl+V",
+            Self::Rename => "F2",
+            Self::Delete => "Del",
+            Self::NewFolder => "Ctrl+Shift+N",
+            Self::Undo => "Ctrl+Z",
+            Self::Redo => "Ctrl+Y",
+            Self::SelectAll => "Ctrl+A",
+            Self::Refresh => "F5",
+            Self::Back => "Alt+Left",
+            Self::Forward => "Alt+Right",
+            Self::Up => "Alt+Up",
+            Self::Address => "Ctrl+L",
+            Self::Filter => "Ctrl+F",
+            Self::Places => "F9",
             _ => "",
         }
     }
@@ -138,10 +332,13 @@ impl Action {
 struct Preferences {
     #[serde(default)]
     bindings: BTreeMap<Action, String>,
+    /// Commands above the files, in order. Absent until it is changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    toolbar: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Commands(Rc<RefCell<Settings>>);
+pub(crate) struct Commands(Rc<RefCell<Settings>>, Rc<RefCell<Vec<Box<dyn Fn()>>>>);
 
 struct Settings {
     path: Option<PathBuf>,
@@ -165,16 +362,53 @@ impl Commands {
         {
             match toml::from_str::<Preferences>(&saved) {
                 Ok(preferences) => {
-                    for (action, chord) in preferences.bindings {
-                        if valid_chord(&chord) && settings.conflict(action, &chord).is_none() {
-                            settings.preferences.bindings.insert(action, chord);
-                        }
+                    // All of them first: two actions may have traded their keys.
+                    settings.preferences = preferences;
+                    let refused: Vec<_> = settings
+                        .preferences
+                        .bindings
+                        .iter()
+                        .filter(|(&action, chord)| {
+                            !chord.is_empty() && (!valid_chord(chord) || settings.conflict(action, chord).is_some())
+                        })
+                        .map(|(&action, _)| action)
+                        .collect();
+                    for action in refused {
+                        settings.preferences.bindings.remove(&action);
                     }
                 }
                 Err(error) => tracing::warn!(%error, "Could not read command shortcuts"),
             }
         }
-        Self(Rc::new(RefCell::new(settings)))
+        Self(Rc::new(RefCell::new(settings)), Rc::default())
+    }
+
+    /// Runs after a shortcut or the toolbar changes.
+    pub(crate) fn on_change(&self, listener: impl Fn() + 'static) {
+        self.1.borrow_mut().push(Box::new(listener));
+    }
+
+    fn changed(&self) {
+        self.1.borrow().iter().for_each(|listener| listener());
+    }
+
+    fn assign(&self, action: Action, chord: &str) -> Result<(), String> {
+        let result = self.0.borrow_mut().assign(action, chord);
+        if result.is_ok() {
+            self.changed();
+        }
+        result
+    }
+
+    pub(crate) fn toolbar(&self) -> Option<Vec<String>> {
+        self.0.borrow().preferences.toolbar.clone()
+    }
+
+    pub(crate) fn set_toolbar(&self, toolbar: Option<Vec<String>>) -> Result<(), String> {
+        let next = Preferences { toolbar, ..self.0.borrow().preferences.clone() };
+        self.0.borrow_mut().store(next)?;
+        self.changed();
+        Ok(())
     }
 
     pub(crate) fn shortcut_label(&self, action: Action) -> SharedString {
@@ -198,22 +432,7 @@ const RESERVED: &[&str] = &[
     "Shift+F10",
     "Ctrl+Tab",
     "Ctrl+Shift+Tab",
-    "Ctrl+L",
-    "Ctrl+F",
     "Ctrl+Shift+L",
-    "Ctrl+C",
-    "Ctrl+V",
-    "Ctrl+X",
-    "Ctrl+A",
-    "Ctrl+Z",
-    "Ctrl+Y",
-    "Alt+Left",
-    "Alt+Right",
-    "Alt+Up",
-    "F5",
-    "F2",
-    "F9",
-    "Ctrl+Shift+N",
     "Alt+F4",
     "Alt+Space",
 ];
@@ -251,6 +470,10 @@ impl Settings {
         } else {
             next.bindings.insert(action, chord.to_owned());
         }
+        self.store(next)
+    }
+
+    fn store(&mut self, next: Preferences) -> Result<(), String> {
         if let Some(path) = &self.path {
             crate::folder_setup::save(path, &next).map_err(|error| error.to_string())?;
         }
@@ -274,12 +497,16 @@ pub(crate) struct Context {
 impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
-            Action::Terminal | Action::PowerShell => self.local_folder,
+            Action::Terminal | Action::PowerShell | Action::FindCopies => self.local_folder,
             Action::Notepad => self.editable_file,
+            Action::Tags => self.workspace && self.files,
+            Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
+            // Search results take these too. The rest needs a folder.
+            Action::Cut | Action::Copy | Action::Rename | Action::Delete | Action::Undo => self.workspace || self.files,
             Action::Reveal => self.split && self.files,
             Action::FolderSize => self.folder,
             action if action.file() => self.files,
@@ -310,6 +537,8 @@ enum Choice {
     Run(Target),
     Bind(Action),
     Reset(Action),
+    Clear(Action),
+    ResetAll,
 }
 
 struct Row {
@@ -347,7 +576,7 @@ impl Palette {
             ),
             Mode::Capture(action) => (
                 action.name(),
-                "Use Ctrl or Alt with a letter, number, or Space. Function keys can be used alone.",
+                "Use Ctrl or Alt with a letter, number, or Space. Function keys and Delete can be used alone.",
             ),
         };
         surface.set_title(title.into());
@@ -398,13 +627,29 @@ impl Palette {
                     choice: Choice::Run(Target::Folder(path.clone())),
                 })
                 .collect(),
-            Mode::Capture(action) => vec![Row {
-                label: "Use default shortcut".into(),
-                detail: String::new(),
-                shortcut: action.default_key().into(),
-                choice: Choice::Reset(action),
-            }],
+            Mode::Capture(action) => vec![
+                Row {
+                    label: "Use default shortcut".into(),
+                    detail: String::new(),
+                    shortcut: action.default_key().into(),
+                    choice: Choice::Reset(action),
+                },
+                Row {
+                    label: "Remove this shortcut".into(),
+                    detail: String::new(),
+                    shortcut: String::new(),
+                    choice: Choice::Clear(action),
+                },
+            ],
         };
+        if matches!(menu, Mode::Bindings) && !config.preferences.bindings.is_empty() {
+            rows.push(Row {
+                label: "Restore all default shortcuts".into(),
+                detail: String::new(),
+                shortcut: String::new(),
+                choice: Choice::ResetAll,
+            });
+        }
         let query = surface.get_query().to_lowercase();
         rows.retain(|row| {
             let label = row.label.to_lowercase();
@@ -506,7 +751,7 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
         ui.as_weak(),
         palette.clone(),
         display.clone(),
-        commands.0.clone(),
+        commands.clone(),
         invoke.clone(),
     );
     surface.on_choose(move |index| {
@@ -515,8 +760,20 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
         match choice {
             Some(Choice::Run(target)) => action(&ui, target),
             Some(Choice::Bind(command)) => show(&ui, Mode::Capture(command), true),
-            Some(Choice::Reset(command)) => {
-                match config.borrow_mut().assign(command, command.default_key()) {
+            Some(Choice::ResetAll) => {
+                let next = Preferences { bindings: BTreeMap::new(), ..config.0.borrow().preferences.clone() };
+                let result = config.0.borrow_mut().store(next);
+                match result {
+                    Ok(()) => {
+                        config.changed();
+                        show(&ui, Mode::Bindings, true);
+                    }
+                    Err(error) => ui.global::<CommandState>().set_message(error.into()),
+                }
+            }
+            Some(change @ (Choice::Reset(command) | Choice::Clear(command))) => {
+                let chord = if matches!(change, Choice::Reset(_)) { command.default_key() } else { "" };
+                match config.assign(command, chord) {
                     Ok(()) => {
                         // Rendering the binding list reads the same configuration.
                         ui.global::<CommandState>().set_open(false);
@@ -543,7 +800,7 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
         if surface.get_open() {
             if let Mode::Capture(command) = palette.borrow().mode {
                 if let Some(chord) = chord.filter(|chord| valid_chord(chord)) {
-                    let result = commands.0.borrow_mut().assign(command, &chord);
+                    let result = commands.assign(command, &chord);
                     match result {
                         Ok(()) => surface.set_open(false),
                         Err(error) => surface.set_message(error.into()),
@@ -571,7 +828,7 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
         let config = commands.0.borrow();
         let action = Action::ALL.into_iter().find(|&action| {
             options.allows(action)
-                && (!typing || !(action.file() || (control && alt)))
+                && (!typing || !(action.edits() || (control && alt)))
                 && config.binding(action) == chord
         });
         drop(config);
@@ -609,6 +866,11 @@ fn chord(text: &str, control: bool, alt: bool, shift: bool) -> Option<String> {
         (Key::F11, "F11"),
         (Key::F12, "F12"),
         (Key::Space, "Space"),
+        (Key::Delete, "Del"),
+        (Key::LeftArrow, "Left"),
+        (Key::RightArrow, "Right"),
+        (Key::UpArrow, "Up"),
+        (Key::DownArrow, "Down"),
     ]
     .into_iter()
     .find_map(|(key, name)| (SharedString::from(key).as_str() == text).then_some(name));
@@ -628,7 +890,11 @@ fn valid_chord(text: &str) -> bool {
         .strip_prefix('F')
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=12).contains(&n));
+    // Ctrl and Shift with an arrow move and extend the selection.
+    let arrow = matches!(text, "Alt+Left" | "Alt+Right" | "Alt+Up" | "Alt+Down");
     function
+        || arrow
+        || matches!(text, "Del" | "Ctrl+Del" | "Alt+Del")
         || ((text.starts_with("Ctrl+") || text.starts_with("Alt+"))
             && (key == "Space" || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())))
 }
@@ -810,6 +1076,7 @@ pub(crate) fn wire_search(
                     browser.open_tab(ui, path, ui.get_dark());
                     return;
                 }
+                Target::Action(action) if action.on_results(ui) => return,
                 Target::Action(action) if action.file() => action,
                 _ => return,
             };
@@ -870,5 +1137,35 @@ pub(crate) fn file_action(
             }
         }
         _ => None,
+    }
+}
+
+#[test]
+fn traded_shortcuts_and_the_toolbar_survive_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("commands.toml");
+    let commands = Commands::new(Some(file.clone()));
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    commands.on_change(move || count.set(count.get() + 1));
+    // Copy and cut trade their keys, so for a moment copy has none.
+    assert!(commands.assign(Action::Copy, "Ctrl+X").is_err());
+    commands.assign(Action::Copy, "").unwrap();
+    commands.assign(Action::Cut, "Ctrl+C").unwrap();
+    commands.assign(Action::Copy, "Ctrl+X").unwrap();
+    commands.assign(Action::Delete, "").unwrap();
+    commands.set_toolbar(Some(vec!["copy".into(), "terminal".into()])).unwrap();
+    assert_eq!(calls.get(), 5, "Every successful change is announced");
+    assert!(commands.assign(Action::Paste, "Ctrl+K").is_err(), "The command list keeps its key");
+
+    let again = Commands::new(Some(file));
+    let keys = [Action::Copy, Action::Cut, Action::Delete, Action::Rename].map(|action| again.shortcut_label(action).to_string());
+    assert_eq!(keys, ["Ctrl+X", "Ctrl+C", "", "F2"]);
+    assert_eq!(again.toolbar().unwrap(), ["copy", "terminal"]);
+    for (index, action) in Action::ALL.into_iter().enumerate() {
+        let key = action.default_key();
+        assert!(!action.id().is_empty(), "{action:?} cannot be saved");
+        assert!(key.is_empty() || (valid_chord(key) && !RESERVED.contains(&key)), "{key} cannot be chosen again");
+        assert!(key.is_empty() || Action::ALL[..index].iter().all(|other| other.default_key() != key), "{key} is used twice");
     }
 }

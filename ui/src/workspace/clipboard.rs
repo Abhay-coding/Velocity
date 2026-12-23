@@ -4,7 +4,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows_sys::Win32::{
@@ -108,8 +108,25 @@ pub(super) fn has_files() -> bool {
     unsafe { IsClipboardFormatAvailable(FILE_DROP) != 0 }
 }
 
-/// The files on the clipboard, with a token when they were cut.
-pub(super) fn get() -> Option<(Vec<PathBuf>, Option<u32>)> {
+/// The files on the clipboard, with a token when they were cut. An error means that another app is using it.
+pub(super) fn get() -> io::Result<Option<(Vec<PathBuf>, Option<u32>)>> {
+    // Windows and other apps read a new list right after it was copied. A long one keeps them busy for a while.
+    let deadline = Instant::now() + Duration::from_millis(700);
+    loop {
+        if !has_files() {
+            return Ok(None);
+        }
+        if let Some(found) = read() {
+            return Ok(Some(found));
+        }
+        if Instant::now() > deadline {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn read() -> Option<(Vec<PathBuf>, Option<u32>)> {
     let before = unsafe { GetClipboardSequenceNumber() };
     let paths = arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.get().file_list())
@@ -171,4 +188,11 @@ mod tests {
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), "C:\\é\0D:\\b\0\0");
     }
+}
+
+/// Keeps the clipboard open, as another app might.
+#[cfg(test)]
+pub(super) fn hold(time: Duration) {
+    let _clipboard = Open::new().unwrap();
+    std::thread::sleep(time);
 }

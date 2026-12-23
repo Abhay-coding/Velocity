@@ -3,13 +3,16 @@ use super::{
 };
 use crate::{ExplorerCommand, FileCommand};
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
     Options,
     Convert(convert::Format),
     File(FileCommand),
+    /// 0 restore, 1 delete permanently, 2 empty the Recycle Bin.
+    Bin(i32),
+    ForgetMissing,
     Properties,
     Refresh,
     Open,
@@ -18,6 +21,14 @@ pub(super) enum Choice {
 
 // Choice, label, icon, enabled, and whether a divider goes above.
 pub(super) type Row = (Choice, &'static str, &'static str, bool, bool);
+
+fn favorite_label(path: &Path) -> &'static str {
+    if crate::quick_access::favorites().iter().any(|item| item.path == path) {
+        "Remove from favorites"
+    } else {
+        "Add to favorites"
+    }
+}
 
 impl Browser {
     pub(super) fn wire_context_menu(&self, ui: &WorkspaceWindow) {
@@ -65,6 +76,17 @@ impl Browser {
                 target
             };
             ui.set_confirm_recycle(false);
+            if browser.in_bin() {
+                let rows = vec![
+                    (Choice::Bin(0), "Restore", "undo", true, false),
+                    (Choice::Bin(1), "Delete permanently", "delete", true, false),
+                ];
+                browser.show_menu(&ui, &rows, 0, -1, rows.len());
+                let files = browser.selected_files();
+                *request.borrow_mut() =
+                    Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), files, rows));
+                return;
+            }
             let files = browser.selected_files();
             let (rows, submenu, main) = browser.file_rows(
                 &ui,
@@ -120,6 +142,8 @@ impl Browser {
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::File(command) => ui.invoke_file_command(command),
                 Choice::Refresh => ui.invoke_refresh(),
+                Choice::Bin(action) => browser.bin_action(&ui, action),
+                Choice::ForgetMissing => browser.forget_missing(&ui),
                 Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
                 _ => {}
             }
@@ -198,6 +222,7 @@ impl Browser {
                 local,
                 false,
             ),
+            (Choice::Command(Action::Tags), "Tags…", "tag", local, false),
             (
                 Choice::Options,
                 "Convert & compress",
@@ -213,7 +238,12 @@ impl Browser {
                 true,
             ),
         ];
-        let (submenu, main) = (10, rows.len());
+        if let ([path], true) = (files, folder && local) {
+            let label = favorite_label(path);
+            rows.insert(11, (Choice::Command(Action::Favorite), label, "favorite", true, false));
+        }
+        let submenu = rows.iter().position(|row| matches!(row.0, Choice::Options)).unwrap_or(0) as i32;
+        let main = rows.len();
         if editable && !folder {
             rows.extend(
                 convert::Format::options(files)
@@ -228,7 +258,24 @@ impl Browser {
 
     /// The menu for the empty space around the files.
     fn folder_menu(&self, ui: &WorkspaceWindow) -> Vec<Row> {
-        let folder = self.active_folder().is_some();
+        if self.in_bin() {
+            return vec![
+                (Choice::Bin(2), "Empty Recycle Bin", "delete", true, false),
+                (Choice::File(FileCommand::SelectAll), "Select all", "select", true, true),
+                (Choice::Refresh, "Refresh", "refresh", true, false),
+            ];
+        }
+        let location = self.state.lock().unwrap().active().map(|tab| tab.active().view().location.clone());
+        if location.is_some_and(|location| location.is_tag()) {
+            return vec![
+                (Choice::Command(Action::Tags), "Edit tags…", "tag", true, false),
+                (Choice::ForgetMissing, "Remove tags of missing items", "delete", true, false),
+                (Choice::File(FileCommand::SelectAll), "Select all", "select", true, true),
+                (Choice::Refresh, "Refresh", "refresh", true, false),
+            ];
+        }
+        let open = self.active_folder();
+        let folder = open.is_some();
         let ready = folder && !ui.get_transfer_busy();
         ui.invoke_refresh_transfer_state();
         vec![
@@ -268,6 +315,14 @@ impl Browser {
                 folder,
                 true,
             ),
+            (Choice::Command(Action::FindCopies), "Find identical files", "copy", ready, false),
+            (
+                Choice::Command(Action::Favorite),
+                open.as_deref().map_or("Add to favorites", favorite_label),
+                "favorite",
+                folder,
+                false,
+            ),
         ]
     }
 
@@ -292,11 +347,11 @@ impl Browser {
                     shortcut: match choice {
                         Choice::Open => "Enter".into(),
                         Choice::Options => "›".into(),
-                        Choice::Refresh => "F5".into(),
-                        Choice::File(FileCommand::NewFolder) => "Ctrl+Shift+N".into(),
-                        Choice::File(FileCommand::Paste) => "Ctrl+V".into(),
-                        Choice::File(FileCommand::Undo) => "Ctrl+Z".into(),
-                        Choice::File(FileCommand::SelectAll) => "Ctrl+A".into(),
+                        Choice::Refresh => self.commands.shortcut_label(Action::Refresh),
+                        Choice::File(FileCommand::NewFolder) => self.commands.shortcut_label(Action::NewFolder),
+                        Choice::File(FileCommand::Paste) => self.commands.shortcut_label(Action::Paste),
+                        Choice::File(FileCommand::Undo) => self.commands.shortcut_label(Action::Undo),
+                        Choice::File(FileCommand::SelectAll) => self.commands.shortcut_label(Action::SelectAll),
                         Choice::Command(action) => self.commands.shortcut_label(action),
                         _ => Default::default(),
                     },

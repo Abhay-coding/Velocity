@@ -38,12 +38,15 @@ impl Browser {
             } else {
                 this.renaming.lock().unwrap().take();
                 ui.set_renaming(false);
+                // A transfer may have finished while the name was being edited.
+                ui.invoke_transfer_done();
             }
         });
         let (this, weak) = (self.clone(), ui.as_weak());
         ui.on_show_arrival(move |slot| {
             if let Some(ui) = weak.upgrade() {
                 this.show_arrival(&ui, slot as usize);
+                this.measure_pane(&ui, slot as usize);
             }
         });
         let this = self.clone();
@@ -73,19 +76,21 @@ impl Browser {
 
     fn run_file_command(&self, ui: &WorkspaceWindow, command: FileCommand) {
         self.finish_rename(ui, false);
-        let changes_files = !matches!(
+        // Pastes and deletes join the queue instead of waiting here.
+        let waits = !matches!(
             command,
-            FileCommand::Copy | FileCommand::Cut | FileCommand::SelectAll
+            FileCommand::Copy | FileCommand::Cut | FileCommand::SelectAll | FileCommand::Paste | FileCommand::Delete
         );
-        if changes_files && ui.get_transfer_busy() {
+        if waits && self.services.transfers.job_running() {
             ui.set_action_notice("A file operation is still running".into());
             return;
         }
         match command {
             FileCommand::Copy => ui.invoke_copy_files(),
             FileCommand::Cut => self.place_on_clipboard(ui, true),
-            FileCommand::Paste => ui.invoke_paste_files(true),
+            FileCommand::Paste => self.paste(ui, None),
             FileCommand::Rename => self.begin_rename(ui),
+            FileCommand::Delete if self.in_bin() => self.bin_action(ui, 1),
             FileCommand::Delete => {
                 let files = self.selected_files();
                 if files.is_empty() {
@@ -218,7 +223,7 @@ impl Browser {
                 }
                 ui.set_renaming(true);
             }
-            _ => ui.set_edit_filename(true),
+            _ => self.open_batch_rename(ui, paths),
         }
     }
 

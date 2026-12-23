@@ -258,7 +258,7 @@ async fn handle(
                         max_results: limit,
                         offset: 0,
                         roots: Vec::new(),
-                        rank: Default::default(),
+                        rank: velocity_core::index_provider::Ranking::Newest,
                         only: None,
                         kind: SearchKind::All,
                     })

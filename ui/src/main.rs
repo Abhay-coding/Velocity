@@ -389,6 +389,9 @@ fn open_path(path: &Path) -> Result<(), OpenError> {
     if !path.is_absolute() {
         return Err(OpenError::Other("Result has no absolute path".into()));
     }
+    // The search walk-through checks what would open without starting other programs.
+    #[cfg(feature = "desktop-acceptance")]
+    if std::env::var_os("VELOCITY_SEARCH_TOUR").is_some() { return Ok(()); }
     shell_open(path.as_os_str())
 }
 
@@ -580,6 +583,9 @@ fn main() -> VelocityResult<()> {
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     preview::layout::open((!temporary).then(|| folder_setup::settings_path("preview-layout.toml")).transpose()?);
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    // The files tour starts twice to check that settings come back.
+    #[cfg(feature = "desktop-acceptance")]
+    let workspace_settings = workspace_settings.or_else(|| std::env::var_os("VELOCITY_WORKSPACE_FILE").map(PathBuf::from));
     ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     browser.record_archive_extractions();
@@ -1524,8 +1530,12 @@ fn main() -> VelocityResult<()> {
     let downloads_id = downloads.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
-            let _ = slint::invoke_from_event_loop(|| {
-                let _ = slint::quit_event_loop();
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                if ui.global::<FileDesk>().invoke_may_quit() {
+                    let _ = slint::quit_event_loop();
+                } else {
+                    show_window(ui);
+                }
             });
         } else if event.id == show_id {
             let _ = weak.upgrade_in_event_loop(show_window);
@@ -1550,7 +1560,9 @@ fn main() -> VelocityResult<()> {
     commands.global_shortcut(ui.get_hotkey_hint().as_str());
 
     info!("Starting Velocity Search");
+    let opened_folder = matches!(startup, integration::Startup::Folder(_));
     ui.show()?;
+    ui.global::<FileDesk>().invoke_window_shown();
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
         integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone());
         if let integration::Startup::Folder(folder) = startup {
@@ -1559,6 +1571,7 @@ fn main() -> VelocityResult<()> {
     } else if matches!(startup, integration::Startup::Folder(_)) {
         return Err(VelocityError::Config("Folder search requires the native index".into()));
     }
+    browser.resume(&ui, !opened_folder);
     window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
@@ -1577,6 +1590,7 @@ fn main() -> VelocityResult<()> {
         )?,
     };
     slint::run_event_loop_until_quit()?;
+    browser.finish(&ui);
     runtime.block_on(provider.shutdown())?;
     hotkey.take();
     if let Some(mut monitor) = monitor.take() {
@@ -1705,6 +1719,7 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
+    ui.global::<FileDesk>().invoke_window_shown();
     ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,

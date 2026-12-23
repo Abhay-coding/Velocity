@@ -1,0 +1,90 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Glyph, Theme } from "theme.slint";
+import { Label, Sheet } from "batch.slint";
+import { FileIcon } from "file-menu.slint";
+
+// kind: 0 command, 1 divider, 2 space, 3 sort menu, 4 view menu
+// needs: 0 nothing, 1 a selected item, 2 an open folder, 3 a tab
+export struct BarItem { id: string, label: string, hint: string, icon: string, kind: int, needs: int, waits: bool, caption: bool }
+
+export global BarDesk {
+    in property <[BarItem]> items;
+    // Width of every item with its caption, before text scaling.
+    in property <float> wide;
+    // One of the items is a flexible space.
+    in property <bool> spaced;
+    in-out property <bool> open;
+    in property <[BarItem]> unused;
+    in property <string> message;
+    callback run(string);
+    // 0 move up, 1 move down, 2 remove
+    callback change(int, int);
+    callback add(string);
+    callback reset();
+    callback customize();
+}
+
+component Line inherits Rectangle {
+    in property <BarItem> item;
+    height: 34px * Theme.text-scale; border-radius: 7px;
+    background: hover.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item; accessible-label: item.label;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 4px; spacing: 9px;
+        VerticalLayout { alignment: center; Glyph { commands: item.kind == 1 ? "M 8 2 V 14" : item.kind == 2 ? "M 1 8 H 15 M 4 5 L 1 8 L 4 11 M 12 5 L 15 8 L 12 11" : FileIcon.path(item.icon); tint: Theme.icon; } }
+        Text { text: item.label; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+        @children
+    }
+}
+
+export component BarSheet inherits Sheet {
+    callback closed();
+    title: "Customize toolbar"; wanted-width: 640px; wanted-height: 520px;
+    close => { BarDesk.open = false; closed(); }
+    HorizontalLayout {
+        vertical-stretch: 1; spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 5px;
+            Label { text: "On the toolbar"; }
+            Rectangle {
+                vertical-stretch: 1; min-height: 60px; background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim; clip: true;
+                ListView {
+                    x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 10px; horizontal-scrollbar-policy: always-off;
+                    accessible-label: "Commands on the toolbar";
+                    for entry[index] in BarDesk.items: Line {
+                        item: entry;
+                        VerticalLayout { alignment: center; Button { text: "Up"; accessible-name: "Move " + entry.label + " left"; compact: true; quiet: true; hide-caption: true; enabled: index > 0; glyph: "M 8 13 V 3 M 4 7 L 8 3 L 12 7"; clicked => { BarDesk.change(index, 0); } } }
+                        VerticalLayout { alignment: center; Button { text: "Down"; accessible-name: "Move " + entry.label + " right"; compact: true; quiet: true; hide-caption: true; enabled: index < BarDesk.items.length - 1; glyph: "M 8 3 V 13 M 4 9 L 8 13 L 12 9"; clicked => { BarDesk.change(index, 1); } } }
+                        VerticalLayout { alignment: center; Button { text: "Remove"; accessible-name: "Remove " + entry.label + " from the toolbar"; compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { BarDesk.change(index, 2); } } }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 5px;
+            Label { text: "More commands"; }
+            Rectangle {
+                vertical-stretch: 1; min-height: 60px; background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim; clip: true;
+                ListView {
+                    x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 10px; horizontal-scrollbar-policy: always-off;
+                    accessible-label: "Commands that can be added";
+                    for entry in BarDesk.unused: Line {
+                        item: entry;
+                        VerticalLayout { alignment: center; Button { text: "Add"; accessible-name: "Add " + entry.label + " to the toolbar"; compact: true; clicked => { BarDesk.add(entry.id); } } }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            text: BarDesk.message != "" ? BarDesk.message : "Commands that do not fit stay in the command list, Ctrl+K.";
+            color: BarDesk.message != "" ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale;
+            horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+        }
+        Button { text: "Restore default"; clicked => { BarDesk.reset(); } }
+        Button { text: "Done"; primary: true; init => { self.focus-button(); } clicked => { BarDesk.open = false; closed(); } }
+    }
+}

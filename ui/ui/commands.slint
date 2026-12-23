@@ -32,7 +32,7 @@ export component CommandPalette inherits Rectangle {
     Rectangle {
         background: Theme.surface;
         width: min(576px, parent.width - 28px);
-        height: min(CommandState.capture ? 184px : 366px, parent.height - 32px);
+        height: min(CommandState.capture ? 152px + 2 * command-row-height : 366px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: min(57px, (parent.height - self.height) / 2);
         border-radius: 14px;

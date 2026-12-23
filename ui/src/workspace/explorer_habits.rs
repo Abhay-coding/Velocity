@@ -198,12 +198,17 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     private_clipboard();
     let files = vec![std::env::temp_dir()];
     clipboard::put(&files, true).unwrap();
-    let (read, token) = clipboard::get().unwrap();
+    let (read, token) = clipboard::get().unwrap().unwrap();
+    // Another app may hold the clipboard for a moment after a copy.
+    let holder = std::thread::spawn(|| clipboard::hold(Duration::from_millis(400)));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(clipboard::get().unwrap().unwrap().0, files);
+    holder.join().unwrap();
     assert_eq!(read, files);
     clipboard::finish_cut(token.unwrap());
     assert!(!clipboard::has_files());
     clipboard::put(&files, false).unwrap();
-    assert_eq!(clipboard::get().unwrap(), (files, None));
+    assert_eq!(clipboard::get().unwrap().unwrap(), (files, None));
     clipboard::finish_cut(0);
     assert!(
         clipboard::has_files(),
@@ -405,7 +410,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.until("copied by hovering", |ui| {
         ui.get_action_notice().contains("copied")
     });
-    assert_ne!(clipboard::get().unwrap().0, [from.clone()]);
+    assert_ne!(clipboard::get().unwrap().unwrap().0, [from.clone()]);
 
     // The grid shares the same keys and edits names under the picture.
     desk.ui.invoke_change_view(0, 1);
@@ -473,7 +478,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
         ui.get_action_notice().contains("copied")
     });
     assert_eq!(
-        clipboard::get().unwrap(),
+        clipboard::get().unwrap().unwrap(),
         (vec![from.join("delta.txt")], None)
     );
     desk.click(&[], y, PointerEventButton::Right);
