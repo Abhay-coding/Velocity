@@ -27,9 +27,9 @@
 </p>
 
 > [!NOTE]
-> **Velocity 0.6.0 is out.** It adds File Explorer keys, selection and right-click menus, with sharper text and clearer icons. It also has the lime and violet design shown here and a fuller home page with your pinned and recent files.
+> **New in 0.8.0:** type what you remember, such as `PDFs in Downloads from last week`, and find files despite typos, by the words inside them or by meaning. It also adds Quick Look, previews without Microsoft Office, a transfer queue, batch rename, file tags and a Recycle Bin you can restore from. Search is much faster on large indexes.
 >
-> **0.7.0 is on `main` and not in the download yet.** It adds the Quick Look window and the new previews described below. To try it now, [build from source](#build-from-source).
+> The download button gives you the latest [published release](https://github.com/Abhay-coding/Velocity/releases/latest).
 
 ## Get started
 
