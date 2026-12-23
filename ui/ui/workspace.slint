@@ -4,6 +4,7 @@ import { PreviewContent, PreviewView, PreviewDivider, PreviewHost } from "previe
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
+import { FileDesk, TransferPanel, TransferStrip } from "files.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string }
@@ -580,8 +581,6 @@ export component WorkspaceShell inherits Rectangle {
     in property <string> preview-name;
     in property <string> action-notice;
     in property <bool> transfer-busy;
-    in property <bool> transfer-paused;
-    in property <bool> can-pause-transfer;
     in-out property <bool> verify-copy;
     in property <bool> can-undo-transfer;
     in property <bool> can-redo-transfer;
@@ -679,7 +678,6 @@ export component WorkspaceShell inherits Rectangle {
     callback recycle-selection();
     callback paste-text-file();
     callback cancel-transfer();
-    callback pause-transfer();
     callback reverse-transfer(bool);
     callback refresh-transfer-state();
     callback transfer-done();
@@ -1020,15 +1018,15 @@ export component WorkspaceShell inherits Rectangle {
                     Button {
                         text: "New folder"; accessible-name: "New folder, Control Shift N"; quiet: true; compact: true;
                         glyph: FileIcon.path("new-folder"); glyph-color: Theme.accent; hide-caption: command-bar.width < 520px * Theme.text-scale;
-                        enabled: command-bar.in-folder && !transfer-busy;
+                        enabled: command-bar.in-folder && !FileDesk.job-running;
                         clicked => { bar-command(FileCommand.new-folder); }
                     }
                     BarDivider { }
                     Button { text: "Cut"; accessible-name: "Cut, Control X"; glyph: FileIcon.path("cut"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.cut); } }
                     Button { text: "Copy"; accessible-name: "Copy, Control C"; glyph: FileIcon.path("copy"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.copy); } }
-                    Button { text: "Paste"; accessible-name: "Paste, Control V"; glyph: FileIcon.path("paste"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.in-folder && !transfer-busy; clicked => { bar-command(FileCommand.paste); } }
-                    Button { text: "Rename"; accessible-name: "Rename, F2"; glyph: FileIcon.path("rename"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !transfer-busy; clicked => { bar-command(FileCommand.rename); } }
-                    Button { text: "Delete"; accessible-name: "Delete, Del"; glyph: FileIcon.path("delete"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !transfer-busy; clicked => { bar-command(FileCommand.delete); } }
+                    Button { text: "Paste"; accessible-name: "Paste, Control V"; glyph: FileIcon.path("paste"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.in-folder; clicked => { bar-command(FileCommand.paste); } }
+                    Button { text: "Rename"; accessible-name: "Rename, F2"; glyph: FileIcon.path("rename"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !FileDesk.job-running; clicked => { bar-command(FileCommand.rename); } }
+                    Button { text: "Delete"; accessible-name: "Delete, Del"; glyph: FileIcon.path("delete"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.delete); } }
                     BarDivider { }
                     sort-button := Button {
                         text: "Sort"; filter: true; active: sort-menu; compact: true; hide-caption: command-bar.icons-only;
@@ -1190,20 +1188,19 @@ export component WorkspaceShell inherits Rectangle {
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Copy across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(false, keep-both); } }
-                Button { text: "Move across"; compact: true; enabled: split && !transfer-busy; clicked => { transfer-selection(true, keep-both); } }
+                Button { text: "Copy across"; compact: true; enabled: split; clicked => { transfer-selection(false, keep-both); } }
+                Button { text: "Move across"; compact: true; enabled: split; clicked => { transfer-selection(true, keep-both); } }
                 Button { text: keep-both ? "Keep both" : "Skip conflicts"; accessible-name: "Conflict policy: " + self.text; compact: true; quiet: true; clicked => { keep-both = !keep-both; } }
                 Rectangle { horizontal-stretch: 1; }
-                if !transfer-busy: Button { text: "Verify copies"; compact: true; quiet: true; active: verify-copy; clicked => { verify-copy = !verify-copy; } }
-                if transfer-busy && can-pause-transfer: Button { text: transfer-paused ? "Resume" : "Pause"; compact: true; clicked => { pause-transfer(); } }
-                Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !transfer-busy; clicked => { reverse-transfer(false); } }
-                Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !transfer-busy; clicked => { reverse-transfer(true); } }
-                if transfer-busy: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if !FileDesk.job-running: Button { text: "Verify copies"; compact: true; quiet: true; active: verify-copy; clicked => { verify-copy = !verify-copy; } }
+                Button { text: "Undo"; compact: true; enabled: can-undo-transfer && !FileDesk.job-running; clicked => { reverse-transfer(false); } }
+                Button { text: "Redo"; compact: true; enabled: can-redo-transfer && !FileDesk.job-running; clicked => { reverse-transfer(true); } }
+                if FileDesk.job-running: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Copy files"; compact: true; enabled: !transfer-busy; clicked => { copy-files(); } }
-                Button { text: "Paste files"; compact: true; enabled: !transfer-busy; clicked => { paste-files(keep-both); } }
+                Button { text: "Copy files"; compact: true; clicked => { copy-files(); } }
+                Button { text: "Paste files"; compact: true; clicked => { paste-files(keep-both); } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "Properties"; compact: true; quiet: true; clicked => { inspect-file(0); } }
                 Button { text: "Copy SHA-256"; compact: true; quiet: true; clicked => { inspect-file(1); } }
@@ -1213,19 +1210,19 @@ export component WorkspaceShell inherits Rectangle {
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
                 Button { text: archive-format == 0 ? "ZIP" : archive-format == 1 ? "7z" : "tar.zst"; accessible-name: "Archive format: " + self.text; quiet: true; compact: true; clicked => { archive-format = archive-format == 2 ? 0 : archive-format + 1; } }
-                Button { text: "Create archive"; compact: true; enabled: !transfer-busy; clicked => { create-archive(archive-format); } }
-                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-zip = !edit-zip; } }
+                Button { text: "Create archive"; compact: true; enabled: !FileDesk.job-running; clicked => { create-archive(archive-format); } }
+                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { edit-zip = !edit-zip; } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "More file tools"; compact: true; quiet: true; active: more-file-tools; clicked => { more-file-tools = !more-file-tools; } }
             }
             if transfer-panel && more-file-tools: HorizontalLayout {
                 spacing: 5px;
-                Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { paste-text-file(); } }
-                Button { text: "Duplicate"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { duplicate-selection(); } }
+                Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { paste-text-file(); } }
+                Button { text: "Duplicate"; compact: true; quiet: true; clicked => { duplicate-selection(); } }
                 Rectangle { horizontal-stretch: 1; }
-                Button { text: "Rename"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { edit-filename = !edit-filename; } }
-                Button { text: "Organize"; compact: true; quiet: true; enabled: split && !transfer-busy; clicked => { organize-panel = !organize-panel; } }
-                Button { text: "Delete"; compact: true; quiet: true; enabled: !transfer-busy; clicked => { file-command(FileCommand.delete); } }
+                Button { text: "Rename"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { edit-filename = !edit-filename; } }
+                Button { text: "Organize"; compact: true; quiet: true; enabled: split && !FileDesk.job-running; clicked => { organize-panel = !organize-panel; } }
+                Button { text: "Delete"; compact: true; quiet: true; clicked => { file-command(FileCommand.delete); } }
             }
             if transfer-panel && organize-panel: HorizontalLayout {
                 spacing: 5px;
@@ -1245,7 +1242,7 @@ export component WorkspaceShell inherits Rectangle {
                     }
                     rule-value := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "Organizer rule value"; }
                 }
-                Button { text: "Review moves"; compact: true; primary: true; enabled: !transfer-busy && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
+                Button { text: "Review moves"; compact: true; primary: true; enabled: !FileDesk.job-running && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
                 Button { text: "Close"; compact: true; quiet: true; clicked => { organize-panel = false; } }
             }
             if transfer-panel && edit-zip: HorizontalLayout {
@@ -1280,7 +1277,7 @@ export component WorkspaceShell inherits Rectangle {
                 HorizontalLayout {
                     spacing: 5px;
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !transfer-busy; clicked => { apply-rename(true); edit-filename = false; } }
+                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !FileDesk.job-running; clicked => { apply-rename(true); edit-filename = false; } }
                     Button { text: "Discard plan"; compact: true; quiet: true; clicked => { apply-rename(false); } }
                 }
             }
@@ -1290,15 +1287,27 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Move to Recycle Bin"; compact: true; primary: true; init => { self.focus-button(); } clicked => { confirm-recycle = false; recycle-selection(); focus-list(); } }
                 Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
             }
+            if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             HorizontalLayout {
                 spacing: 4px;
                 Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
-                if transfer-busy && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if FileDesk.job-running && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                Button {
+                    text: "Transfers"; compact: true; quiet: true; active: FileDesk.transfers-open;
+                    clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
+                }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
                     transfer-panel = !transfer-panel; confirm-recycle = false; edit-filename = false;
                     edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();
                 } }
             }
+        }
+        if FileDesk.transfers-open: TransferPanel {
+            width: min(keyboard.width - 20px, max(430px, 380px * Theme.text-scale));
+            height: min(main-area.height - 8px, max(330px, 300px * Theme.text-scale));
+            x: keyboard.width - self.width - 14px;
+            y: keyboard.height - self.height - max(46px, 40px * Theme.text-scale);
+            close => { FileDesk.transfers-open = false; focus-list(); }
         }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);

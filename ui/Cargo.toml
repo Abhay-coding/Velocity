@@ -13,6 +13,7 @@ velocity-everything = { path = "../es-cli", optional = true }
 velocity-native = { path = "../native" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
+windows-core = "0.58"
 arboard = { version = "3.7.0", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 zip = { version = "9.9.0", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
@@ -31,8 +32,8 @@ serde.workspace = true
 serde_json.workspace = true
 url = "2"
 toml.workspace = true
-windows = { workspace = true, features = ["Data_Pdf", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_FileProperties", "Storage_Search", "Storage_Streams", "System", "UI_ViewManagement", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Data_Pdf", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_FileProperties", "Storage_Search", "Storage_Streams", "System", "UI_ViewManagement", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

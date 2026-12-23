@@ -9,7 +9,10 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr::null_mut,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
 };
 
 use anyhow::{ensure, Context, Result};
@@ -129,7 +132,21 @@ pub(crate) fn pin_folders(folder: &Path) -> Result<Vec<File>> {
 }
 
 fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let slash = u16::from(b'\\');
+    let verbatim = units.starts_with(&[slash, slash, u16::from(b'?'), slash]);
+    let mut name = Vec::with_capacity(units.len() + 9);
+    // Windows limits plain paths to 260 characters.
+    if units.len() >= 248 && path.is_absolute() && !verbatim {
+        let network = units.starts_with(&[slash, slash]);
+        name.extend(if network { r"\\?\UNC" } else { r"\\?\" }.encode_utf16());
+        let rest = if network { &units[1..] } else { &units[..] };
+        name.extend(rest.iter().map(|&unit| if unit == u16::from(b'/') { slash } else { unit }));
+    } else {
+        name.extend(units);
+    }
+    name.push(0);
+    name
 }
 
 pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
@@ -171,12 +188,72 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+/// Counts that a running transfer shares with the window.
+#[derive(Default)]
+pub(crate) struct Progress {
+    pub copied: AtomicU64,
+    pub checked: AtomicU64,
+    pub files: AtomicU64,
+    pub current: Mutex<String>,
+}
+
+/// Something that could not be transferred, and where it was meant to go.
+#[derive(Clone, Debug)]
+pub(crate) struct Problem {
+    pub source: PathBuf,
+    pub folder: PathBuf,
+    pub reason: String,
+    pub retry: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TransferControl<'a> {
     pub cancel: &'a AtomicBool,
     pub pause: Option<&'a AtomicBool>,
     pub verify: bool,
     pub expected: Option<Identity>,
+    pub progress: Option<&'a Progress>,
+    /// Collects items inside a folder that could not be copied. Without it the whole folder fails.
+    pub problems: Option<&'a Mutex<Vec<Problem>>>,
+    /// Moves a file out of the way before another one takes its name.
+    pub set_aside: fn(&Path, Identity, &AtomicBool) -> Result<()>,
+}
+
+impl<'a> TransferControl<'a> {
+    pub(crate) fn new(cancel: &'a AtomicBool) -> Self {
+        Self {
+            cancel,
+            pause: None,
+            verify: false,
+            expected: None,
+            progress: None,
+            problems: None,
+            set_aside: |path, identity, cancel| recycle_verified(path, Some(identity), cancel),
+        }
+    }
+
+    fn report(&self, source: &Path, folder: &Path, reason: String, retry: bool) {
+        if let Some(problems) = self.problems {
+            problems.lock().unwrap().push(Problem {
+                source: source.to_owned(),
+                folder: folder.to_owned(),
+                reason,
+                retry,
+            });
+        }
+    }
+}
+
+/// True when the drive or connection is gone, or full, so every remaining item would fail too.
+pub(crate) fn drive_lost(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::raw_os_error)
+            .is_some_and(|code| {
+                matches!(code, 21 | 39 | 51 | 53 | 55 | 59 | 64 | 112 | 433 | 1117 | 1167 | 1231)
+            })
+    })
 }
 
 impl TransferControl<'_> {
@@ -191,15 +268,34 @@ impl TransferControl<'_> {
         !self.cancel.load(Ordering::Acquire)
     }
 
+    /// Waits while paused. True once the job was canceled.
+    pub(crate) fn stopped(&self) -> bool {
+        !self.ready()
+    }
+
     fn check(&self) -> Result<()> {
         ensure!(self.ready(), "Canceled");
         Ok(())
     }
 }
 
+struct Copying<'a> {
+    control: &'a TransferControl<'a>,
+    seen: AtomicU64,
+}
+
+impl Copying<'_> {
+    fn reached(&self, bytes: u64) {
+        let before = self.seen.swap(bytes, Ordering::Relaxed);
+        if let Some(progress) = self.control.progress {
+            progress.copied.fetch_add(bytes.saturating_sub(before), Ordering::Relaxed);
+        }
+    }
+}
+
 unsafe extern "system" fn copy_progress(
     _: i64,
-    _: i64,
+    copied: i64,
     _: i64,
     _: i64,
     _: u32,
@@ -208,73 +304,159 @@ unsafe extern "system" fn copy_progress(
     _: HANDLE,
     data: *const c_void,
 ) -> u32 {
-    let control = unsafe { &*data.cast::<TransferControl<'_>>() };
-    if control.ready() {
+    let copying = unsafe { &*data.cast::<Copying<'_>>() };
+    copying.reached(copied.max(0) as u64);
+    if copying.control.ready() {
         PROGRESS_CONTINUE
     } else {
         PROGRESS_CANCEL
     }
 }
 
+/// Every source item that was copied, so a move can prove nothing changed before it removes them.
+type Manifest = Vec<(PathBuf, Identity)>;
+
+/// Copies one item. `place` is the folder that the copy will finally live in.
 fn copy_entry(
     source: &Path,
     target: &Path,
+    place: &Path,
     control: &TransferControl<'_>,
+    manifest: &mut Manifest,
     depth: usize,
 ) -> Result<()> {
     control.check()?;
     ensure!(depth < 128, "The folder tree exceeds 128 levels");
     let mut file = open_entry(source, FILE_SHARE_READ, false)?;
-    if file.metadata()?.is_dir() {
+    let metadata = file.metadata()?;
+    manifest.push((source.to_owned(), Identity::read(&file)?));
+    if metadata.is_dir() {
+        drop(file);
         fs::create_dir(target)?;
+        let inside = place.join(source.file_name().unwrap_or_default());
         for entry in fs::read_dir(source)? {
             let entry = entry?;
-            copy_entry(
-                &entry.path(),
-                &target.join(entry.file_name()),
-                control,
-                depth + 1,
-            )?;
-        }
-    } else {
-        let success = unsafe {
-            CopyFileExW(
-                wide(source).as_ptr(),
-                wide(target).as_ptr(),
-                Some(copy_progress),
-                (control as *const TransferControl<'_>).cast(),
-                null_mut(),
-                COPY_FILE_FAIL_IF_EXISTS,
-            )
-        };
-        if success == 0 {
-            let error = io::Error::last_os_error();
-            control.check()?;
-            return Err(error.into());
-        }
-        if control.verify {
-            use std::io::Read;
-            let mut copied = File::open(target)?;
-            let mut remaining = file.metadata()?.len();
-            ensure!(
-                copied.metadata()?.len() == remaining,
-                "Destination length differs from source"
-            );
-            let (mut original_bytes, mut copied_bytes) = ([0; 64 * 1024], [0; 64 * 1024]);
-            while remaining > 0 {
-                control.check()?;
-                let length = remaining.min(original_bytes.len() as u64) as usize;
-                file.read_exact(&mut original_bytes[..length])?;
-                copied.read_exact(&mut copied_bytes[..length])?;
-                ensure!(
-                    original_bytes[..length] == copied_bytes[..length],
-                    "Destination data differs from source"
-                );
-                remaining -= length as u64;
+            let copy = target.join(entry.file_name());
+            if let Err(error) = copy_entry(&entry.path(), &copy, &inside, control, manifest, depth + 1) {
+                if control.problems.is_none() || !control.ready() || drive_lost(&error) {
+                    return Err(error);
+                }
+                control.report(&entry.path(), &inside, format!("{error:#}"), true);
             }
+        }
+        return Ok(());
+    }
+    if let Some(progress) = control.progress {
+        *progress.current.lock().unwrap() =
+            source.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    }
+    let copying = Copying { control, seen: AtomicU64::new(0) };
+    let success = unsafe {
+        CopyFileExW(
+            wide(source).as_ptr(),
+            wide(target).as_ptr(),
+            Some(copy_progress),
+            (&copying as *const Copying<'_>).cast(),
+            null_mut(),
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    if success == 0 {
+        let error = io::Error::last_os_error();
+        control.check()?;
+        return Err(error).with_context(|| format!("Could not copy {}", source.display()));
+    }
+    copying.reached(metadata.len());
+    if control.verify {
+        if let Err(error) = verify_copy(&mut file, target, metadata.len(), control) {
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
+    }
+    if let Some(progress) = control.progress {
+        progress.files.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+fn verify_copy(file: &mut File, target: &Path, mut remaining: u64, control: &TransferControl<'_>) -> Result<()> {
+    use std::io::Read;
+    let mut copied = File::open(target)?;
+    ensure!(
+        copied.metadata()?.len() == remaining,
+        "Destination length differs from source"
+    );
+    let (mut original_bytes, mut copied_bytes) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
+    while remaining > 0 {
+        control.check()?;
+        let length = remaining.min(original_bytes.len() as u64) as usize;
+        file.read_exact(&mut original_bytes[..length])?;
+        copied.read_exact(&mut copied_bytes[..length])?;
+        ensure!(
+            original_bytes[..length] == copied_bytes[..length],
+            "Destination data differs from source"
+        );
+        remaining -= length as u64;
+        if let Some(progress) = control.progress {
+            progress.checked.fetch_add(length as u64, Ordering::Relaxed);
         }
     }
     Ok(())
+}
+
+/// Files and bytes below these items. Links are not followed.
+pub(crate) fn measure(paths: &[PathBuf], control: &TransferControl<'_>) -> Result<(u64, u64)> {
+    let (mut files, mut bytes) = (0, 0);
+    let mut pending = Vec::new();
+    for path in paths {
+        control.check()?;
+        let Ok(metadata) = path.symlink_metadata() else { continue };
+        if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            pending.push(path.clone());
+        } else {
+            files += 1;
+            bytes += metadata.len();
+        }
+    }
+    while let Some(folder) = pending.pop() {
+        let Ok(children) = fs::read_dir(&folder) else { continue };
+        for child in children.flatten() {
+            control.check()?;
+            let Ok(metadata) = child.metadata() else { continue };
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+            if metadata.is_dir() {
+                pending.push(child.path());
+            } else {
+                files += 1;
+                bytes += metadata.len();
+            }
+        }
+    }
+    Ok((files, bytes))
+}
+
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0;
+    (unsafe { GetDiskFreeSpaceExW(wide(folder).as_ptr(), &mut free, null_mut(), null_mut()) } != 0)
+        .then_some(free)
+}
+
+fn drive_root(path: &Path) -> Option<&Path> {
+    path.ancestors().filter(|part| part.has_root()).last()
+}
+
+/// Windows keeps deleted files only for local fixed drives.
+pub(crate) fn has_recycle_bin(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    drive_root(path).is_some_and(|root| unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 3)
+}
+
+pub(crate) fn volume_of(folder: &Path) -> Option<u32> {
+    let file = open_entry(folder, FILE_SHARE_READ | FILE_SHARE_WRITE, false).ok()?;
+    Identity::read(&file).ok().map(|identity| identity.volume)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +468,8 @@ pub(crate) enum Transfer {
 pub(crate) enum Conflict {
     Skip,
     KeepBoth,
+    /// Sends an existing file to the Recycle Bin first, and merges folders.
+    Replace,
 }
 
 pub(crate) struct Receipt {
@@ -311,12 +495,7 @@ pub(crate) fn transfer_one(
         folder,
         transfer,
         conflict,
-        &TransferControl {
-            cancel,
-            pause: None,
-            verify: false,
-            expected: None,
-        },
+        &TransferControl::new(cancel),
     )
 }
 
@@ -351,8 +530,46 @@ pub(crate) fn transfer_with_options(
             );
         }
     }
-    let Some(destination) = find_destination(folder, name, conflict)? else {
-        return Ok(None);
+    let mut existing = None;
+    let destination = if conflict == Conflict::Replace {
+        let target = folder.join(name);
+        match target.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+            Ok(_) => {
+                let current = file_identity(&target)?;
+                ensure!(
+                    !current.same_object(fingerprint),
+                    "The source and the destination are the same item"
+                );
+                let folders = target.is_dir();
+                ensure!(
+                    folders == directory,
+                    "A {} with this name is already there",
+                    if folders { "folder" } else { "file" }
+                );
+                if directory {
+                    drop(source_handle);
+                    return merge(source, &target, transfer, control).map(|()| Some((target, None)));
+                }
+                ensure!(
+                    has_recycle_bin(&target) || cfg!(test),
+                    "This drive has no Recycle Bin, so the existing file was left in place"
+                );
+                existing = Some(current);
+            }
+        }
+        target
+    } else {
+        match find_destination(folder, name, conflict)? {
+            Some(target) => target,
+            None => return Ok(None),
+        }
+    };
+    let make_room = || match existing {
+        Some(identity) => (control.set_aside)(&destination, identity, control.cancel)
+            .context("The existing file could not be moved to the Recycle Bin"),
+        None => Ok(()),
     };
     let fingerprint = match transfer {
         Transfer::Copy => {
@@ -360,9 +577,10 @@ pub(crate) fn transfer_with_options(
                 .prefix(".velocity-copy-")
                 .tempdir_in(folder)?;
             let item = staging.path().join("item");
-            copy_entry(source, &item, control, 0)?;
+            copy_entry(source, &item, folder, control, &mut Manifest::new(), 0)?;
             control.check()?;
             let output_identity = file_identity(&item)?;
+            make_room()?;
             publish(&item, &destination)?;
             output_identity
         }
@@ -370,41 +588,58 @@ pub(crate) fn transfer_with_options(
             let target_volume =
                 Identity::read(destination_chain.last().context("Missing destination")?)?.volume;
             if fingerprint.volume != target_volume {
-                ensure!(
-                    !directory,
-                    "Cross-volume folder moves are unavailable. Copy the folder first."
-                );
                 drop(source_handle);
+                let skipped = Mutex::new(Vec::new());
                 let verify = TransferControl {
                     verify: true,
+                    problems: control.problems.is_some().then_some(&skipped),
                     ..*control
                 };
                 let staged = tempfile::Builder::new()
                     .prefix(".velocity-copy-")
                     .tempdir_in(folder)?;
                 let item = staged.path().join("item");
-                copy_entry(source, &item, &verify, 0)?;
+                let mut manifest = Manifest::new();
+                copy_entry(source, &item, folder, &verify, &mut manifest, 0)?;
                 control.check()?;
                 ensure!(
-                    file_identity(source)? == fingerprint,
+                    manifest.iter().all(|(path, identity)| {
+                        file_identity(path).is_ok_and(|current| current == *identity)
+                    }),
                     "Source changed before cross-volume move"
                 );
+                make_room()?;
                 publish(&item, &destination)?;
-                recycle_verified(source, Some(fingerprint), control.cancel).with_context(|| {
-                    format!(
-                        "Verified copy saved to {}. Check the source before retrying",
-                        destination.display()
-                    )
-                })?;
+                let skipped = skipped.into_inner().unwrap();
+                let incomplete = !skipped.is_empty();
+                if let Some(problems) = control.problems {
+                    problems.lock().unwrap().extend(skipped);
+                }
+                // The original goes only when a complete, checked copy exists and it can be restored.
+                let kept = if incomplete {
+                    Some("some items inside could not be copied".to_owned())
+                } else if !has_recycle_bin(source) {
+                    Some("its drive has no Recycle Bin".to_owned())
+                } else {
+                    (control.set_aside)(source, fingerprint, control.cancel)
+                        .err()
+                        .map(|error| format!("it could not be recycled ({error:#})"))
+                };
+                if let Some(reason) = kept {
+                    let note = format!("Copied and checked. The original stays because {reason}");
+                    ensure!(control.problems.is_some(), "{note}. The copy is {}", destination.display());
+                    control.report(source, folder, note, false);
+                }
                 return Ok(Some((destination, None)));
             }
             control.check()?;
+            make_room()?;
             rename_handle(&source_handle, &destination)?;
             fingerprint
         }
     };
-    // Moving or reverting an entire directory needs a receipt for every descendant.
-    let receipt = (!directory).then(|| Receipt {
+    // Undoing a copied folder would discard later edits inside it. Moving it back is harmless.
+    let receipt = (!directory || transfer == Transfer::Move).then(|| Receipt {
         source: source.to_owned(),
         destination: destination.clone(),
         transfer,
@@ -414,6 +649,28 @@ pub(crate) fn transfer_with_options(
         new_folder: false,
     });
     Ok(Some((destination, receipt)))
+}
+
+/// Puts the contents of one folder into another that has the same name.
+fn merge(source: &Path, target: &Path, transfer: Transfer, control: &TransferControl<'_>) -> Result<()> {
+    let children = fs::read_dir(source)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    let control = TransferControl { expected: None, ..*control };
+    for child in children {
+        let result = transfer_with_options(&child, target, transfer, Conflict::Replace, &control);
+        if let Err(error) = result {
+            if control.problems.is_none() || !control.ready() || drive_lost(&error) {
+                return Err(error);
+            }
+            control.report(&child, target, format!("{error:#}"), true);
+        }
+    }
+    if transfer == Transfer::Move {
+        // Windows refuses this while anything is left inside.
+        let _ = fs::remove_dir(source);
+    }
+    Ok(())
 }
 
 fn find_destination(
@@ -986,6 +1243,63 @@ pub(crate) fn recycle(path: &Path, cancel: &AtomicBool) -> Result<()> {
 }
 
 fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+
+    let folder = path.parent().context("Item has no containing folder")?;
+    let _parents = pin_folders(folder)?;
+    ensure!(
+        has_recycle_bin(folder),
+        "Recycle Bin is available for local fixed drives"
+    );
+    let item = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
+    ensure!(
+        expected
+            .is_none_or(|expected| Identity::read(&item).is_ok_and(|current| current == expected)),
+        "The file changed before it could be recycled"
+    );
+    check(cancel)?;
+    ensure!(
+        !send_to_bin(&[path])?,
+        "Windows could not move the file to the Recycle Bin"
+    );
+    Ok(())
+}
+
+/// Sends many items in groups, and reports each one as it leaves or fails.
+pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    for group in paths.chunks(100) {
+        if !control.ready() {
+            return;
+        }
+        let mut parents = std::collections::HashMap::new();
+        let mut ready = Vec::new();
+        for path in group {
+            let opened = path.parent().context("Item has no containing folder").and_then(|folder| {
+                ensure!(has_recycle_bin(folder), "Recycle Bin is available for local fixed drives");
+                if !parents.contains_key(folder) {
+                    parents.insert(folder, pin_folders(folder)?);
+                }
+                open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)
+            });
+            match opened {
+                Ok(file) => ready.push((path.as_path(), file)),
+                Err(error) => done(path, Err(error)),
+            }
+        }
+        let names: Vec<_> = ready.iter().map(|(path, _)| *path).collect();
+        // One refused item can stop the rest of a group, so what remains is tried on its own.
+        let _ = send_to_bin(&names);
+        drop(ready);
+        for path in names {
+            let gone = path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            done(path, if gone { Ok(()) } else { recycle_verified(path, None, control.cancel) });
+        }
+    }
+}
+
+/// Returns true when Windows stopped before the end.
+fn send_to_bin(paths: &[&Path]) -> Result<bool> {
     use windows::{
         core::PCWSTR,
         Win32::{
@@ -1000,26 +1314,9 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
             },
         },
     };
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, FILE_SHARE_DELETE};
-
-    let folder = path.parent().context("Item has no containing folder")?;
-    let _parents = pin_folders(folder)?;
-    let root = folder
-        .ancestors()
-        .filter(|candidate| candidate.has_root())
-        .last()
-        .context("Drive root unavailable")?;
-    ensure!(
-        unsafe { GetDriveTypeW(wide(root).as_ptr()) } == 3,
-        "Recycle Bin is available for local fixed drives"
-    );
-    let item = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
-    ensure!(
-        expected
-            .is_none_or(|expected| Identity::read(&item).is_ok_and(|current| current == expected)),
-        "The file changed before it could be recycled"
-    );
-    check(cancel)?;
+    if paths.is_empty() {
+        return Ok(false);
+    }
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         struct Apartment;
@@ -1029,8 +1326,6 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
             }
         }
         let _apartment = Apartment;
-        let name = wide(path);
-        let source: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None)?;
         let operation: IFileOperation =
             CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
         operation.SetOperationFlags(
@@ -1041,15 +1336,14 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
                 | FOF_WANTNUKEWARNING
                 | FOFX_EARLYFAILURE,
         )?;
-        operation.DeleteItem(&source, None::<&IFileOperationProgressSink>)?;
-        check(cancel)?;
+        for path in paths {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let source: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None)?;
+            operation.DeleteItem(&source, None::<&IFileOperationProgressSink>)?;
+        }
         operation.PerformOperations()?;
-        ensure!(
-            !operation.GetAnyOperationsAborted()?.as_bool(),
-            "Windows could not move the file to the Recycle Bin"
-        );
+        Ok(operation.GetAnyOperationsAborted()?.as_bool())
     }
-    Ok(())
 }
 
 pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
@@ -1290,10 +1584,8 @@ impl OrganizePlan {
                 break;
             }
             let control = TransferControl {
-                cancel,
-                pause: None,
-                verify: false,
                 expected: Some(identity),
+                ..TransferControl::new(cancel)
             };
             match transfer_with_options(
                 &path,
@@ -1370,4 +1662,114 @@ mod plan_tests {
         receipts[0].toggle().unwrap();
         assert_eq!(fs::read(&second).unwrap(), b"original B");
     }
+
+    /// Stands in for the Recycle Bin, so tests leave the real one alone.
+    fn aside(path: &Path, _: Identity, _: &AtomicBool) -> Result<()> {
+        let mut name = path.file_name().unwrap().to_owned();
+        name.push(".recycled");
+        Ok(fs::rename(path, path.with_file_name(name))?)
+    }
+
+    #[test]
+    fn replacing_merges_folders_and_keeps_every_old_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("from/album"), root.path().join("to"));
+        for (path, text) in [
+            (from.join("day/one.txt"), "new one"),
+            (from.join("two.txt"), "new two"),
+            (to.join("album/day/one.txt"), "old one"),
+            (to.join("album/kept.txt"), "kept"),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let control = TransferControl { set_aside: aside, ..TransferControl::new(&cancel) };
+        transfer_with_options(&from, &to, Transfer::Copy, Conflict::Replace, &control).unwrap();
+        let read = |name: &str| fs::read_to_string(to.join("album").join(name)).unwrap();
+        assert_eq!(read("day/one.txt"), "new one");
+        assert_eq!(read("day/one.txt.recycled"), "old one");
+        assert_eq!((read("two.txt"), read("kept.txt")), ("new two".into(), "kept".into()));
+        // A folder never takes the place of a file.
+        fs::write(root.path().join("from/kept.txt"), "x").unwrap();
+        fs::create_dir(to.join("kept.txt")).unwrap();
+        let wrong = root.path().join("from/kept.txt");
+        assert!(transfer_with_options(&wrong, &to, Transfer::Copy, Conflict::Replace, &control).is_err());
+        // Replacing an item with itself is refused.
+        assert!(transfer_with_options(&from, from.parent().unwrap(), Transfer::Copy, Conflict::Replace, &control).is_err());
+        // A move merges too, and the emptied source folder goes away.
+        transfer_with_options(&from, &to, Transfer::Move, Conflict::Replace, &control).unwrap();
+        assert!(!from.exists());
+        assert_eq!(read("two.txt.recycled"), "new two");
+    }
+
+    #[test]
+    fn a_folder_moves_between_drives_only_when_everything_was_copied() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let here = tempfile::tempdir().unwrap();
+        let there = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        if volume_of(here.path()) == volume_of(there.path()) {
+            println!("Skipped. This test needs two drives");
+            return;
+        }
+        let source = here.path().join("album");
+        fs::create_dir_all(source.join("day")).unwrap();
+        fs::write(source.join("day/one.bin"), vec![3; 600_000]).unwrap();
+        fs::write(source.join("two.bin"), "two").unwrap();
+        let cancel = AtomicBool::new(false);
+        let (progress, problems) = (Progress::default(), Mutex::new(Vec::new()));
+        let control = TransferControl {
+            set_aside: aside,
+            progress: Some(&progress),
+            problems: Some(&problems),
+            ..TransferControl::new(&cancel)
+        };
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(source.join("two.bin")).unwrap();
+        transfer_with_options(&source, there.path(), Transfer::Move, Conflict::Skip, &control).unwrap();
+        assert!(source.join("two.bin").exists(), "An incomplete copy must keep the source");
+        assert_eq!(problems.lock().unwrap().len(), 2);
+        assert_eq!(fs::read(there.path().join("album/day/one.bin")).unwrap(), vec![3; 600_000]);
+        drop(lock);
+        problems.lock().unwrap().clear();
+        transfer_with_options(&source, there.path(), Transfer::Move, Conflict::KeepBoth, &control).unwrap();
+        assert!(problems.lock().unwrap().is_empty());
+        assert!(!source.exists() && here.path().join("album.recycled").exists());
+        assert_eq!(fs::read(there.path().join("album (2)/two.bin")).unwrap(), b"two");
+        assert_eq!(progress.copied.load(Ordering::Relaxed), 1_200_003);
+    }
+
+    #[test]
+    fn long_paths_copy_and_links_are_reported_instead_of_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut deep = PathBuf::from(format!(r"\\?\{}", root.path().display()));
+        deep.push("from");
+        for _ in 0..12 {
+            deep.push("a folder with quite a long name");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.txt"), "deep").unwrap();
+        let (from, to) = (root.path().join("from"), root.path().join("to"));
+        fs::create_dir(&to).unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("private.txt"), "private").unwrap();
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(from.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(linked.status.success());
+        let cancel = AtomicBool::new(false);
+        let problems = Mutex::new(Vec::new());
+        let control = TransferControl { problems: Some(&problems), ..TransferControl::new(&cancel) };
+        transfer_with_options(&from, &to, Transfer::Copy, Conflict::Skip, &control).unwrap();
+        let problems = problems.lock().unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].source.ends_with("link"));
+        assert!(!to.join("from/link").exists());
+        let copied = deep.strip_prefix(format!(r"\\?\{}", root.path().display())).unwrap();
+        assert_eq!(fs::read(PathBuf::from(format!(r"\\?\{}", to.display())).join(copied).join("deep.txt")).unwrap(), b"deep");
+    }
+
 }

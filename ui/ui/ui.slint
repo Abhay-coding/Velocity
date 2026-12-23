@@ -16,6 +16,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
+export { FileDesk, TransferRow } from "files.slint";
 import { RenameField, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -426,8 +427,6 @@ export component SearchBar inherits VelocityWindow {
     in property <string> preview-name <=> shell.preview-name;
     in property <string> action-notice <=> shell.action-notice;
     in property <bool> transfer-busy <=> shell.transfer-busy;
-    in property <bool> transfer-paused <=> shell.transfer-paused;
-    in property <bool> can-pause-transfer <=> shell.can-pause-transfer;
     in-out property <bool> verify-copy <=> shell.verify-copy;
     in property <bool> can-undo-transfer <=> shell.can-undo-transfer;
     in property <bool> can-redo-transfer <=> shell.can-redo-transfer;
@@ -486,7 +485,6 @@ export component SearchBar inherits VelocityWindow {
     callback recycle-selection <=> shell.recycle-selection;
     callback paste-text-file <=> shell.paste-text-file;
     callback cancel-transfer <=> shell.cancel-transfer;
-    callback pause-transfer <=> shell.pause-transfer;
     callback reverse-transfer <=> shell.reverse-transfer;
     callback refresh-transfer-state <=> shell.refresh-transfer-state;
     callback transfer-done <=> shell.transfer-done;

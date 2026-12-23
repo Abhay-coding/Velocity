@@ -38,6 +38,7 @@ mod file_commands;
 mod model;
 mod photos;
 mod places;
+mod queue;
 mod search_menu;
 pub(crate) use places::home_folder;
 mod sessions;
@@ -159,7 +160,6 @@ impl Browser {
         let this = browser.clone();
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
-            this.services.transfers.unpause();
             let mut state = this.state.lock().unwrap();
             if let Some(ui) = weak.upgrade() {
                 save_scroll(&ui, &mut state);

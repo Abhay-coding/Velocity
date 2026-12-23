@@ -1451,8 +1451,12 @@ fn main() -> VelocityResult<()> {
     let downloads_id = downloads.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
-            let _ = slint::invoke_from_event_loop(|| {
-                let _ = slint::quit_event_loop();
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                if ui.global::<FileDesk>().invoke_may_quit() {
+                    let _ = slint::quit_event_loop();
+                } else {
+                    show_window(ui);
+                }
             });
         } else if event.id == show_id {
             let _ = weak.upgrade_in_event_loop(show_window);
@@ -1504,6 +1508,7 @@ fn main() -> VelocityResult<()> {
         )?,
     };
     slint::run_event_loop_until_quit()?;
+    browser.stop_transfers();
     runtime.block_on(provider.shutdown())?;
     hotkey.take();
     if let Some(mut monitor) = monitor.take() {
