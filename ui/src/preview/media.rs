@@ -81,7 +81,7 @@ pub(super) fn avi_frame(bytes: &[u8], cancelled: &AtomicBool) -> Option<Content>
             break;
         }
     }
-    photo(frame?, ImageFormat::Jpeg, cancelled).0.map(|(pixels, _)| Content::Frame(pixels))
+    photo(frame?, ImageFormat::Jpeg, super::IMAGE_PIXELS, cancelled).0.map(|(pixels, _)| Content::Frame(pixels))
 }
 
 fn list<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {

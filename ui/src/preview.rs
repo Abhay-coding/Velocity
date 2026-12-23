@@ -678,11 +678,15 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool, keep: bool)
 fn from_internet(path: &Path) -> bool {
     let mut stream = path.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
-    let mut mark = String::new();
-    File::open(stream).is_ok_and(|file| {
-        let _ = file.take(4096).read_to_string(&mut mark);
-        mark.lines().any(|line| matches!(line.trim(), "ZoneId=3" | "ZoneId=4"))
-    })
+    let mut mark = Vec::new();
+    match File::open(stream) {
+        Ok(file) => {
+            // A marker that cannot be read counts as one from the internet.
+            file.take(4096).read_to_end(&mut mark).is_err()
+                || String::from_utf8_lossy(&mark).lines().any(|line| matches!(line.trim(), "ZoneId=3" | "ZoneId=4"))
+        }
+        Err(error) => error.kind() == io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33)),
+    }
 }
 
 type Facts = Vec<(String, String)>;
@@ -759,7 +763,7 @@ fn read_content(path: &Path, extension: &str, key: &cache::FileKey, metadata: &M
             Err(error) => return details(unavailable_message(&error)),
         };
         let bytes = read_prefix(&mut file, IMAGE_BYTES as usize + 1, cancelled)?;
-        let (decoded, facts) = photo(&bytes, format, cancelled);
+        let (decoded, facts) = photo(&bytes, format, PHOTO_PIXELS, cancelled);
         if let Some((pixels, size)) = decoded {
             return Ok((Content::Picture { pixels, size }, facts));
         }
@@ -842,7 +846,7 @@ fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Res
 pub(crate) fn archive_member(name: &str, bytes: &[u8], cancelled: &AtomicBool) -> Loaded {
     let extension = extension(Path::new(name));
     let content = if let Some(format) = image_format(&extension) {
-        photo(bytes, format, cancelled).0.map(|(pixels, size)| Content::Picture { pixels, size })
+        photo(bytes, format, IMAGE_PIXELS, cancelled).0.map(|(pixels, size)| Content::Picture { pixels, size })
     } else {
         decode_text(bytes, false).map(|(text, clipped)| styled::format(text, clipped, &extension))
     }.unwrap_or(Content::Details("No supported preview for this member.".into()));
@@ -899,12 +903,12 @@ fn decode_image(bytes: &[u8], format: ImageFormat) -> Option<RgbaImage> {
 type Photo = (Pixels, (u32, u32));
 
 /// Decodes a photo upright. Camera details survive even when the photo is too large.
-fn photo(bytes: &[u8], format: ImageFormat, cancelled: &AtomicBool) -> (Option<Photo>, Facts) {
+fn photo(bytes: &[u8], format: ImageFormat, most: u64, cancelled: &AtomicBool) -> (Option<Photo>, Facts) {
     let Some(mut decoder) = decoder(bytes, format) else { return (None, Vec::new()) };
     let facts = decoder.exif_metadata().ok().flatten().map(|data| exif::facts(&data)).unwrap_or_default();
     let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > PHOTO_PIXELS || cancelled.load(Ordering::Acquire) {
+    if u64::from(width) * u64::from(height) > most || cancelled.load(Ordering::Acquire) {
         return (None, facts);
     }
     let Ok(mut image) = DynamicImage::from_decoder(decoder) else { return (None, facts) };
@@ -934,6 +938,29 @@ mod tests {
         let tables = Arc::new(vec![table(true), table(false)]);
         assert_eq!(Rows(tables.clone(), 0).row_count(), 1);
         assert_eq!(Rows(tables, 1).row_count(), 2);
+    }
+
+    #[test]
+    fn photos_inside_archives_have_no_smaller_limit() {
+        let mut bytes = Cursor::new(Vec::new());
+        image::GrayImage::new(4000, 3000).write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let loaded = archive_member("photo.png", bytes.get_ref(), &AtomicBool::new(false));
+        assert!(matches!(loaded.content, Content::Picture { size: (4000, 3000), .. }));
+    }
+
+    #[test]
+    fn unusual_internet_markers_still_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.docx");
+        fs::write(&path, b"x").unwrap();
+        assert!(!from_internet(&path));
+        let mark = |bytes: &[u8]| fs::write(dir.path().join("report.docx:Zone.Identifier"), bytes).unwrap();
+        mark(b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/caf\xe9");
+        assert!(from_internet(&path));
+        mark(&[b"[ZoneTransfer]\nZoneId=3\nHostUrl=".as_slice(), "é".repeat(4000).as_bytes()].concat());
+        assert!(from_internet(&path));
+        mark(b"[ZoneTransfer]\r\nZoneId=1");
+        assert!(!from_internet(&path));
     }
 
     #[test]
