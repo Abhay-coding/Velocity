@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     commands::{self, Action, Commands, Context, Target},
-    open_path, shell_open, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
+    open_path, shell_open, FileCommand, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
@@ -53,6 +53,7 @@ mod sessions;
 mod sizes;
 mod tags;
 pub(crate) use tags::moved;
+mod toolbar;
 mod thumbnails;
 mod transfers;
 use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
@@ -181,8 +182,12 @@ impl Browser {
         browser.wire_questions(ui);
         browser.wire_places(ui);
         browser.wire_tags(ui);
+        browser.wire_toolbar(ui);
         // The primary window routes commands and close requests for both views in main.
         if detached.is_none() {
+            // The listener lives as long as the window it repaints.
+            let this = browser.clone();
+            browser.commands.on_change(move || this.each_window(|ui| this.paint_toolbar(ui)));
             return browser;
         }
         browser.wire_commands(ui);
@@ -929,6 +934,7 @@ impl Browser {
                     true
                 });
             }
+            Target::Action(action) if !ui.get_browsing() && action.on_results(ui) => {}
             Target::Action(action) => match action {
                 Action::Terminal | Action::PowerShell | Action::Notepad => {
                     let target = {
@@ -967,6 +973,30 @@ impl Browser {
                 Action::Reveal => ui.invoke_show_other(),
                 Action::FolderSize => self.measure_folder(ui),
                 Action::FindCopies => self.find_copies(ui),
+                Action::Cut => ui.invoke_file_command(FileCommand::Cut),
+                Action::Copy => ui.invoke_file_command(FileCommand::Copy),
+                Action::Paste => ui.invoke_file_command(FileCommand::Paste),
+                Action::Rename => ui.invoke_file_command(FileCommand::Rename),
+                Action::Delete => ui.invoke_file_command(FileCommand::Delete),
+                Action::NewFolder => ui.invoke_file_command(FileCommand::NewFolder),
+                Action::Undo => ui.invoke_file_command(FileCommand::Undo),
+                Action::Redo => ui.invoke_file_command(FileCommand::Redo),
+                Action::SelectAll => ui.invoke_file_command(FileCommand::SelectAll),
+                Action::Refresh => ui.invoke_refresh(),
+                Action::Back => ui.invoke_go_back(),
+                Action::Forward => ui.invoke_go_forward(),
+                Action::Up => ui.invoke_go_up(),
+                Action::Places => ui.invoke_toggle_places(),
+                Action::Toolbar => ui.global::<crate::BarDesk>().invoke_customize(),
+                // The closing command list gives the focus back to the files first.
+                Action::Address | Action::Filter => {
+                    let weak = ui.as_weak();
+                    slint::Timer::single_shot(Duration::ZERO, move || match weak.upgrade() {
+                        Some(ui) if action == Action::Address => ui.invoke_edit_address(),
+                        Some(ui) => ui.invoke_focus_filter(),
+                        None => {}
+                    });
+                }
                 Action::Tags => self.edit_tags(ui, self.selected_files()),
                 Action::Favorite => {
                     if let Some(path) = self.favorite_target() {

@@ -18,6 +18,8 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 export { FileDesk, TransferRow } from "files.slint";
+import { BarDesk, BarSheet } from "toolbar.slint";
+export { BarDesk, BarItem } from "toolbar.slint";
 import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
 export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
@@ -525,6 +527,9 @@ export component SearchBar inherits VelocityWindow {
     public function show-address(value: string) { shell.show-address(value); }
     public function show-workspaces() { shell.show-workspaces(); }
     public function close-address() { shell.close-address(); }
+    public function edit-address() { shell.edit-address(); }
+    public function focus-filter() { shell.focus-filter(); }
+    public function toggle-places() { shell.toggle-places(); }
     public function resize-places(size: float) { shell.resize-places(size); }
     out property <length> places-visible-width <=> shell.places-visible-width;
     public function reveal-tab(index: int) { shell.reveal-tab(index); }
@@ -822,16 +827,6 @@ export component SearchBar inherits VelocityWindow {
 
     function result-key(event: KeyEvent) -> EventResult {
         if command-key(event, false) { return accept; }
-        if has-selection && !preview-open && !event.modifiers.alt && !event.modifiers.shift {
-            if event.modifiers.control {
-                if event.text == "c" || event.text == "C" { result-command(FileCommand.copy); return accept; }
-                if event.text == "x" || event.text == "X" { result-command(FileCommand.cut); return accept; }
-                if event.text == "z" || event.text == "Z" { result-command(FileCommand.undo); return accept; }
-            } else {
-                if event.text == Key.F2 { result-command(FileCommand.rename); return accept; }
-                if event.text == Key.Delete { result-command(FileCommand.delete); return accept; }
-            }
-        }
         if event.text == Key.Escape {
             if preview-open { close-preview(); }
             else { escape-pressed(); }
@@ -2267,6 +2262,10 @@ export component SearchBar inherits VelocityWindow {
         }
     }
     if PlaceDesk.menu >= 0: PlaceMenu {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if BarDesk.open: BarSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }

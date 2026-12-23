@@ -7,6 +7,7 @@ import { FileCommand, FileIcon } from "file-menu.slint";
 import { BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
 import { Dots, PlaceDesk } from "tags.slint";
+import { BarDesk } from "toolbar.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
@@ -369,20 +370,11 @@ component PanePanel inherits Rectangle {
                     if event.text == Key.End { move-selection(pane.rows.length - 1, range, keep); return accept; }
                     if event.text == Key.PageDown { move-selection(pane.selected + page-rows, range, keep); return accept; }
                     if event.text == Key.PageUp { move-selection(pane.selected - page-rows, range, keep); return accept; }
-                    if event.text == Key.Delete && !range && !keep { command(FileCommand.delete); return accept; }
                     if event.text == Key.Backspace && !range && !keep { back(); return accept; }
                 }
                 if pictures && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
                     if event.text == "+" || event.text == "=" { resize-tiles(pane.view.tile + 24); return accept; }
                     if event.text == "-" { resize-tiles(pane.view.tile - 24); return accept; }
-                }
-                if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta {
-                    if event.text == "c" || event.text == "C" { command(FileCommand.copy); return accept; }
-                    if event.text == "x" || event.text == "X" { command(FileCommand.cut); return accept; }
-                    if event.text == "v" || event.text == "V" { command(FileCommand.paste); return accept; }
-                    if event.text == "z" || event.text == "Z" { command(FileCommand.undo); return accept; }
-                    if event.text == "y" || event.text == "Y" { command(FileCommand.redo); return accept; }
-                    if event.text == "a" || event.text == "A" { command(FileCommand.select-all); return accept; }
                 }
                 if event.text == Key.Return && pane.selected >= 0 { open(pane.selected); return accept; }
                 if event.text == Key.Escape && quick-shown { quick-look(false); return accept; }
@@ -809,17 +801,21 @@ export component WorkspaceShell inherits Rectangle {
     public function close-address() { editing-address = false; }
     public function resize-places(size: float) { places-width = clamp(size * 1px, 115px, 260px); }
     out property <length> places-visible-width: rail.width;
-    function toggle-places() {
+    public function toggle-places() {
         let expand = !places-wide;
         expand-places-when-narrow = expand && stacked;
         places-expanded = expand;
     }
     public function reveal-row(slot: int, index: int) { if slot == 1 { right.reveal(index); } else { left.reveal(index); } }
-    function bar-command(command: FileCommand) { close-menus(); focus-list(); file-command(command); }
+    // Where a menu below the toolbar starts, and how wide its button is.
+    property <length> bar-menu-x;
+    property <length> bar-menu-width;
+    function bar-run(id: string) { close-menus(); focus-list(); BarDesk.run(id); }
     function close-menus() { tab-menu = false; workspace-menu = false; view-menu = false; sort-menu = false; }
-    function edit-address() { editing-address = true; address.focus(); address.select-all(); }
+    public function focus-filter() { if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
+    public function edit-address() { editing-address = true; address.focus(); address.select-all(); }
     function remember-command-focus() {
-        command-origin = renaming ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused) ? 2 : 0;
+        command-origin = renaming || PlaceDesk.renaming >= 0 ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused) ? 2 : 0;
     }
     function show-commands(mode: int) { close-menus(); remember-command-focus(); CommandState.show(mode); }
     public function reveal-tab(index: int) {
@@ -932,11 +928,11 @@ export component WorkspaceShell inherits Rectangle {
             if event.text == Key.Escape && menu-open {
                 if tab-menu { tabs-button.focus-button(); }
                 else if workspace-menu { workspaces-button.focus-button(); }
-                else if sort-menu { sort-button.focus-button(); }
-                else { view-button.focus-button(); }
+                else { focus-list(); }
                 close-menus(); return accept;
             }
-            if !commands-open && !event.modifiers.meta {
+            // The question about deleting names what is selected now, so nothing may change that meanwhile.
+            if !commands-open && !confirm-recycle && !event.modifiers.meta {
                 remember-command-focus();
                 if CommandState.key-input(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, command-origin != 0) {
                     if commands-open { close-menus(); }
@@ -944,24 +940,8 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
-            if event.modifiers.control && (event.text == "l" || event.text == "L") {
-                edit-address(); return accept;
-            }
-            if event.modifiers.control && (event.text == "f" || event.text == "F") {
-                if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); }
-                return accept;
-            }
-            if event.modifiers.alt && event.text == Key.LeftArrow { go-back(); return accept; }
-            if event.modifiers.alt && event.text == Key.RightArrow { go-forward(); return accept; }
-            if event.modifiers.alt && event.text == Key.UpArrow { go-up(); return accept; }
-            if event.text == Key.F5 { refresh(); return accept; }
-            if command-origin == 0 && event.text == Key.F2 { file-command(FileCommand.rename); return accept; }
-            if command-origin == 0 && event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "n" || event.text == "N") {
-                file-command(FileCommand.new-folder); return accept;
-            }
             if event.text == Key.Escape && confirm-recycle { confirm-recycle = false; focus-list(); return accept; }
             if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
-            if event.text == Key.F9 { toggle-places(); return accept; }
             return reject;
         }
 
@@ -1101,53 +1081,48 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             command-bar := Rectangle {
-                property <bool> icons-only: self.width < 720px * Theme.text-scale;
+                property <bool> icons-only: self.width < (BarDesk.wide + 46) * 1px * Theme.text-scale;
+                // Every icon is as wide as the next one, so the number that fits is known.
+                property <int> fits: icons-only ? max(1, floor((self.width - (self.width > 520px ? 130px : 50px) * Theme.text-scale) / 31px)) : 1000;
                 property <bool> chosen: selected-row >= 0 && !current.computer;
                 property <bool> in-folder: location != "" && !current.computer && !current.indexed;
                 height: max(36px, 32px * Theme.text-scale);
                 background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim;
                 accessible-role: groupbox; accessible-label: "File commands";
+                TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { close-menus(); BarDesk.customize(); } } }
                 HorizontalLayout {
                     padding: 3px; padding-left: 5px; padding-right: 5px; spacing: 3px;
+                    for item[index] in BarDesk.items: HorizontalLayout {
+                        horizontal-stretch: item.kind == 2 ? 1 : 0;
+                        property <bool> shown: index < command-bar.fits;
+                        if shown && item.kind == 1: BarDivider { }
+                        if shown && item.kind == 2: Rectangle { horizontal-stretch: 1; }
+                        if shown && item.kind == 0 && (item.id != "reveal" || split) && (item.id != "preview" || preview-enabled): Button {
+                            text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint;
+                            quiet: true; compact: true; glyph: FileIcon.path(item.icon);
+                            glyph-color: item.id == "new_folder" ? Theme.accent : Theme.icon;
+                            hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
+                            active: item.id == "preview" && preview-shown;
+                            enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder)) && !(item.waits && FileDesk.job-running);
+                            clicked => { bar-run(item.id); }
+                            context(x, y) => { close-menus(); BarDesk.customize(); }
+                        }
+                        if shown && item.kind >= 3: Button {
+                            text: item.label; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true;
+                            glyph: FileIcon.path(item.icon); hide-caption: command-bar.icons-only;
+                            clicked => {
+                                let show = item.kind == 3 ? !sort-menu : !view-menu;
+                                close-menus();
+                                bar-menu-x = self.absolute-position.x; bar-menu-width = self.width;
+                                if item.kind == 3 { sort-menu = show; } else { view-menu = show; }
+                            }
+                            context(x, y) => { close-menus(); BarDesk.customize(); }
+                        }
+                    }
+                    if !BarDesk.spaced || command-bar.fits < BarDesk.items.length: Rectangle { horizontal-stretch: 1; }
                     Button {
-                        text: "New folder"; accessible-name: "New folder, Control Shift N"; quiet: true; compact: true;
-                        glyph: FileIcon.path("new-folder"); glyph-color: Theme.accent; hide-caption: command-bar.width < 520px * Theme.text-scale;
-                        enabled: command-bar.in-folder && !FileDesk.job-running;
-                        clicked => { bar-command(FileCommand.new-folder); }
-                    }
-                    BarDivider { }
-                    Button { text: "Cut"; accessible-name: "Cut, Control X"; glyph: FileIcon.path("cut"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.cut); } }
-                    Button { text: "Copy"; accessible-name: "Copy, Control C"; glyph: FileIcon.path("copy"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.copy); } }
-                    Button { text: "Paste"; accessible-name: "Paste, Control V"; glyph: FileIcon.path("paste"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.in-folder; clicked => { bar-command(FileCommand.paste); } }
-                    Button { text: "Rename"; accessible-name: "Rename, F2"; glyph: FileIcon.path("rename"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen && !FileDesk.job-running; clicked => { bar-command(FileCommand.rename); } }
-                    Button { text: "Delete"; accessible-name: "Delete, Del"; glyph: FileIcon.path("delete"); hide-caption: true; quiet: true; compact: true; enabled: command-bar.chosen; clicked => { bar-command(FileCommand.delete); } }
-                    BarDivider { }
-                    sort-button := Button {
-                        text: "Sort"; filter: true; active: sort-menu; compact: true; hide-caption: command-bar.icons-only;
-                        glyph: FileIcon.path("sort");
-                        clicked => { let show = !sort-menu; close-menus(); sort-menu = show; }
-                    }
-                    view-button := Button {
-                        text: "View"; filter: true; active: view-menu; compact: true;
-                        glyph: "M 2 3 H 14 V 5 H 2 Z M 2 8 H 14 M 2 11 H 14 M 2 14 H 14";
-                        hide-caption: command-bar.icons-only;
-                        clicked => { let show = !view-menu; close-menus(); view-menu = show; }
-                    }
-                    Button {
-                        text: split ? "Unsplit" : "Split"; compact: true; quiet: true;
-                        glyph: "M 1 3 H 15 V 13 H 1 Z M 8 3 V 13"; hide-caption: command-bar.icons-only;
-                        clicked => { toggle-split(); }
-                    }
-                    if split: Button {
-                        text: "Reveal"; accessible-name: "Show in other pane"; quiet: true; compact: true;
-                        enabled: selected-row >= 0; clicked => { show-other(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if preview-enabled: Button {
-                        text: "Preview"; accessible-name: "Preview, Alt P";
-                        quiet: true; compact: true; active: preview-shown; hide-caption: command-bar.icons-only;
-                        glyph: "M 1 2 H 15 V 14 H 1 Z M 10 2 V 14 M 12 5 H 13 M 12 8 H 13";
-                        clicked => { close-menus(); toggle-preview(); }
+                        text: "Customize toolbar"; quiet: true; compact: true; hide-caption: true;
+                        glyph: "M 3 8 H 3.1 M 8 8 H 8.1 M 13 8 H 13.1"; clicked => { close-menus(); BarDesk.customize(); }
                     }
                 }
             }
@@ -1479,8 +1454,8 @@ export component WorkspaceShell inherits Rectangle {
             }
         }
         if sort-menu: WorkspaceMenu {
-            x: min(keyboard.width - self.width - 8px, sort-button.absolute-position.x - sidebar-space);
-            y: sort-button.absolute-position.y - header-height + sort-button.height + 4px;
+            x: min(keyboard.width - self.width - 8px, bar-menu-x - sidebar-space);
+            y: command-bar.absolute-position.y - header-height + command-bar.height + 1px;
             width: max(190px, 168px * Theme.text-scale);
             height: 5 * max(28px, 24px * Theme.text-scale) + 21px;
             VerticalLayout {
@@ -1496,8 +1471,8 @@ export component WorkspaceShell inherits Rectangle {
             }
         }
         if view-menu: WorkspaceMenu {
-            x: min(keyboard.width - self.width - 8px, view-button.absolute-position.x - sidebar-space + view-button.width - self.width);
-            y: view-button.absolute-position.y - header-height + view-button.height + 4px;
+            x: clamp(bar-menu-x - sidebar-space + bar-menu-width - self.width, 8px, max(8px, keyboard.width - self.width - 8px));
+            y: command-bar.absolute-position.y - header-height + command-bar.height + 1px;
             width: min(keyboard.width - 16px, max(330px, 280px * Theme.text-scale));
             height: min(keyboard.height - self.y - 8px, view-body.preferred-height);
             view-body := VerticalLayout {
