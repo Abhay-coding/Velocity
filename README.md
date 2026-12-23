@@ -27,7 +27,7 @@
 </p>
 
 > [!NOTE]
-> **New in 0.8.0:** type what you remember, such as `PDFs in Downloads from last week`, and find files despite typos, by the words inside them or by meaning. It also adds Quick Look, previews without Microsoft Office, a transfer queue, batch rename, file tags and a Recycle Bin you can restore from. Search is much faster on large indexes.
+> **New in 0.8:** type what you remember, such as `PDFs in Downloads from last week`, and find files despite typos, by the words inside them or by meaning. It also adds Quick Look, previews without Microsoft Office, a transfer queue, batch rename, file tags and a Recycle Bin you can restore from. Search is much faster on large indexes.
 >
 > The download button gives you the latest [published release](https://github.com/Abhay-coding/Velocity/releases/latest).
 
