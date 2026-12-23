@@ -140,10 +140,11 @@ enum Content {
 }
 
 impl Loaded {
-    pub(crate) fn thumbnail(self) -> Option<RgbaImage> {
-        let Content::Picture { pixels, .. } = self.content else { return None };
-        let image = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())?;
-        Some(DynamicImage::ImageRgba8(image).thumbnail(192, 136).into_rgba8())
+    pub(crate) fn thumbnail(self, edge: u32) -> Option<RgbaImage> {
+        let (Content::Picture { pixels, .. } | Content::Frame(pixels) | Content::Cover(pixels, _) | Content::Media { cover: Some(pixels), .. }) = self.content else {
+            return None;
+        };
+        shrink(&pixels, edge)
     }
 
     fn details(message: impl Into<String>, metadata: Option<&Metadata>) -> Self {
@@ -556,9 +557,41 @@ pub(crate) fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Optio
     load_with(path, max_bytes, cancelled, true)
 }
 
+fn shrink(pixels: &Pixels, edge: u32) -> Option<RgbaImage> {
+    let image = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())?;
+    if image.width().max(image.height()) <= edge {
+        return Some(image);
+    }
+    Some(DynamicImage::ImageRgba8(image).thumbnail(edge, edge).into_rgba8())
+}
+
+fn is_paged(extension: &str) -> bool {
+    matches!(extension, "pdf" | "pptx" | "pptm" | "ppsx")
+}
+
+pub(crate) fn has_thumbnail(path: &Path) -> bool {
+    let extension = extension(path);
+    is_paged(&extension)
+        || is_video(&extension)
+        || image_format(&extension).is_some()
+        || matches!(extension.as_str(), "gif" | "tif" | "tiff" | "ico" | "heic" | "heif" | "avif")
+}
+
 /// Thumbnails skip the shared cache, so a folder of photos cannot push out open documents.
-pub(crate) fn load_thumbnail(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<RgbaImage> {
-    load_with(path, max_bytes, cancelled, false)?.thumbnail()
+pub(crate) fn load_thumbnail(path: &Path, max_bytes: u64, edge: u32, cancelled: &AtomicBool) -> Option<RgbaImage> {
+    if is_paged(&extension(path)) {
+        if cancelled.load(Ordering::Acquire) || !can_read_local(path) {
+            return None;
+        }
+        let blocked = path.ancestors().any(|part| {
+            fs::symlink_metadata(part).map_or(true, |data| attributes_block_preview(data.file_attributes()))
+        });
+        if blocked || open_checked(path).is_err() {
+            return None;
+        }
+        return shrink(&pages::cover(path, edge, cancelled)?, edge);
+    }
+    load_with(path, max_bytes, cancelled, false)?.thumbnail(edge)
 }
 
 fn load_with(path: &Path, max_bytes: u64, cancelled: &AtomicBool, keep: bool) -> Option<Loaded> {

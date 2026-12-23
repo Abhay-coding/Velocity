@@ -54,6 +54,25 @@ pub(super) enum ViewMode {
     Grid,
     Compact,
     Columns,
+    Thumbnails,
+}
+
+impl ViewMode {
+    pub fn number(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_number(number: i32) -> Self {
+        [Self::Details, Self::Grid, Self::Compact, Self::Columns, Self::Thumbnails]
+            .into_iter()
+            .find(|mode| mode.number() == number)
+            .unwrap_or_default()
+    }
+
+    /// Items stand side by side and may show a picture.
+    pub fn tiled(self) -> bool {
+        matches!(self, Self::Grid | Self::Thumbnails)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,7 +94,12 @@ pub(super) struct ViewSettings {
     pub date: bool,
     pub size: bool,
     pub kind: bool,
+    /// Width of a thumbnail before Windows scaling.
+    pub tile: u32,
+    pub folder_sizes: bool,
 }
+
+pub(super) const TILE_RANGE: std::ops::RangeInclusive<u32> = 96..=320;
 
 impl Default for ViewSettings {
     fn default() -> Self {
@@ -86,6 +110,8 @@ impl Default for ViewSettings {
             date: true,
             size: true,
             kind: true,
+            tile: 168,
+            folder_sizes: false,
         }
     }
 }

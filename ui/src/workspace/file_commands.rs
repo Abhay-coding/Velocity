@@ -46,6 +46,7 @@ impl Browser {
         ui.on_show_arrival(move |slot| {
             if let Some(ui) = weak.upgrade() {
                 this.show_arrival(&ui, slot as usize);
+                this.measure_pane(&ui, slot as usize);
             }
         });
         let this = self.clone();

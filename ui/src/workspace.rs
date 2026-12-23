@@ -45,6 +45,7 @@ mod recycle_bin;
 mod search_menu;
 pub(crate) use places::home_folder;
 mod sessions;
+mod sizes;
 mod thumbnails;
 mod transfers;
 use model::{Location, Pane, ReadRequest, SortBy, TabSnapshot, ViewMode, Workspace};
@@ -88,6 +89,7 @@ pub(crate) struct Browser {
     dock: dock::Dock,
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
+    sizes: sizes::Sizes,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
     renaming: Arc<Mutex<Option<PathBuf>>>,
     asking: Rc<RefCell<Option<Answer>>>,
@@ -136,6 +138,7 @@ impl Browser {
             state: Arc::default(),
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            sizes: Default::default(),
             review_plan: Arc::default(),
             renaming: Arc::default(),
             asking: Rc::default(),
@@ -361,6 +364,7 @@ impl Browser {
         for request in requests {
             self.load(ui, request);
         }
+        (0..2).for_each(|slot| self.measure_pane(ui, slot));
     }
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
@@ -612,15 +616,21 @@ impl Browser {
             this.open_place(&ui, index as usize);
         });
         handle!(on_change_view, |this, ui, setting, value| {
+            // A new thumbnail size only changes the layout. The files stay as they are.
+            if setting == 6 {
+                let mut state = this.state.lock().unwrap();
+                if let Some(tab) = state.active_mut() {
+                    let slot = tab.active;
+                    let size = value.clamp(*model::TILE_RANGE.start() as i32, *model::TILE_RANGE.end() as i32);
+                    tab.active_mut().layout.tile = size as u32;
+                    paint_pane(&ui, tab.active(), slot, false);
+                }
+                return;
+            }
             this.navigate(&ui, |pane| {
                 match setting {
                     0 => {
-                        pane.layout.mode = match value {
-                            1 => ViewMode::Grid,
-                            2 => ViewMode::Compact,
-                            3 => ViewMode::Columns,
-                            _ => ViewMode::Details,
-                        };
+                        pane.layout.mode = ViewMode::from_number(value);
                         pane.set_scroll(0.);
                     }
                     1 => {
@@ -641,6 +651,7 @@ impl Browser {
                     3 => pane.layout.date = value != 0,
                     4 => pane.layout.size = value != 0,
                     5 => pane.layout.kind = value != 0,
+                    7 => pane.layout.folder_sizes = value != 0,
                     _ => return false,
                 }
                 true
@@ -819,42 +830,30 @@ impl Browser {
         let Some(pane) = tab
             .panes
             .get(slot)
-            .filter(|pane| pane.layout.mode == ViewMode::Grid && (slot == 0 || tab.split))
+            .filter(|pane| pane.layout.mode.tiled() && (slot == 0 || tab.split))
         else {
             return;
         };
         if pane_ui.revision != revision(pane) {
             return;
         }
+        let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
+        let edge = thumbnails::edge_for(width as f32 * ui.window().scale_factor() * ui.global::<Theme>().get_text_scale());
+        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge);
+        // The next screen follows the visible one, so slow scrolling finds its pictures ready.
         let files = pane
             .entries
             .iter()
             .enumerate()
             .skip(first)
-            .take(end - first)
-            .filter_map(|(index, entry)| {
-                if entry.row.folder
-                    || entry.shell
-                    || pane_ui
-                        .thumbnails
-                        .row_data(index)
-                        .is_some_and(|image| image.size().width > 0)
-                {
-                    return None;
-                }
-                let extension = entry.path.extension()?.to_str()?.to_ascii_lowercase();
-                matches!(extension.as_str(), "png" | "jpeg" | "jpg" | "bmp" | "webp")
-                    .then(|| (index, entry.path.clone()))
+            .take((end - first) * 2)
+            .filter(|(index, entry)| {
+                !entry.row.folder && !entry.shell && !ready.contains(index) && crate::preview::has_thumbnail(&entry.path)
             })
+            .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
-        self.thumbnails.load(
-            ui,
-            slot,
-            pane_ui.revision,
-            files,
-            token,
-            &self.services.runtime,
-        );
+        let wanted = thumbnails::Wanted { slot, revision: pane_ui.revision, files, edge, visible: (first, end) };
+        self.thumbnails.load(ui, wanted, token, &self.services.runtime);
     }
 
     fn wire_commands(&self, ui: &WorkspaceWindow) {
@@ -1381,7 +1380,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         )
     };
     let revision = revision(pane);
-    let images = if pane.layout.mode != ViewMode::Grid {
+    let images = if !pane.layout.mode.tiled() {
         ModelRc::default()
     } else if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
     {
@@ -1408,12 +1407,9 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         revision,
         thumbnails: images,
         view: FolderView {
-            mode: match pane.layout.mode {
-                ViewMode::Details => 0,
-                ViewMode::Grid => 1,
-                ViewMode::Compact => 2,
-                ViewMode::Columns => 3,
-            },
+            mode: pane.layout.mode.number(),
+            tile: pane.layout.tile as i32,
+            folder_sizes: pane.layout.folder_sizes,
             sort: match pane.layout.sort {
                 SortBy::Name => 0,
                 SortBy::Modified => 1,

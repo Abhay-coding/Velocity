@@ -4,7 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, LogicalSize, Model, Weak};
+use slint::{
+    platform::{PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalSize, Model, Weak,
+};
 use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
@@ -41,6 +44,21 @@ impl Tour<'_> {
         .await?
         .then_some(())
         .ok_or_else(|| failure(&format!("Could not capture {name}")))
+    }
+
+    /// A real click, for menus that only the pointer opens.
+    async fn click(&self, x: f32, y: f32) -> VelocityResult<()> {
+        on_ui(self.ui, move |ui| {
+            let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                let _ = ui.window().dispatch_event_with_result(event);
+            }
+        })
+        .await
     }
 
     async fn go(&self, folder: PathBuf) -> VelocityResult<()> {
@@ -192,6 +210,53 @@ impl Tour<'_> {
         }
         Ok(())
     }
+
+    async fn views(&self) -> VelocityResult<()> {
+        let photos = self.root.join("Photos");
+        for (name, bytes) in [("Raw files/Camera one", 5_000_000), ("Raw files/Camera two", 3_000_000), ("Edited", 1_500_000)] {
+            std::fs::create_dir_all(photos.join(name))?;
+            std::fs::write(photos.join(name).join("data.bin"), vec![1u8; bytes])?;
+        }
+        std::fs::create_dir_all(photos.join("Empty"))?;
+        self.go(photos.clone()).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 4)).await?;
+        ui_wait(self.ui, "pictures", |ui| ui.get_first().thumbnails.iter().filter(|picture| picture.size().width > 0).count() >= 12).await?;
+        self.shot("thumbnails").await?;
+        let revision = on_ui(self.ui, |ui| ui.get_first().revision).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 300)).await?;
+        sleep(Duration::from_secs(2)).await;
+        let (kept, tile) = on_ui(self.ui, |ui| (ui.get_first().revision, ui.get_first().view.tile)).await?;
+        ensure(kept == revision && tile == 300, "A new thumbnail size read the folder again")?;
+        self.click(615., 119.).await?;
+        self.shot("thumbnails-large").await?;
+        self.click(615., 119.).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 5000)).await?;
+        ensure(on_ui(self.ui, |ui| ui.get_first().view.tile).await? == 320, "The size has no upper limit")?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 112)).await?;
+        ui_wait(self.ui, "a picture for all 22 photos and documents", |ui| {
+            ui.get_first().thumbnails.iter().filter(|picture| picture.size().width > 0).count() == 22
+        })
+        .await?;
+        self.shot("thumbnails-small").await?;
+        for (mode, name) in [(1, "grid"), (2, "list")] {
+            on_ui(self.ui, move |ui| ui.invoke_change_view(0, mode)).await?;
+            ui_wait(self.ui, "the view", move |ui| ui.get_first().view.mode == mode && !ui.get_first().loading).await?;
+            sleep(Duration::from_secs(2)).await;
+            self.shot(&format!("view-{name}")).await?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 0)).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(7, 1)).await?;
+        ui_wait(self.ui, "folder sizes", |ui| {
+            ui.get_first().rows.iter().any(|row| row.name == "Raw files" && row.size == crate::format_bytes(8_000_000).as_str())
+        })
+        .await?;
+        self.shot("folder-sizes").await?;
+        self.click(615., 119.).await?;
+        self.shot("view-menu").await?;
+        self.click(615., 119.).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(7, 0)).await?;
+        Ok(())
+    }
 }
 
 pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
@@ -218,5 +283,6 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     }
     stage!(dragging);
     stage!(recycle_bin);
+    stage!(views);
     Ok(())
 }

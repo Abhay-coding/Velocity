@@ -221,7 +221,7 @@ async fn verify_document(search: &Weak<SearchBar>, folder: &Path) -> VelocityRes
             2 * 1024 * 1024,
             &std::sync::atomic::AtomicBool::new(false),
         )
-        .is_some_and(|preview| preview.thumbnail().is_some())
+        .is_some_and(|preview| preview.thumbnail(192).is_some())
     })
     .await
     .map_err(|error| failure(&error.to_string()))?;
