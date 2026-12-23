@@ -62,7 +62,8 @@ The location button limits a search to the folder that is open, or to any of the
 
 This is off until you choose a folder. Open **Filters → Text inside files** and select **Choose a folder**. Velocity then reads documents in that folder in the background, at low priority, and follows changes.
 
-- **What is read:** plain text, Markdown, CSV, code and settings files up to 4 MB, and DOCX, XLSX, PPTX, ODT and ODS files up to 32 MB. PDFs are not read. Files that exist only in the cloud are skipped, because reading them would download them.
+- **What is read:** plain text, Markdown, CSV, code and settings files up to 4 MB, DOCX, XLSX, PPTX, ODT and ODS files up to 32 MB, and PDFs up to 256 MB. Files that exist only in the cloud are skipped, because reading them would download them.
+- **PDFs:** the PDF reader built into Windows does the work, in a separate process that cannot start programs, so a damaged file cannot stop Velocity. Results show the page. Scanned pages without text, and PDFs that need a password, cannot be searched. Some PDFs store headings without spaces between the words, and those headings may not be found. Reading stops after 10 seconds or 2 MB of text in one PDF, and the part read until then is searchable.
 - **Matches:** files that contain all the words in that order. The last word may be unfinished. Results show the matching line.
 - **Memory:** the index stops growing at 192 MB and says so.
 - **Turning it off:** **Turn off** stops the work and deletes the stored index at once. A folder you remove is dropped from the index as well.
@@ -71,11 +72,12 @@ This is off until you choose a folder. Open **Filters → Text inside files** an
 
 **By meaning** also finds files that say the same thing in other words. A search for “car repair” finds “The automobile was fixed by the mechanic”. It is off until you select it next to the folder controls.
 
-- **Order:** files that contain your words come first, then up to 50 similar files with the closest first. Ordering by name or size mixes them. Similar files show **Similar, line …** with the nearest line.
+- **Your words count too:** files with several of your words rank higher, in any order and with other endings, so “repairs invoice” finds “Invoice for the repair”. This also works for names and other languages.
+- **Order:** files that contain the exact phrase come first, then up to 50 similar files with the closest first. Ordering by name or size mixes them. Similar files show **Similar, line …** or **Similar, page …** with the nearest text.
 - **Any PC:** it uses a 3.8 MB table inside the app and an ordinary processor. There is no model to download, no graphics card is used and nothing leaves the PC.
 - **Size:** each file adds up to 1 KB to the index, within the same 192 MB limit.
 - **Turning it off:** selecting it again deletes what it stored and keeps the word index.
-- **Limits:** it understands English. It compares the main subject, so it can show files that are only loosely related, and it does not follow “not” or the order of words. Long files are compared by their name, their opening and up to seven larger sections.
+- **Limits:** it understands other wordings in English only. It compares the main subject, so it can show files that are only loosely related, and it does not follow “not” or the order of words. Long files are compared by their name, their opening and up to seven larger sections.
 
 The index is stored in `%LOCALAPPDATA%\Velocity\content`. It contains words from your documents and is not encrypted.
 

@@ -119,6 +119,26 @@ The texts are short and were written for this test. Real documents are longer an
 
 At 100,000 files with every passage in use, meaning takes 85.8 MB. The table adds 3.8 MB to the app. No graphics card is used.
 
+### Words and meaning together
+
+Files with several words of a request, in any order, now rank higher. Forty reworded requests and thirty that mix a name with a loose description, such as “gym membership cancellation”, were compared with 170 to 185 short texts. Many of these share a name or word with a request but are about something else.
+
+| | Meaning only | With words |
+| :--- | ---: | ---: |
+| Reworded: right text first, shown | 20, 31 of 40 | 20, 31 of 40 |
+| Names and descriptions: right text first, shown | 17, 28 of 30 | 17, 28 of 30 |
+
+These short texts rarely hold two words of a request, so the scores stay the same. The change is for files that hold the words in another order, with other endings or in another language, which meaning alone could miss. Search time is unchanged.
+
+## Text inside PDFs
+
+| Release build | Time for each PDF |
+| :--- | ---: |
+| 100 generated PDFs with 5 pages | 38 ms |
+| One generated PDF with 600 pages | 971 ms |
+
+These are times to read the text, without adding it to the index.
+
 ## Repeat the measurements
 
 ```powershell
@@ -126,5 +146,5 @@ cargo run --release -p velocity-native --example discovery_bench -- prepare D:\b
 cargo run --release -p velocity-native --example discovery_bench -- run D:\bench\100k 100000
 cargo test --release -p velocity-ui measure_content -- --ignored --nocapture
 cargo test --release -p velocity-ui measure_meaning -- --ignored --nocapture
-cargo test -p velocity-ui finds_reworded -- --nocapture
+cargo test -p velocity-ui finds_ -- --nocapture
 ```

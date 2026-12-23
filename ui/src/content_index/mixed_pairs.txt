@@ -1,0 +1,62 @@
+acme contract renewal|Our agreement with Acme runs out in June. Legal suggests we extend it for two more years at the same rate.
+flights to lisbon|Lisbon trip: we land at 14:20 with TAP and take the metro to the hotel.
+maria interview notes|Spoke with Maria today. She has six years of experience in testing and could start in September.
+boiler warranty|The heating unit was installed in 2023. The manufacturer covers parts for five years, boiler included.
+python course homework|Week 4: write a function that reads a CSV file. Hand in your Python script before Sunday.
+rent increase letter|Dear tenant, from 1 April the monthly rent for the flat will go up by three percent.
+router password reset|If you cannot log in, hold the small button on the back of the router for ten seconds to restore it.
+kubernetes outage friday|On Friday the Kubernetes cluster was down for 40 minutes because a certificate had expired.
+emma birthday gift ideas|For Emma: a pottery class, a new scarf, or tickets to the ballet. She turns 30 on the ninth.
+nokia repair invoice|Replaced the cracked screen of a Nokia handset. Total due 89 euros, payable within 14 days.
+garden fence quote|We can build 20 metres of wooden fence behind the house for 1,900 plus tax, starting in May.
+diabetes diet advice|People with diabetes should prefer whole grains and vegetables and avoid sugary drinks.
+oslo office lease|The Oslo premises are let to us until 2029. Either side may end the arrangement with six months of notice.
+project falcon budget|Falcon will cost 240,000 this year. Staff is the largest item, followed by hardware.
+car insurance claim|After the accident the insurer asked for photos of the damaged vehicle and a copy of the police report.
+
+bosch dishwasher manual|Before first use, fill the salt container. Your Bosch appliance washes a full load at 50 degrees.
+tax return 2024|Please send us your payslips and donation receipts so we can prepare the 2024 filing before the deadline.
+sofia school report|Sofia reads well above her grade and works kindly with others. Maths needs more practice.
+kyoto itinerary|Day one: temples in the east of Kyoto. Day two: bamboo grove, then the train to Nara.
+postgres backup steps|Run pg_dump every night and copy the file to another machine. Test restoring Postgres once a month.
+gym membership cancellation|I would like to end my gym subscription at the end of this month. Please confirm in writing.
+tesla charging cost|Filling the battery of the Tesla at home takes seven hours and costs around nine euros.
+wedding guest list|Seated at table one: grandparents, Uncle Leo, Aunt Rosa. We expect 84 people at the wedding.
+john salary raise|John took on two new teams this year. I propose paying him eight percent more from January.
+roof leak photos|Water is dripping into the attic after heavy rain. Pictures of the roof are attached.
+visa application canada|To enter Canada you need a permit. Fill in the form online and book a fingerprint appointment.
+marathon training plan|Run four times a week and add two kilometres to the long run each Sunday until the marathon.
+asthma medication dose|Two puffs of the blue inhaler when breathing is hard. Children with asthma should use a spacer.
+hotel refund request|We left a day early because the room was noisy. We ask the hotel to give back the last night.
+atlas meeting minutes|Atlas team, Tuesday. Decided: move the launch to October. Open: who writes the press text.
+
+Acme is a common name for a made-up company in cartoons.
+The contract bridge club meets on Thursdays in the library.
+Lisbon was rebuilt after the great earthquake of 1755.
+Maria planted roses and lavender along the south wall.
+The interview with the author appears on page twelve of the magazine.
+Pythons are among the largest snakes and are not venomous.
+Homework should never take more than an hour, the headmaster said.
+On Friday the canteen serves fish with potatoes.
+The falcon dived at more than 300 kilometres an hour.
+Nokia started as a paper mill in Finland.
+A birthday song can be hard to sing in tune.
+Oslo has long, light evenings in June.
+The committee discussed the budget of the city theatre.
+Kyoto was the capital of Japan for a thousand years.
+The Atlas mountains cross Morocco, Algeria and Tunisia.
+John the baker sells rye bread and cinnamon rolls.
+Sofia is the capital of Bulgaria.
+The roof of the old barn was covered with moss.
+Canada geese fly south in a wide V.
+A marathon is a little over 42 kilometres.
+The Tesla coil makes long sparks in the physics show.
+The hotel bar opens at five and serves small plates.
+Backup singers joined the band for the second verse.
+The dishwasher at the restaurant started at noon and left at ten.
+Tax was once collected in grain and salt.
+The school bus was painted yellow last summer.
+Photos of the moon need a steady tripod.
+The gym hall is closed for a chess tournament.
+A wedding in winter needs warm shoes.
+Training a puppy takes patience and small treats.

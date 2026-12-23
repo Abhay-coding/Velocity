@@ -1,13 +1,16 @@
-//! Reads the words out of one document. Everything happens in this process and
-//! nothing is written, sent or run.
+//! Reads the words out of one document. PDFs are read in a helper process, the
+//! rest here. Nothing is written, sent or run.
 
 use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{bail, ensure, Context, Result};
 use quick_xml::{events::Event, Reader};
 
+use crate::preview::pdf_text::PdfText;
+
 const MAX_TEXT_FILE: u64 = 4 * 1024 * 1024;
 const MAX_OFFICE_FILE: u64 = 32 * 1024 * 1024;
+const MAX_PDF_FILE: u64 = 256 * 1024 * 1024;
 const MAX_PART: u64 = 32 * 1024 * 1024;
 /// Text kept from one document.
 const MAX_CHARS: usize = 2_000_000;
@@ -20,14 +23,18 @@ pub(super) const TEXT: [&str; 43] = [
 ];
 
 pub(super) fn extensions() -> Vec<&'static str> {
-    TEXT.iter().chain(&OFFICE).copied().collect()
+    TEXT.iter().chain(&OFFICE).chain(&["pdf"]).copied().collect()
 }
 
-pub(super) fn text(path: &Path) -> Result<String> {
+pub(super) fn text(path: &Path, pdf: &mut PdfText) -> Result<String> {
     let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
     let metadata = std::fs::symlink_metadata(path)?;
     ensure!(metadata.is_file(), "Not a file");
     ensure!(stored_here(&metadata), "The contents are only in the cloud");
+    if extension == "pdf" {
+        ensure!(metadata.len() <= MAX_PDF_FILE, "The PDF is too large");
+        return pdf.read(path);
+    }
     if OFFICE.contains(&extension.as_str()) {
         ensure!(metadata.len() <= MAX_OFFICE_FILE, "The document is too large");
         return office(File::open(path)?, &extension);
@@ -139,6 +146,7 @@ mod tests {
     fn reads_documents_sheets_slides_and_refuses_other_files() {
         let folder = tempfile::tempdir().unwrap();
         let at = |name: &str| folder.path().join(name);
+        let text = |path: &Path| text(path, &mut PdfText::new(std::time::Duration::ZERO));
         package(&at("a.docx"), &[("word/document.xml", "<w:document><w:p><w:r><w:t>Pay</w:t></w:r><w:r><w:t>ment &amp; terms</w:t></w:r></w:p><w:p><w:r><w:instrText>HIDDEN</w:instrText><w:t>Net 30</w:t></w:r></w:p></w:document>")]);
         assert_eq!(text(&at("a.docx")).unwrap(), "Payment & terms\nNet 30\n");
         package(&at("b.xlsx"), &[("xl/sharedStrings.xml", "<sst><si><t>Travel</t></si><si><t>Hotel</t></si></sst>"), ("xl/worksheets/sheet1.xml", "<worksheet><c><v>1</v></c><c><is><t>Inline</t></is></c></worksheet>")]);

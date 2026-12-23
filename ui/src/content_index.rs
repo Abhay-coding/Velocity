@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use velocity_core::query_syntax::{tokenize, Operator};
 use velocity_native::FolderProvider;
 
-use crate::{folder_setup, SearchBar};
+use crate::{folder_setup, preview::pdf_text::{PdfText, PAGE}, SearchBar};
 
 mod extract;
 mod meaning;
@@ -27,6 +27,9 @@ mod segment;
 
 use meaning::Meanings;
 use segment::{words, Builder, Found, Segment};
+
+/// Words that say nothing about the subject of a request.
+const SMALL_WORDS: &str = " a about all am an and any are as at be been but by can could did do does find for from get had has have he her his how i if in into is it its me my no not of on or our she should show so some that the their them there these they this to up us was we were what when where which who why will with would you your ";
 
 /// Files in one part. A part is saved as soon as it is complete.
 const PART_FILES: usize = 1000;
@@ -39,6 +42,10 @@ const MAX_FOLDERS: usize = 20;
 const CLOSE: f32 = 0.3;
 const CLOSE_SHARE: f32 = 0.6;
 const MAX_CLOSE: usize = 50;
+/// What a file gains for having all the words of a request, in any order.
+const SAME_WORDS: f32 = 0.5;
+/// The most time to spend on one PDF.
+const PDF_LIMIT: Duration = Duration::from_secs(10);
 /// Changes are collected for this long between updates.
 const PAUSE: Duration = Duration::from_secs(8);
 
@@ -121,6 +128,7 @@ impl ContentIndex {
             return Ok(());
         }
         self.stop();
+        SHOWN.lock().unwrap().clear();
         let _storage = self.storage.lock().unwrap();
         self.parts.write().unwrap().clear();
         self.unreadable.lock().unwrap().clear();
@@ -226,6 +234,7 @@ impl ContentIndex {
         };
         let mut builder = fresh();
         let mut left = waiting.len();
+        let mut pdf = PdfText::new(PDF_LIMIT);
         self.report(left, false, false);
         for (path, (modified, size)) in waiting {
             if self.stopped(run) { return; }
@@ -234,7 +243,7 @@ impl ContentIndex {
                 self.report(left, true, true);
                 return;
             }
-            match extract::text(&path) {
+            match extract::text(&path, &mut pdf) {
                 Ok(text) => builder.add(path, modified, size, &text),
                 Err(error) => {
                     tracing::debug!(%error, "Left a document out of the content index");
@@ -258,6 +267,7 @@ impl ContentIndex {
     fn learn(&self, run: u64) -> bool {
         let parts: Vec<_> = self.parts.read().unwrap().iter().filter(|part| part.meanings().is_none()).cloned().collect();
         let mut left: usize = parts.iter().map(|part| part.docs.len()).sum();
+        let mut pdf = PdfText::new(PDF_LIMIT);
         for part in parts {
             if self.memory() > MAX_MEMORY { return !self.settings().related; }
             let mut meanings = Meanings::default();
@@ -265,7 +275,7 @@ impl ContentIndex {
                 if self.stopped(run) || !self.settings().related { return true; }
                 if left.is_multiple_of(100) { self.report(left, false, false); }
                 left -= 1;
-                match part.live(index).then(|| extract::text(&doc.path)) {
+                match part.live(index).then(|| extract::text(&doc.path, &mut pdf)) {
                     Some(Ok(text)) => meanings.add(&segment::name(&doc.path), &text),
                     _ => meanings.skip(),
                 }
@@ -361,20 +371,71 @@ impl ContentIndex {
 
     /// Files about the same thing as `text`, and how close each one is.
     fn close(&self, text: &str, cancel: &AtomicBool) -> HashMap<PathBuf, f32> {
-        let Some(wanted) = self.settings().related.then(|| meaning::of(text)).flatten() else { return HashMap::new() };
-        let mut found = Vec::new();
-        for part in self.parts.read().unwrap().clone() {
-            if cancel.load(Ordering::Acquire) { return HashMap::new(); }
-            let Some(meanings) = part.meanings() else { continue };
-            meanings.compare(&wanted, |doc, value| {
-                if value >= CLOSE && part.live(doc) { found.push((value, part.clone(), doc)); }
-            });
-        }
-        found.sort_unstable_by(|left, right| right.0.total_cmp(&left.0));
-        let least = found.first().map_or(CLOSE, |best| best.0 * CLOSE_SHARE);
-        found.into_iter().take_while(|item| item.0 >= least).take(MAX_CLOSE)
-            .map(|(value, part, doc)| (part.docs[doc].path.clone(), value)).collect()
+        if !self.settings().related { return HashMap::new(); }
+        let parts = self.parts.read().unwrap().clone();
+        rank(&parts, text, cancel).into_iter().map(|(value, part, doc)| (parts[part].docs[doc].path.clone(), value)).collect()
     }
+}
+
+/// The closest files to `text` as closeness, part and file. Two things count: what a
+/// file is about, and which words of the request it has. Rare words, such as names, count most.
+fn rank(parts: &[Arc<Segment>], text: &str, cancel: &AtomicBool) -> Vec<(f32, usize, usize)> {
+    let mut stems: Vec<_> = words(text).filter(|word| !small(word)).take(16).map(stem).collect();
+    stems.sort_unstable();
+    stems.dedup();
+    let total: usize = parts.iter().map(|part| part.docs.len()).sum();
+    let mut shares: Vec<_> = parts.iter().map(|part| vec![(0_f32, 0_usize); part.docs.len()]).collect();
+    let mut sum = 0.;
+    for stem in &stems {
+        if cancel.load(Ordering::Acquire) { return Vec::new(); }
+        let found: Vec<_> = parts.iter().map(|part| part.having(stem, |word| same(stem, word))).collect();
+        let files: usize = found.iter().map(Vec::len).sum();
+        let weight = (1. + total as f32 / (files as f32 + 1.)).ln();
+        sum += weight;
+        for (share, found) in shares.iter_mut().zip(found) {
+            for doc in found {
+                let (value, count) = &mut share[doc as usize];
+                *value += weight;
+                *count += 1;
+            }
+        }
+    }
+    let about = meaning::of(text);
+    let mut found = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if cancel.load(Ordering::Acquire) { return Vec::new(); }
+        let mut values: Vec<_> = shares[index].iter().map(|(weight, count)| {
+            // One word out of several says little: "weights" is not about "weight loss".
+            if *count == 0 || *count == 1 && stems.len() > 1 { 0. } else { SAME_WORDS * weight / sum }
+        }).collect();
+        if let (Some(about), Some(meanings)) = (&about, part.meanings()) {
+            meanings.compare(about, |doc, value| values[doc] += value);
+        }
+        found.extend(values.iter().enumerate().filter(|(doc, value)| **value >= CLOSE && part.live(*doc)).map(|(doc, value)| (*value, index, doc)));
+    }
+    found.sort_unstable_by(|left, right| right.0.total_cmp(&left.0));
+    let least = found.first().map_or(CLOSE, |best| best.0 * CLOSE_SHARE);
+    found.into_iter().take_while(|item| item.0 >= least).take(MAX_CLOSE).collect()
+}
+
+fn small(word: &str) -> bool {
+    SMALL_WORDS.split(' ').any(|small| small == word)
+}
+
+const ENDINGS: [&str; 6] = ["ing", "es", "ed", "s", "e", ""];
+
+/// A word without its ending, so "repairs" and "repaired" are the same.
+fn stem(word: String) -> String {
+    let fits = |end: &&&str| word.ends_with(**end) && word.len() >= end.len() + if **end == "s" { 3 } else { 4 };
+    let end = ENDINGS.iter().find(fits).map_or(0, |end| end.len());
+    word[..word.len() - end].to_owned()
+}
+
+/// Whether an indexed word is the stem with some ending. `None` ends the scan.
+fn same(stem: &str, word: &str) -> Option<bool> {
+    let end = word.strip_prefix(stem)?;
+    // "Car" may become "cars" and never "care".
+    Some(end.is_empty() || end == "s" || stem.len() > 3 && ENDINGS.contains(&end))
 }
 
 /// Files that contain the words, then files about the same thing with the closest first.
@@ -427,8 +488,9 @@ pub(crate) fn phrases(query: &str) -> Vec<String> {
 pub(crate) async fn excerpts(paths: Vec<PathBuf>, phrase: String, close: bool) -> Vec<(usize, PathBuf, String)> {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
+        let mut pdf = PdfText::new(Duration::from_secs(1));
         paths.into_iter().enumerate().take_while(|_| started.elapsed() < Duration::from_secs(2))
-            .filter_map(|(index, path)| excerpt(&path, &phrase, close).map(|text| (index, path, text))).collect()
+            .filter_map(|(index, path)| excerpt(&path, &phrase, close, &mut pdf).map(|text| (index, path, text))).collect()
     }).await.unwrap_or_default()
 }
 
@@ -531,34 +593,67 @@ fn matching(part: &Segment, wanted: &[String]) -> Vec<u32> {
     found
 }
 
+/// PDFs take a moment to read, so the ones just shown are kept while someone types.
+static SHOWN: Mutex<Vec<(PathBuf, fs::Metadata, Arc<str>)>> = Mutex::new(Vec::new());
+const MAX_SHOWN: usize = 8 * 1024 * 1024;
+
+fn shown(path: &Path, pdf: &mut PdfText) -> Option<Arc<str>> {
+    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) {
+        return extract::text(path, pdf).ok().map(Arc::from);
+    }
+    let now = fs::symlink_metadata(path).ok()?;
+    let mut kept = SHOWN.lock().unwrap();
+    kept.retain(|(name, then, _)| name != path || (then.len(), then.modified().ok()) == (now.len(), now.modified().ok()));
+    if let Some((.., text)) = kept.iter().find(|item| item.0 == path) { return Some(text.clone()); }
+    drop(kept);
+    let text: Arc<str> = extract::text(path, pdf).ok()?.into();
+    let mut kept = SHOWN.lock().unwrap();
+    kept.push((path.to_owned(), now, text.clone()));
+    while kept.iter().map(|item| item.2.len()).sum::<usize>() > MAX_SHOWN { kept.remove(0); }
+    Some(text)
+}
+
 /// The first line that holds the phrase, read from the file as it is now. With `close`,
 /// a file without the phrase shows the line that is nearest in meaning.
-pub(crate) fn excerpt(path: &Path, text: &str, close: bool) -> Option<String> {
+pub(crate) fn excerpt(path: &Path, text: &str, close: bool, pdf: &mut PdfText) -> Option<String> {
     let wanted: Vec<_> = words(text).collect();
-    let body = extract::text(path).ok()?;
+    let body = shown(path, pdf)?;
     let exact = body.lines().enumerate().find(|(_, line)| {
         let line: Vec<_> = words(line).collect();
         line.windows(wanted.len().max(1)).any(|window| window.iter().zip(&wanted).enumerate().all(|(index, (left, right))| {
             left == right || index + 1 == wanted.len() && left.starts_with(right.as_str())
         }))
     });
-    let (label, (number, line)) = match exact {
-        Some(line) => ("Line", line),
+    let (similar, (number, line)) = match exact {
+        Some(line) => (false, line),
         None if close => {
-            let about = meaning::of(text)?;
-            let near = |line: &str| meaning::of(line).map_or(f32::MIN, |line| meaning::closeness(&about, &line));
-            ("Similar, line", body.lines().enumerate().take(2000).filter(|(_, line)| !line.trim().is_empty())
+            let about = meaning::of(text);
+            let mut stems: Vec<_> = wanted.iter().filter(|word| !small(word)).cloned().map(stem).collect();
+            stems.dedup();
+            let near = |line: &str| {
+                let have: Vec<_> = words(line).collect();
+                let count = stems.iter().filter(|stem| have.iter().any(|word| same(stem, word) == Some(true))).count();
+                let about = about.as_ref().zip(meaning::of(line)).map_or(0., |(about, line)| meaning::closeness(about, &line));
+                about + SAME_WORDS * count as f32 / stems.len().max(1) as f32
+            };
+            (true, body.lines().enumerate().take(2000).filter(|(_, line)| !line.trim().is_empty())
                 .max_by(|left, right| near(left.1).total_cmp(&near(right.1)))?)
         }
         None => return None,
     };
+    let place = if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) {
+        format!("page {}", 1 + body.lines().take(number + 1).map(|line| line.matches(PAGE).count()).sum::<usize>())
+    } else {
+        format!("line {}", number + 1)
+    };
+    let label = if similar { format!("Similar, {place}") } else { place[..1].to_uppercase() + &place[1..] };
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = line.trim_start_matches(['-', '*', '#', '>', ' ']);
     let lower = line.to_lowercase();
     let at = wanted.first().and_then(|word| lower.find(word.as_str())).map_or(0, |at| lower[..at].chars().count());
     let from = at.saturating_sub(24);
     let piece: String = line.chars().skip(from).take(96).filter(|ch| !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
-    Some(format!("{label} {} · {}{piece}", number + 1, if from > 0 { "…" } else { "" }))
+    Some(format!("{label} · {}{piece}", if from > 0 { "…" } else { "" }))
 }
 
 #[cfg(test)]
@@ -682,11 +777,114 @@ mod tests {
     #[test]
     fn shows_the_line_that_matched() {
         let folder = tempfile::tempdir().unwrap();
+        let mut pdf = PdfText::new(Duration::ZERO);
         let path = folder.path().join("a.txt");
         fs::write(&path, "one\ntwo\nThe Payment terms are net 30").unwrap();
-        assert_eq!(excerpt(&path, "payment ter", false).unwrap(), "Line 3 · The Payment terms are net 30");
-        assert!(excerpt(&path, "missing", false).is_none());
-        assert_eq!(excerpt(&path, "invoice due", true).unwrap(), "Similar, line 3 · The Payment terms are net 30");
+        assert_eq!(excerpt(&path, "payment ter", false, &mut pdf).unwrap(), "Line 3 · The Payment terms are net 30");
+        assert!(excerpt(&path, "missing", false, &mut pdf).is_none());
+        assert_eq!(excerpt(&path, "invoice due", true, &mut pdf).unwrap(), "Similar, line 3 · The Payment terms are net 30");
+    }
+
+    #[test]
+    fn word_endings_do_not_matter() {
+        let same = |left: &str, right: &str| same(&stem(left.into()), right) == Some(true);
+        for (left, right) in [("car", "cars"), ("cars", "car"), ("invoices", "invoice"), ("repaired", "repairs"), ("lease", "leasing"), ("übersetzungen", "übersetzungen")] {
+            assert!(same(left, right), "{left} {right}");
+        }
+        for (left, right) in [("car", "care"), ("car", "career"), ("care", "car"), ("new", "newton"), ("rent", "rental")] {
+            assert!(!same(left, right), "{left} {right}");
+        }
+    }
+
+    #[test]
+    fn all_the_words_in_any_order_are_enough() {
+        let mut builder = Builder::default();
+        builder.meanings = Some(Meanings::default());
+        for (index, text) in ["Договор подписан. Аренда до июня.", "Zyxo: Qwrtl arrives Monday", "Bees visit the orchard"].iter().enumerate() {
+            builder.add(format!("C:/{index}.txt").into(), 1, 1, text);
+        }
+        let parts = [Arc::new(builder.finish())];
+        let found = |text: &str| rank(&parts, text, &AtomicBool::new(false)).into_iter().map(|item| item.2).collect::<Vec<_>>();
+        assert_eq!(found("аренда договор"), [0], "words the table does not know");
+        assert_eq!(found("the qwrtl of zyxo"), [1]);
+        assert_eq!(found("buzzing bees in orchards"), [2], "other endings");
+        assert!(found("the of and").is_empty() && found("").is_empty());
+        parts[0].docs[1].dead.store(true, Ordering::Relaxed);
+        assert!(found("qwrtl zyxo").is_empty());
+    }
+
+    /// How requests do on the whole ranking: first, in the first three, shown, and others shown.
+    fn judge(pairs: &[(&str, &str)], others: &[&str]) -> [usize; 4] {
+        let mut builder = Builder::default();
+        builder.meanings = Some(Meanings::default());
+        for (index, text) in pairs.iter().map(|pair| pair.1).chain(others.iter().copied()).enumerate() { builder.add(format!("C:/{index}").into(), 1, 1, text); }
+        let parts = [Arc::new(builder.finish())];
+        let mut result = [0; 4];
+        for (index, (request, _)) in pairs.iter().enumerate() {
+            let found = rank(&parts, request, &AtomicBool::new(false));
+            let place = found.iter().position(|item| item.2 == index);
+            for (result, hit) in result.iter_mut().zip([place == Some(0), place.is_some_and(|place| place < 3), place.is_some()]) { *result += usize::from(hit); }
+            result[3] += found.len() - usize::from(place.is_some());
+        }
+        result
+    }
+
+    /// Thirty requests that mix names with loose descriptions, and forty in other words,
+    /// among a hundred other texts.
+    #[test]
+    fn finds_what_people_half_remember() {
+        let mixed = include_str!("content_index/mixed_pairs.txt").replace("\r\n", "\n");
+        let reworded = include_str!("content_index/meaning_pairs.txt").replace("\r\n", "\n");
+        let pairs = |text: &'static str| text.lines().map(|line| line.split_once('|').unwrap()).collect::<Vec<_>>();
+        let mixed: Vec<&'static str> = Box::leak(mixed.into_boxed_str()).split("\n\n").collect();
+        let reworded: Vec<&'static str> = Box::leak(reworded.into_boxed_str()).split("\n\n").collect();
+        let others: Vec<_> = mixed[2].lines().chain(reworded[1].lines()).collect();
+        let result = [pairs(mixed[0]), pairs(mixed[1]), pairs(reworded[0])].map(|pairs| judge(&pairs, &others));
+        println!("first, first three, shown, others shown: {result:?}");
+        assert!(result[0][2] + result[1][2] >= 27 && result[2][2] >= 30, "{result:?}");
+    }
+
+    fn pdf(pages: &[&str]) -> Vec<u8> {
+        let kids: String = (0..pages.len()).map(|page| format!("{} 0 R ", 4 + page * 2)).collect();
+        let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned(), format!("<</Type/Pages/Count {}/Kids[{kids}]>>", pages.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned()];
+        for (page, text) in pages.iter().enumerate() {
+            objects.push(format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F 3 0 R>>>>/Contents {} 0 R>>", 5 + page * 2));
+            let draw = if text.is_empty() { String::new() } else { format!("BT /F 12 Tf 72 700 Td ({text}) Tj ET") };
+            objects.push(format!("<</Length {}>>stream\n{draw}\nendstream", draw.len()));
+        }
+        let mut file = String::from("%PDF-1.4\n");
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, object) in objects.iter().enumerate() {
+            table.push_str(&format!("{:010} 00000 n \n", file.len()));
+            file.push_str(&format!("{} 0 obj{object}endobj\n", index + 1));
+        }
+        let start = file.len();
+        format!("{file}{table}trailer<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF", objects.len() + 1).into_bytes()
+    }
+
+    /// cargo build -p velocity-ui, then cargo test -p velocity-ui reads_pdfs -- --ignored
+    #[test]
+    #[ignore = "needs a built app"]
+    fn reads_pdfs_and_survives_damaged_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::write(at("a.pdf"), pdf(&["Minutes of the meeting.", "", "Everyone was on time. The payment terms are net 30."])).unwrap();
+        fs::write(at("b.pdf"), b"%PDF-1.7\nnot really").unwrap();
+        fs::write(at("c.pdf"), b"").unwrap();
+        fs::write(at("Größe 東京.PDF"), pdf(&["Second file"])).unwrap();
+        let mut reader = PdfText::new(Duration::from_secs(5));
+        assert!(extract::text(&at("b.pdf"), &mut reader).is_err());
+        assert!(extract::text(&at("c.pdf"), &mut reader).is_err());
+        assert!(extract::text(&at("missing.pdf"), &mut reader).is_err());
+        let text = extract::text(&at("a.pdf"), &mut reader).unwrap();
+        assert!(text.contains("Minutes of the meeting.") && text.matches(PAGE).count() == 2, "{text:?}");
+        assert_eq!(extract::text(&at("Größe 東京.PDF"), &mut reader).unwrap().trim(), "Second file");
+        assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 3 · The payment terms are net 30.");
+        assert_eq!(excerpt(&at("a.pdf"), "pay the bill", true, &mut reader).unwrap(), "Similar, page 3 · The payment terms are net 30.");
+        // A changed file is read again.
+        fs::write(at("a.pdf"), pdf(&["Payment terms are now net 60 days."])).unwrap();
+        assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 1 · Payment terms are now net 60 days.");
     }
 
     /// cargo test --release -p velocity-ui measure_content -- --ignored --nocapture

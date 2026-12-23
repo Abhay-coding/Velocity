@@ -204,6 +204,34 @@ impl Segment {
         found
     }
 
+    /// The live files with a word that `accept` allows, each once.
+    pub fn having(&self, from: &str, accept: impl Fn(&str) -> Option<bool>) -> Vec<u32> {
+        let start = self.words.partition_point(|word| &*word.text < from);
+        let mut found = Vec::new();
+        for word in &self.words[start..] {
+            match accept(&word.text) {
+                None => break,
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            let mut bytes = &self.postings[word.start as usize..];
+            let mut doc = 0;
+            'files: for _ in 0..word.files {
+                let (Some(step), Some(count)) = (take(&mut bytes), take(&mut bytes)) else { break };
+                doc += step;
+                for _ in 0..count {
+                    // A place ends at the first byte without the high bit.
+                    let Some(end) = bytes.iter().position(|byte| byte & 0x80 == 0) else { break 'files };
+                    bytes = &bytes[end + 1..];
+                }
+                if (doc as usize) < self.docs.len() && self.live(doc as usize) { found.push(doc); }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// Join parts and leave out files that are gone.
     pub fn merge(parts: &[std::sync::Arc<Self>]) -> Self {
         let mut builder = Builder::default();

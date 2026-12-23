@@ -38,6 +38,7 @@ pub(crate) mod layout;
 mod media;
 mod office;
 mod pages;
+pub(crate) mod pdf_text;
 mod player;
 mod slides;
 mod styled;
@@ -355,6 +356,7 @@ pub(crate) fn run_worker(mut args: impl Iterator<Item = std::ffi::OsString>) -> 
     let (Some(mode), Some(path)) = (args.next(), args.next()) else { anyhow::bail!("Invalid preview request") };
     let path = PathBuf::from(path);
     match mode.to_str() {
+        Some("text") => pdf_text::serve(path.to_str().unwrap_or_default()),
         Some("play") => player::run(&path, args.collect()),
         Some(mode) => document::run(mode, &path),
         None => anyhow::bail!("Invalid preview request"),
