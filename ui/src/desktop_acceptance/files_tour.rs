@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, FileDesk, SearchBar};
+use crate::{workspace::rehearse, BatchDialog, CopyFinder, FileCommand, FileDesk, SearchBar};
 
 struct Tour<'a> {
     ui: &'a Weak<SearchBar>,
@@ -257,6 +257,125 @@ impl Tour<'_> {
         on_ui(self.ui, |ui| ui.invoke_change_view(7, 0)).await?;
         Ok(())
     }
+
+    async fn mark_all(&self) -> VelocityResult<()> {
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::SelectAll)).await
+    }
+
+    async fn batch_rename(&self) -> VelocityResult<()> {
+        let trip = self.root.join("Trip");
+        std::fs::create_dir_all(&trip)?;
+        for name in ["DSC_0410.jpg", "DSC_0411.jpg", "DSC_0412.jpg", "DSC_0413.jpg", "DSC_0414.jpg", "Packing list.txt", "Route.pdf"] {
+            std::fs::write(trip.join(name), name)?;
+        }
+        std::fs::write(trip.join("Taken.md"), "stays")?;
+        self.go(trip.clone()).await?;
+        self.mark_all().await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        ui_wait(self.ui, "the names", |ui| !ui.global::<BatchDialog>().get_reading()).await?;
+        let set = |pattern: &'static str, find: &'static str, replace: &'static str| {
+            on_ui(self.ui, move |ui| {
+                let dialog = ui.global::<BatchDialog>();
+                dialog.set_pattern(pattern.into());
+                dialog.set_find(find.into());
+                dialog.set_replace(replace.into());
+                dialog.set_digits(2);
+                dialog.invoke_edited();
+            })
+        };
+        set("Coast trip {n}", "", "").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 8).await?;
+        self.shot("batch-rename").await?;
+        set("same", "", "").await?;
+        ui_wait(self.ui, "conflicts", |ui| ui.global::<BatchDialog>().get_problems() == 5).await?;
+        self.shot("batch-rename-conflicts").await?;
+        set("{name}", "DSC_", "Beach ").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 5).await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<BatchDialog>().set_open(false);
+            ui.global::<BatchDialog>().invoke_apply();
+        })
+        .await?;
+        until("the new names", || trip.join("Beach 0414.jpg").exists() && !trip.join("DSC_0410.jpg").exists()).await?;
+        ui_wait(self.ui, "the job", |ui| !ui.global::<FileDesk>().get_job_running()).await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        until("the old names", || trip.join("DSC_0414.jpg").exists() && !trip.join("Beach 0410.jpg").exists()).await?;
+        ensure(std::fs::read(trip.join("DSC_0412.jpg"))? == b"DSC_0412.jpg", "Undo mixed up files")?;
+
+        let many = self.root.join("Many");
+        std::fs::create_dir_all(&many)?;
+        for number in 0..2000 {
+            std::fs::write(many.join(format!("scan {number}.txt")), number.to_string())?;
+        }
+        self.go(many.clone()).await?;
+        self.mark_all().await?;
+        let started = Instant::now();
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        ui_wait(self.ui, "2,000 names", |ui| !ui.global::<BatchDialog>().get_reading()).await?;
+        let read = started.elapsed();
+        let started = Instant::now();
+        set("Page {n}", "", "").await?;
+        ui_wait(self.ui, "the preview", |ui| ui.global::<BatchDialog>().get_changes() == 2000).await?;
+        let preview = started.elapsed();
+        let started = Instant::now();
+        on_ui(self.ui, |ui| {
+            ui.global::<BatchDialog>().set_open(false);
+            ui.global::<BatchDialog>().invoke_apply();
+        })
+        .await?;
+        let mut slowest = Duration::ZERO;
+        loop {
+            let asked = Instant::now();
+            let busy = on_ui(self.ui, |ui| ui.global::<FileDesk>().get_job_running()).await?;
+            slowest = slowest.max(asked.elapsed());
+            if !busy {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        let renamed = std::fs::read_dir(&many)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with("Page ")).count();
+        ensure(renamed == 2000, &format!("{renamed} of 2000 renamed"))?;
+        println!("2,000 files: read {read:?}, preview {preview:?}, renamed {:?}, longest wait for the window {slowest:?}", started.elapsed());
+        Ok(())
+    }
+
+    async fn identical_files(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Library");
+        std::fs::create_dir_all(folder.join("Backup/2025"))?;
+        std::fs::create_dir_all(folder.join("Phone"))?;
+        let photo = std::fs::read(self.root.join("Photos/Alps at dawn.jpg"))?;
+        let report = std::fs::read(self.root.join("Photos/Quarterly report.pdf"))?;
+        for name in ["Alps.jpg", "Backup/2025/Alps.jpg", "Phone/IMG_2201.jpg"] {
+            std::fs::write(folder.join(name), &photo)?;
+            sleep(Duration::from_millis(20)).await;
+        }
+        for name in ["Report.pdf", "Backup/Report final.pdf"] {
+            std::fs::write(folder.join(name), &report)?;
+        }
+        let mut other = photo.clone();
+        *other.last_mut().unwrap() ^= 1;
+        std::fs::write(folder.join("Alps edited.jpg"), other)?;
+        self.go(folder.clone()).await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_find_copies()).await?;
+        ui_wait(self.ui, "the comparison", |ui| !ui.global::<CopyFinder>().get_working()).await?;
+        let rows = on_ui(self.ui, |ui| ui.global::<CopyFinder>().get_rows().row_count()).await?;
+        ensure(rows == 7, &format!("{rows} rows instead of 7"))?;
+        on_ui(self.ui, |ui| ui.global::<CopyFinder>().invoke_choose(1)).await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<CopyFinder>().get_chosen()).await? == 3, "One copy of each must stay")?;
+        self.shot("identical-files").await?;
+        on_ui(self.ui, |ui| ui.global::<CopyFinder>().invoke_clean()).await?;
+        ui_wait(self.ui, "the question", |ui| !ui.global::<FileDesk>().get_question().is_empty()).await?;
+        self.shot("identical-files-question").await?;
+        // The answer stays no, so the tour leaves nothing in the Recycle Bin.
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_answer(false)).await?;
+        sleep(Duration::from_millis(300)).await;
+        ensure(folder.join("Phone/IMG_2201.jpg").exists() && folder.join("Backup/2025/Alps.jpg").exists(), "Cancel removed a file")?;
+        on_ui(self.ui, |ui| {
+            ui.global::<CopyFinder>().set_open(false);
+            ui.global::<CopyFinder>().invoke_dismissed();
+        })
+        .await
+    }
 }
 
 pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<()> {
@@ -284,5 +403,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(dragging);
     stage!(recycle_bin);
     stage!(views);
+    stage!(batch_rename);
+    stage!(identical_files);
     Ok(())
 }

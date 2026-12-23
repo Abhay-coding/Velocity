@@ -5758,6 +5758,7 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml",
  "raw-window-handle",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

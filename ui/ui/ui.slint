@@ -18,6 +18,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 export { FileDesk, TransferRow } from "files.slint";
+export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { RenameField, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -435,7 +436,6 @@ export component SearchBar inherits VelocityWindow {
     in-out property <bool> keep-both <=> shell.keep-both;
     in-out property <int> archive-format <=> shell.archive-format;
     in-out property <bool> confirm-recycle <=> shell.confirm-recycle;
-    in-out property <bool> edit-filename <=> shell.edit-filename;
     in property <string> delete-prompt <=> shell.delete-prompt;
     in-out property <bool> renaming <=> shell.renaming;
     in-out property <string> rename-text <=> shell.rename-text;
@@ -478,8 +478,6 @@ export component SearchBar inherits VelocityWindow {
     callback show-disk-usage <=> shell.show-disk-usage;
     callback create-archive <=> shell.create-archive;
     callback append-zip <=> shell.append-zip;
-    callback rename-selection <=> shell.rename-selection;
-    callback plan-rename <=> shell.plan-rename;
     callback plan-organize <=> shell.plan-organize;
     callback apply-rename <=> shell.apply-rename;
     callback duplicate-selection <=> shell.duplicate-selection;

@@ -5,6 +5,7 @@ import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
 import { BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
+import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string }
@@ -652,7 +653,6 @@ export component WorkspaceShell inherits Rectangle {
     in-out property <bool> keep-both;
     in-out property <int> archive-format;
     in-out property <bool> confirm-recycle;
-    in-out property <bool> edit-filename;
     in property <string> delete-prompt: "Move the selected files to the Recycle Bin?";
     in-out property <bool> renaming;
     in-out property <string> rename-text;
@@ -734,8 +734,6 @@ export component WorkspaceShell inherits Rectangle {
     callback show-disk-usage();
     callback create-archive(int);
     callback append-zip(string);
-    callback rename-selection(string);
-    callback plan-rename(string);
     callback plan-organize(int, string);
     callback apply-rename(bool);
     callback duplicate-selection();
@@ -932,7 +930,6 @@ export component WorkspaceShell inherits Rectangle {
                 file-command(FileCommand.new-folder); return accept;
             }
             if event.text == Key.Escape && confirm-recycle { confirm-recycle = false; focus-list(); return accept; }
-            if event.text == Key.Escape && edit-filename { edit-filename = false; focus-list(); return accept; }
             if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
             if event.text == Key.F9 { toggle-places(); return accept; }
             return reject;
@@ -1288,8 +1285,9 @@ export component WorkspaceShell inherits Rectangle {
                 spacing: 5px;
                 Button { text: "Paste as text file"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { paste-text-file(); } }
                 Button { text: "Duplicate"; compact: true; quiet: true; clicked => { duplicate-selection(); } }
+                Button { text: "Find identical files"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { FileDesk.find-copies(); } }
                 Rectangle { horizontal-stretch: 1; }
-                Button { text: "Rename"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { edit-filename = !edit-filename; } }
+                Button { text: "Rename"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { file-command(FileCommand.rename); } }
                 Button { text: "Organize"; compact: true; quiet: true; enabled: split && !FileDesk.job-running; clicked => { organize-panel = !organize-panel; } }
                 Button { text: "Delete"; compact: true; quiet: true; clicked => { file-command(FileCommand.delete); } }
             }
@@ -1325,17 +1323,6 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Choose ZIP…"; primary: true; compact: true; clicked => { append-zip(secret.text); secret.text = ""; edit-zip = false; } }
                 Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-zip = false; } }
             }
-            if edit-filename: HorizontalLayout {
-                spacing: 5px;
-                Rectangle {
-                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 31px;
-                    Text { x: 7px; height: parent.height; text: "New filename or template with {n}, {name}, {ext}"; vertical-alignment: center; color: Theme.muted; visible: name.text == "" && !name.has-focus; }
-                    name := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "New filename"; init => { self.focus(); } accepted => { if self.text != "" { rename-selection(self.text); edit-filename = false; } } }
-                }
-                Button { text: "Rename item"; primary: true; compact: true; enabled: name.text != ""; clicked => { rename-selection(name.text); edit-filename = false; } }
-                Button { text: "Review batch"; compact: true; enabled: name.text != ""; clicked => { plan-rename(name.text); } }
-                Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-filename = false; } }
-            }
             if rename-plan.length > 0: VerticalLayout {
                 spacing: 3px;
                 ListView {
@@ -1346,7 +1333,7 @@ export component WorkspaceShell inherits Rectangle {
                 HorizontalLayout {
                     spacing: 5px;
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !FileDesk.job-running; clicked => { apply-rename(true); edit-filename = false; } }
+                    Button { text: "Apply batch"; compact: true; primary: true; enabled: !FileDesk.job-running; clicked => { apply-rename(true); } }
                     Button { text: "Discard plan"; compact: true; quiet: true; clicked => { apply-rename(false); } }
                 }
             }
@@ -1366,7 +1353,7 @@ export component WorkspaceShell inherits Rectangle {
                     clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
                 }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
-                    transfer-panel = !transfer-panel; confirm-recycle = false; edit-filename = false;
+                    transfer-panel = !transfer-panel; confirm-recycle = false;
                     edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();
                 } }
             }
@@ -1382,6 +1369,8 @@ export component WorkspaceShell inherits Rectangle {
             max-hint: parent.width - 40px;
             x: (parent.width - self.width) / 2; y: parent.height - self.height - 54px;
         }
+        if BatchDialog.open: BatchRename { closed => { focus-list(); } }
+        if CopyFinder.open: CopySheet { closed => { focus-list(); } }
         if FileDesk.question != "": Question { closed => { focus-list(); } }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);

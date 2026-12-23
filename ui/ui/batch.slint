@@ -1,0 +1,273 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+import { UiverseInputSurface } from "uiverse-input.slint";
+import { FileDesk } from "files.slint";
+
+// state: 0 unchanged, 1 will change, 2 has a problem
+export struct RenameRow { before: string, after: string, note: string, state: int }
+// A heading starts each group of identical files.
+export struct CopyRow { heading: bool, name: string, detail: string, chosen: bool }
+
+export global BatchDialog {
+    in-out property <bool> open;
+    in property <bool> reading;
+    in property <string> title;
+    in property <[RenameRow]> rows;
+    in property <int> changes;
+    in property <int> problems;
+    in property <string> message;
+    in-out property <string> pattern: "{name}";
+    in-out property <string> find;
+    in-out property <string> replace;
+    in-out property <bool> regex;
+    in-out property <string> start: "1";
+    in-out property <string> step: "1";
+    in-out property <int> digits: 1;
+    in-out property <int> case;
+    in-out property <bool> only-problems;
+    callback edited();
+    callback apply();
+    callback dismissed();
+}
+
+export global CopyFinder {
+    in-out property <bool> open;
+    in property <bool> working;
+    in property <string> title;
+    in property <string> message;
+    in property <float> portion;
+    in property <[CopyRow]> rows;
+    in property <int> chosen;
+    in property <string> chosen-size;
+    // 0 keep the newest, 1 keep the oldest, 2 choose nothing
+    callback choose(int);
+    callback toggle(int);
+    callback reveal(int);
+    callback clean();
+    callback dismissed();
+}
+
+component Field inherits UiverseInputSurface {
+    in-out property <string> text;
+    in property <string> hint;
+    in property <string> name;
+    in property <bool> number;
+    callback edited();
+    callback accepted();
+    public function insert(token: string) { text += token; input.focus(); edited(); }
+    public function focus-field() { input.focus(); input.select-all(); }
+    height: max(31px, 27px * Theme.text-scale); min-width: 60px;
+    focused: input.has-focus;
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    Text {
+        x: 9px; width: parent.width - 18px; height: parent.height; visible: input.text == "";
+        text: hint; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    input := TextInput {
+        x: 9px; width: parent.width - 18px; height: parent.height;
+        text <=> root.text; single-line: true; vertical-alignment: center;
+        input-type: number ? InputType.number : InputType.text;
+        color: Theme.ink; font-size: 13px * Theme.text-scale;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+        accessible-role: text-input; accessible-label: name;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+}
+
+component Label inherits Text {
+    color: Theme.muted; font-size: 11px * Theme.text-scale; overflow: elide;
+}
+
+component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <length> wanted-width: 780px;
+    in property <length> wanted-height: 560px;
+    callback close();
+    background: Theme.scrim;
+    TouchArea { }
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { close(); }
+            return accept;
+        }
+        Rectangle {
+            width: min(parent.width - 24px, wanted-width * Theme.text-scale); height: min(parent.height - 20px, wanted-height * Theme.text-scale);
+            background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line; clip: true;
+            accessible-role: groupbox; accessible-label: title;
+            VerticalLayout {
+                padding: 14px; spacing: 10px;
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    Text { text: title; color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                    Button { text: "Close"; quiet: true; compact: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
+                }
+                @children
+            }
+        }
+    }
+}
+
+export component BatchRename inherits Sheet {
+    callback closed();
+    function finish() { BatchDialog.open = false; BatchDialog.dismissed(); closed(); }
+    title: BatchDialog.title;
+    close => { finish(); }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 3; spacing: 4px;
+            Label { text: "New name"; }
+            pattern := Field {
+                text <=> BatchDialog.pattern; name: "New name pattern"; hint: "{name}";
+                edited => { BatchDialog.edited(); }
+                init => { self.focus-field(); }
+            }
+            HorizontalLayout {
+                spacing: 4px; alignment: start;
+                for token in [{ text: "Name", value: "{name}" }, { text: "Number", value: "{n}" }, { text: "Date", value: "{date}" }, { text: "Folder", value: "{folder}" }]: Button {
+                    text: "+ " + token.text; accessible-name: "Insert " + token.text; compact: true;
+                    clicked => { pattern.insert(token.value); }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 2; spacing: 4px;
+            Label { text: "Numbering"; }
+            HorizontalLayout {
+                spacing: 5px;
+                Field { horizontal-stretch: 1; text <=> BatchDialog.start; name: "Start number"; hint: "Start"; edited => { BatchDialog.edited(); } }
+                Field { horizontal-stretch: 1; text <=> BatchDialog.step; name: "Number step"; hint: "Step"; edited => { BatchDialog.edited(); } }
+                Button {
+                    text: BatchDialog.digits == 1 ? "1, 2, 3" : BatchDialog.digits == 2 ? "01, 02" : BatchDialog.digits == 3 ? "001, 002" : "0001";
+                    accessible-name: "Digits: " + self.text;
+                    clicked => { BatchDialog.digits = BatchDialog.digits == 4 ? 1 : BatchDialog.digits + 1; BatchDialog.edited(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 2px; alignment: start;
+                for style[index] in ["As is", "lower", "UPPER", "Title"]: Button {
+                    text: style; accessible-name: "Letter case: " + style; compact: true; filter: true; active: BatchDialog.case == index;
+                    clicked => { BatchDialog.case = index; BatchDialog.edited(); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 6px;
+        Field { horizontal-stretch: 1; text <=> BatchDialog.find; name: "Find in names"; hint: BatchDialog.regex ? "Find pattern, such as (\\d+)" : "Find in names"; edited => { BatchDialog.edited(); } }
+        Field { horizontal-stretch: 1; text <=> BatchDialog.replace; name: "Replace with"; hint: BatchDialog.regex ? "Replace with, such as $1" : "Replace with"; edited => { BatchDialog.edited(); } }
+        Button { text: "Regex"; accessible-name: "Use regular expressions"; filter: true; active: BatchDialog.regex; clicked => { BatchDialog.regex = !BatchDialog.regex; BatchDialog.edited(); } }
+    }
+    Rectangle {
+        vertical-stretch: 1; min-height: 60px; background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim; clip: true;
+        if BatchDialog.reading: Text { text: "Reading names…"; color: Theme.muted; font-size: 12px * Theme.text-scale; }
+        if !BatchDialog.reading: ListView {
+            x: 1px; y: 5px; width: parent.width - 2px; height: parent.height - 10px;
+            horizontal-scrollbar-policy: always-off; accessible-label: "Preview of new names";
+            for item in BatchDialog.rows: Rectangle {
+                height: 27px * Theme.text-scale;
+                accessible-role: list-item; accessible-label: item.before + " becomes " + item.after + " " + item.note;
+                HorizontalLayout {
+                    padding-left: 11px; padding-right: 11px; spacing: 10px;
+                    Text { width: (parent.width - 60px) * 0.42; text: item.before; color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
+                    Text { width: 18px; text: "→"; color: item.state == 0 ? transparent : Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    Text {
+                        horizontal-stretch: 1; text: item.after; overflow: elide; vertical-alignment: center; font-size: 13px * Theme.text-scale;
+                        color: item.state == 2 ? Theme.danger : item.state == 0 ? Theme.muted : Theme.ink;
+                    }
+                    if item.note != "": Text { text: item.note; color: Theme.danger; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            text: BatchDialog.message; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: 12px * Theme.text-scale;
+            color: BatchDialog.problems > 0 ? Theme.danger : Theme.muted; accessible-live-region: polite;
+        }
+        if BatchDialog.problems > 0 || BatchDialog.only-problems: Button {
+            text: "Show problems"; filter: true; active: BatchDialog.only-problems;
+            clicked => { BatchDialog.only-problems = !BatchDialog.only-problems; BatchDialog.edited(); }
+        }
+        Button { text: "Cancel"; clicked => { finish(); } }
+        Button {
+            text: "Rename " + BatchDialog.changes + (BatchDialog.problems > 0 ? ", skip " + BatchDialog.problems : "");
+            primary: true; enabled: BatchDialog.changes > 0 && !BatchDialog.reading && !FileDesk.job-running;
+            clicked => { BatchDialog.open = false; BatchDialog.apply(); closed(); }
+        }
+    }
+}
+
+export component CopySheet inherits Sheet {
+    callback closed();
+    function finish() { CopyFinder.open = false; CopyFinder.dismissed(); closed(); }
+    title: CopyFinder.title;
+    close => { finish(); }
+    if CopyFinder.working: Rectangle {
+        height: 4px; border-radius: 2px; background: Theme.divider; clip: true;
+        accessible-role: progress-indicator; accessible-value: round(CopyFinder.portion * 100); accessible-value-maximum: 100;
+        Rectangle { x: 0px; width: parent.width * clamp(CopyFinder.portion, 0, 1); border-radius: 2px; background: Theme.accent; }
+    }
+    if CopyFinder.rows.length > 0: HorizontalLayout {
+        vertical-stretch: 0; spacing: 5px;
+        Text { text: "Select every copy except the"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+        Button { text: "Newest"; accessible-name: "Select every copy except the newest"; compact: true; clicked => { CopyFinder.choose(0); } }
+        Button { text: "Oldest"; accessible-name: "Select every copy except the oldest"; compact: true; clicked => { CopyFinder.choose(1); } }
+        Button { text: "Clear selection"; compact: true; quiet: true; enabled: CopyFinder.chosen > 0; clicked => { CopyFinder.choose(2); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle {
+        vertical-stretch: 1; min-height: 60px; background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim; clip: true;
+        if CopyFinder.rows.length == 0: Text {
+            width: parent.width - 40px; text: CopyFinder.working ? "Files are compared by their content, not by their name." : "No identical files here.";
+            color: Theme.muted; font-size: 13px * Theme.text-scale; wrap: word-wrap; horizontal-alignment: center;
+        }
+        if CopyFinder.rows.length > 0: ListView {
+            x: 1px; y: 5px; width: parent.width - 2px; height: parent.height - 10px;
+            horizontal-scrollbar-policy: always-off; accessible-label: "Identical files";
+            for item[index] in CopyFinder.rows: Rectangle {
+                height: (item.heading ? 34px : 38px) * Theme.text-scale;
+                if item.heading: HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 10px; padding-top: 8px;
+                    Text { text: item.name; color: Theme.accent; font-size: 12px * Theme.text-scale; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: item.detail; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
+                }
+                if !item.heading: Rectangle {
+                    x: 6px; width: parent.width - 12px; border-radius: 7px;
+                    background: item.chosen ? Theme.selection : hit.has-hover ? Theme.hover : transparent;
+                    accessible-role: checkbox; accessible-checkable: true; accessible-checked: item.chosen; accessible-label: item.name + ", " + item.detail;
+                    accessible-action-default => { CopyFinder.toggle(index); }
+                    hit := TouchArea { mouse-cursor: pointer; clicked => { CopyFinder.toggle(index); } }
+                    HorizontalLayout {
+                        padding-left: 9px; padding-right: 6px; spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 17px; height: 17px; border-radius: 5px; border-width: item.chosen ? 0px : 1px; border-color: Theme.icon;
+                                background: item.chosen ? Theme.accent : transparent;
+                                if item.chosen: Text { text: "✓"; color: Theme.action-ink; font-size: 12px; font-weight: 700; }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center;
+                            Text { text: item.name; color: Theme.ink; font-size: 13px * Theme.text-scale; overflow: elide; }
+                            Text { text: item.detail; color: Theme.muted; font-size: 10px * Theme.text-scale; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Button { text: "Show"; accessible-name: "Show " + item.name + " in its folder"; compact: true; quiet: true; clicked => { CopyFinder.reveal(index); closed(); } } }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text { text: CopyFinder.message; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite; }
+        Button { text: CopyFinder.working ? "Cancel" : "Close"; init => { self.focus-button(); } clicked => { finish(); } }
+        if CopyFinder.rows.length > 0: Button {
+            text: CopyFinder.chosen == 0 ? "Move to Recycle Bin" : "Move " + CopyFinder.chosen + " to Recycle Bin · " + CopyFinder.chosen-size;
+            primary: true; enabled: CopyFinder.chosen > 0 && !CopyFinder.working && !FileDesk.job-running; clicked => { CopyFinder.clean(); }
+        }
+    }
+}

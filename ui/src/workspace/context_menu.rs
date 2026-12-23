@@ -289,6 +289,7 @@ impl Browser {
                 folder,
                 true,
             ),
+            (Choice::Command(Action::FindCopies), "Find identical files", "copy", ready, false),
         ]
     }
 

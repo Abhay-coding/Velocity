@@ -19,12 +19,12 @@ use anyhow::{ensure, Context, Result};
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        CopyFileExW, FileRenameInfo, GetFileInformationByHandle, MoveFileExW,
+        CopyFileExW, FileBasicInfo, FileRenameInfo, GetFileInformationByHandle, MoveFileExW,
         SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, DELETE,
         FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, PROGRESS_CANCEL, PROGRESS_CONTINUE,
     },
 };
 
@@ -157,6 +157,36 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 fn rename_handle(file: &File, target: &Path) -> io::Result<()> {
+    let before = Identity::read(file)?;
+    rename_open_file(file, target)?;
+    // Windows gives a name that was free for only seconds the creation date of its previous owner.
+    if Identity::read(file).is_ok_and(|after| after.created != before.created) {
+        if let Err(error) = restore_creation(target, before) {
+            tracing::warn!(%error, "Could not keep the creation date of a renamed file");
+        }
+    }
+    Ok(())
+}
+
+fn restore_creation(path: &Path, wanted: Identity) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let now = Identity::read(&file)?;
+    if (now.volume, now.index) != (wanted.volume, wanted.index) {
+        return Err(io::Error::other("Another file has this name now"));
+    }
+    // Zero leaves the other dates and the attributes as they are.
+    let info = FILE_BASIC_INFO { CreationTime: wanted.created as i64, ..Default::default() };
+    let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
+    let done = unsafe {
+        SetFileInformationByHandle(file.as_raw_handle(), FileBasicInfo, std::ptr::addr_of!(info).cast(), size)
+    };
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+fn rename_open_file(file: &File, target: &Path) -> io::Result<()> {
     let name = wide(target);
     let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let size = (offset + name.len() * 2).max(std::mem::size_of::<FILE_RENAME_INFO>());
@@ -1032,7 +1062,7 @@ mod tests {
         let folder = root.path().join("velocity-recycle-check");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("inside.txt"), b"inside").unwrap();
-        recycle(&folder, &AtomicBool::new(false)).unwrap();
+        recycle_verified(&folder, None, &AtomicBool::new(false)).unwrap();
         assert!(!folder.exists());
     }
 
@@ -1152,109 +1182,10 @@ fn rename_verified(
     Ok((target, receipt))
 }
 
-pub(crate) struct RenamePlan {
-    files: Vec<(PathBuf, String, Identity)>,
-}
-
-impl RenamePlan {
-    pub(crate) fn prepare(paths: Vec<PathBuf>, template: &str) -> Result<Self> {
-        ensure!(
-            (2..=100).contains(&paths.len()),
-            "Mark between 2 and 100 files for a batch rename"
-        );
-        let mut files = Vec::new();
-        let mut destinations = std::collections::HashSet::new();
-        for (number, path) in paths.into_iter().enumerate() {
-            let parent = path.parent().context("Source has no parent folder")?;
-            let _parents = pin_folders(parent)?;
-            let original = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .context("Filename is unavailable")?;
-            let name = path.file_stem().and_then(OsStr::to_str).unwrap_or(original);
-            let extension = path
-                .extension()
-                .and_then(OsStr::to_str)
-                .map(|ext| format!(".{ext}"))
-                .unwrap_or_default();
-            let target_name = template
-                .replace("{n}", &(number + 1).to_string())
-                .replace("{ext}", &extension)
-                .replace("{name}", name);
-            ensure!(
-                crate::archives::valid_filename(&target_name),
-                "Invalid proposed name for {original}"
-            );
-            let source = source_file(&path)?;
-            let identity = Identity::read(&source)?;
-            let target = parent.join(&target_name);
-            ensure!(
-                destinations.insert(target.to_string_lossy().to_lowercase()),
-                "{} is proposed more than once",
-                target.display()
-            );
-            match target.symlink_metadata() {
-                Ok(_) => ensure!(
-                    target_name.eq_ignore_ascii_case(original)
-                        && file_identity(&target)?.same_object(identity),
-                    "A file already occupies {}",
-                    target.display()
-                ),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            if target_name != original {
-                files.push((path, target_name, identity));
-            }
-        }
-        ensure!(
-            !files.is_empty(),
-            "The template did not change any filenames"
-        );
-        Ok(Self { files })
-    }
-
-    pub(crate) fn rows(&self) -> Vec<String> {
-        self.files
-            .iter()
-            .map(|(path, replacement, _)| {
-                format!(
-                    "{} → {}",
-                    path.file_name().unwrap_or_default().to_string_lossy(),
-                    replacement
-                )
-            })
-            .collect()
-    }
-
-    pub(crate) fn run(self, cancel: &AtomicBool) -> (Vec<Receipt>, String) {
-        let mut receipts = Vec::new();
-        let mut failures = Vec::new();
-        let total = self.files.len();
-        for (path, name, identity) in self.files {
-            if cancel.load(Ordering::Acquire) {
-                break;
-            }
-            match rename_verified(&path, &name, Some(identity), cancel) {
-                Ok((_, receipt)) => receipts.extend(receipt),
-                Err(error) => failures.push(format!("{} · {error:#}", path.display())),
-            }
-        }
-        let mut status = format!(
-            "{} renamed · {} failed · {} not started",
-            receipts.len(),
-            failures.len(),
-            total - receipts.len() - failures.len()
-        );
-        if !failures.is_empty() {
-            status.push_str(&format!(" · {}", failures.join(" / ")));
-        }
-        (receipts, status)
-    }
-}
-
-pub(crate) fn recycle(path: &Path, cancel: &AtomicBool) -> Result<()> {
-    recycle_verified(path, None, cancel)
+/// Renames an item only if it is still the one that was reviewed.
+pub(crate) fn rename_checked(path: &Path, name: &str, expected: Identity) -> Result<Receipt> {
+    let (_, receipt) = rename_verified(path, name, Some(expected), &AtomicBool::new(false))?;
+    receipt.context("The rename left no record")
 }
 
 fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool) -> Result<()> {
@@ -1655,27 +1586,6 @@ mod plan_tests {
         assert!(!source.exists() && unrelated.exists() && destination.join("report.pdf").exists());
         receipts[0].toggle().unwrap();
         assert!(source.exists() && !destination.join("report.pdf").exists());
-    }
-
-    #[test]
-    fn batch_rename_rejects_collisions_and_skips_replaced_sources() {
-        let root = tempfile::tempdir().unwrap();
-        let first = root.path().join("alpha.txt");
-        let second = root.path().join("beta.txt");
-        fs::write(&first, b"original A").unwrap();
-        fs::write(&second, b"original B").unwrap();
-        let cancel = AtomicBool::new(false);
-        assert!(RenamePlan::prepare(vec![first.clone(), second.clone()], "same.txt").is_err());
-        let plan =
-            RenamePlan::prepare(vec![first.clone(), second.clone()], "renamed-{n}{ext}").unwrap();
-        fs::write(&first, b"changed after review").unwrap();
-        let (mut receipts, result) = plan.run(&cancel);
-        assert_eq!(receipts.len(), 1);
-        assert!(result.contains("File changed after the review"));
-        assert_eq!(fs::read(&first).unwrap(), b"changed after review");
-        assert!(root.path().join("renamed-2.txt").exists());
-        receipts[0].toggle().unwrap();
-        assert_eq!(fs::read(&second).unwrap(), b"original B");
     }
 
     /// Stands in for the Recycle Bin, so tests leave the real one alone.

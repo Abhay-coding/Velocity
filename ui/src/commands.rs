@@ -37,6 +37,7 @@ pub(crate) enum Action {
     MoveTabRight,
     Reveal,
     FolderSize,
+    FindCopies,
     AddToShelf,
     Shelf,
     Downloads,
@@ -45,7 +46,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -66,6 +67,7 @@ impl Action {
         Self::MoveTabRight,
         Self::Reveal,
         Self::FolderSize,
+        Self::FindCopies,
         Self::AddToShelf,
         Self::Shelf,
         Self::Downloads,
@@ -101,6 +103,7 @@ impl Action {
             Self::MoveTabRight => "Move tab right",
             Self::Reveal => "Show in other pane",
             Self::FolderSize => "Calculate folder size",
+            Self::FindCopies => "Find identical files",
             Self::AddToShelf => "Add to Shelf",
             Self::Shelf => "Open Shelf",
             Self::Downloads => "Downloads reminders",
@@ -274,7 +277,7 @@ pub(crate) struct Context {
 impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
-            Action::Terminal | Action::PowerShell => self.local_folder,
+            Action::Terminal | Action::PowerShell | Action::FindCopies => self.local_folder,
             Action::Notepad => self.editable_file,
             Action::OpenWorkspace => !self.workspace,
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,

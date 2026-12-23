@@ -29,11 +29,13 @@ use crate::{
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
+mod batch_dialog;
 mod clipboard;
 mod context_menu;
 mod convert;
 mod dock;
 mod drag;
+mod duplicates;
 #[cfg(test)]
 mod explorer_habits;
 mod file_commands;
@@ -42,6 +44,7 @@ mod photos;
 mod places;
 mod queue;
 mod recycle_bin;
+mod rename_batch;
 mod search_menu;
 pub(crate) use places::home_folder;
 mod sessions;
@@ -90,6 +93,7 @@ pub(crate) struct Browser {
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
     sizes: sizes::Sizes,
+    dialogs: batch_dialog::Dialogs,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
     renaming: Arc<Mutex<Option<PathBuf>>>,
     asking: Rc<RefCell<Option<Answer>>>,
@@ -139,6 +143,7 @@ impl Browser {
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
             sizes: Default::default(),
+            dialogs: Default::default(),
             review_plan: Arc::default(),
             renaming: Arc::default(),
             asking: Rc::default(),
@@ -162,6 +167,7 @@ impl Browser {
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
+        browser.wire_dialogs(ui);
         browser.wire_drag(ui);
         browser.wire_questions(ui);
         // The primary window routes commands and close requests for both views in main.
@@ -196,6 +202,12 @@ impl Browser {
             ui.global::<crate::FileDesk>().set_question("".into());
             if let Some(action) = action.filter(|_| yes) {
                 action(&this, &ui);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_find_copies(move || {
+            if let Some(ui) = weak.upgrade() {
+                this.find_copies(&ui);
             }
         });
         let (weak, this) = (ui.as_weak(), self.clone());
@@ -951,6 +963,7 @@ impl Browser {
                 Action::MoveTabRight => ui.invoke_move_tab(false),
                 Action::Reveal => ui.invoke_show_other(),
                 Action::FolderSize => self.measure_folder(ui),
+                Action::FindCopies => self.find_copies(ui),
                 Action::AddToShelf => {
                     crate::shelf::add(self.selected_files(), None);
                     crate::shelf::show(ui.get_dark());

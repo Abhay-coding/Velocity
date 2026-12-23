@@ -223,7 +223,7 @@ impl Browser {
                 }
                 ui.set_renaming(true);
             }
-            _ => ui.set_edit_filename(true),
+            _ => self.open_batch_rename(ui, paths),
         }
     }
 

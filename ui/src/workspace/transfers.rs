@@ -36,21 +36,18 @@ pub(super) struct State {
 }
 
 pub(super) enum Plan {
-    Rename(file_jobs::RenamePlan),
     Organize(file_jobs::OrganizePlan),
 }
 
 impl Plan {
     fn rows(&self) -> Vec<String> {
         match self {
-            Self::Rename(plan) => plan.rows(),
             Self::Organize(plan) => plan.rows(),
         }
     }
 
     fn run(self, cancel: &AtomicBool) -> (Vec<Receipt>, String) {
         match self {
-            Self::Rename(plan) => plan.run(cancel),
             Self::Organize(plan) => plan.run(cancel),
         }
     }
@@ -497,31 +494,6 @@ impl Browser {
         });
         let weak = ui.as_weak();
         let this = self.clone();
-        ui.on_rename_selection(move |name| {
-            let Some(ui) = weak.upgrade() else { return };
-            let paths = this.selected_files();
-            let [path] = paths.as_slice() else {
-                ui.set_action_notice("Select one item to rename".into());
-                return;
-            };
-            let (name, path) = (name.to_string(), path.clone());
-            this.single_job(&ui, "Renaming item…", move |cancel| {
-                let (target, receipt) = file_jobs::rename_one(&path, &name, cancel)?;
-                Ok((format!("Renamed to {}", target.display()), receipt))
-            });
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
-        ui.on_plan_rename(move |template| {
-            let Some(ui) = weak.upgrade() else { return };
-            let paths = this.selected_files();
-            let template = template.to_string();
-            this.review(&ui, move || {
-                file_jobs::RenamePlan::prepare(paths, &template).map(Plan::Rename)
-            });
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
         ui.on_plan_organize(move |kind, value| {
             let Some(ui) = weak.upgrade() else { return };
             let value = value.to_string();
@@ -653,20 +625,25 @@ impl Browser {
         message: &str,
         work: impl FnOnce(&AtomicBool) -> anyhow::Result<(String, Option<Receipt>)> + Send + 'static,
     ) {
+        self.job(ui, message, |cancel| work(cancel).map(|(message, receipt)| (message, receipt.into_iter().collect())));
+    }
+
+    /// Runs one short job at a time. What it returns can be undone together.
+    pub(super) fn job(
+        &self,
+        ui: &WorkspaceWindow,
+        message: &str,
+        work: impl FnOnce(&AtomicBool) -> anyhow::Result<(String, Vec<Receipt>)> + Send + 'static,
+    ) {
         let jobs = self.services.transfers.clone();
         let Some(cancel) = jobs.begin(ui) else { return };
         ui.set_action_notice(message.into());
         let weak = ui.as_weak();
         self.services.runtime.spawn_blocking(move || {
             let message = match work(&cancel) {
-                Ok((message, receipt)) => {
-                    if let Some(receipt) = receipt {
-                        let mut history = jobs.history.lock().unwrap();
-                        history.redo.clear();
-                        history.undo.push(vec![receipt]);
-                        if history.undo.len() > 20 {
-                            history.undo.remove(0);
-                        }
+                Ok((message, receipts)) => {
+                    if !receipts.is_empty() {
+                        jobs.record(receipts);
                     }
                     message
                 }
