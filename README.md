@@ -27,7 +27,7 @@
 </p>
 
 > [!NOTE]
-> **0.6.0 is on `main`.** It adds File Explorer keys, selection and right-click menus, with sharper text and clearer icons. It also has the lime and violet design shown here and a fuller home page with your pinned and recent files. The download button serves the latest published release, which may be older. To run 0.6.0 before it is published, [build from source](#build-from-source).
+> **Velocity 0.6.0 is out.** It adds File Explorer keys, selection and right-click menus, with sharper text and clearer icons. It also has the lime and violet design shown here and a fuller home page with your pinned and recent files.
 
 ## Get started
 
