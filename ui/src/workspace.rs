@@ -138,7 +138,13 @@ impl Browser {
             positioned: Arc::default(),
             commands,
         };
-        crate::preview::host::connect(ui);
+        crate::preview::connect_viewer(ui, |ui| ui.global::<crate::PreviewHost>());
+        let weak = ui.as_weak();
+        ui.on_quick_changed(move || {
+            if let Some(ui) = weak.upgrade() {
+                crate::quick_look::sync(&ui);
+            }
+        });
         browser.wire(ui);
         browser.wire_context_menu(ui);
         browser.wire_file_commands(ui);
@@ -158,6 +164,8 @@ impl Browser {
             if let Some(ui) = weak.upgrade() {
                 save_scroll(&ui, &mut state);
                 ui.set_preview_shown(false);
+                ui.set_quick_files(false);
+                crate::quick_look::sync(&ui);
             }
             state.close_all();
             this.dock.cancel();
@@ -283,6 +291,7 @@ impl Browser {
                     let _ = ui.hide();
                 }
                 ui.set_preview_shown(false);
+                ui.set_quick_files(false);
                 self.dock.cancel();
                 self.release_window();
                 if self.detached.is_none() && ui.get_browsing() {
@@ -655,6 +664,11 @@ impl Browser {
                 this.dock.update(&ui, &state, &this.services.runtime);
                 ui.invoke_focus_list();
             }
+        });
+        handle!(on_show_quick_look, |this, ui, show| {
+            ui.set_quick_files(show && ui.get_preview_enabled());
+            let state = this.state.lock().unwrap();
+            this.dock.update(&ui, &state, &this.services.runtime);
         });
         handle!(on_open_row, |this, ui, index| {
             this.open_row(&ui, index as usize);

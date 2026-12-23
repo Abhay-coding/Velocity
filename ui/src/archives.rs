@@ -41,6 +41,7 @@ pub(crate) fn record_extractions(
 
 pub(crate) fn initialize(runtime: Handle, settings: Option<PathBuf>) -> anyhow::Result<()> {
     let ui = ArchiveWindow::new()?;
+    crate::preview::connect_viewer(&ui, |ui| ui.global::<crate::PreviewHost>());
     let (projects, read_problem) = match settings.as_deref().map(Projects::load).transpose() {
         Ok(projects) => (projects.unwrap_or_default(), None),
         Err(error) => (

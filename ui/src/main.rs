@@ -40,6 +40,7 @@ mod launcher_catalog;
 mod locations;
 mod plain_search;
 mod preview;
+mod quick_look;
 mod project_search;
 mod query_help;
 mod quick_access;
@@ -393,12 +394,8 @@ fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
 
 fn main() -> VelocityResult<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--document-preview-worker")) {
-        let (Some(source), Some(output), None) = (args.next(), args.next(), args.next()) else {
-            return Err(VelocityError::Config("Invalid document preview request".into()));
-        };
-        return preview::run_document_worker(Path::new(&source), Path::new(&output))
-            .map_err(|error| VelocityError::Config(error.to_string()));
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-worker")) {
+        return preview::run_worker(args).map_err(|error| VelocityError::Config(error.to_string()));
     }
     let startup = integration::dispatch().map_err(|e| VelocityError::Config(e.to_string()))?;
     if matches!(startup, integration::Startup::Handled) {
@@ -548,6 +545,7 @@ fn main() -> VelocityResult<()> {
     let commands = commands::Commands::new(command_settings);
     let command_hotkey = commands.clone();
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
+    preview::layout::open((!temporary).then(|| folder_setup::settings_path("preview-layout.toml")).transpose()?);
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
     ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));

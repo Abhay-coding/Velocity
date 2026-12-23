@@ -1,289 +1,316 @@
+//! Reads documents, large photos and media details. Everything here runs in a helper process.
 use std::{
-    fs::{self, File},
-    io::{self, BufReader, Read},
-    os::windows::process::CommandExt,
+    fs::File,
+    io::{self, Read, Write},
     path::Path,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 
-use anyhow::{ensure, Context, Result};
-use quick_xml::{events::Event, Reader};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
 use windows::{
-    core::HSTRING,
+    core::{Interface, HSTRING},
     Data::Pdf::{PdfDocument, PdfPageRenderOptions},
-    Storage::{
-        StorageFile,
-        Streams::{DataReader, InMemoryRandomAccessStream},
+    Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat,
+        BitmapTransform, ColorManagementMode, ExifOrientationMode,
     },
-    Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+    Storage::{
+        FileAccessMode,
+        FileProperties::{ThumbnailMode, ThumbnailType},
+        StorageFile,
+        Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream},
+    },
+    Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
 };
 
-use super::{preview_image, Content};
+use super::{office, slides, worker, Line, Pixels, Table, IMAGE_EDGE};
 
-const RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+const TEXT_LIMIT: usize = 24 * 1024 * 1024;
+const ANSWER_LIMIT: u64 = 80 * 1024 * 1024;
+const WRONG_PASSWORD: i32 = 0x8007_052bu32 as i32;
 
-pub(super) fn render(
-    path: &Path,
-    extension: &str,
-    cancel: &AtomicBool,
-) -> io::Result<Option<Content>> {
-    let Some(bytes) = worker_bytes(path, cancel)? else {
-        return Ok(None);
-    };
-    if extension == "pdf"
-        || matches!(extension, "ppt" | "pptx") && image::guess_format(&bytes).is_ok()
-    {
-        let Some(format) = image::guess_format(&bytes).ok() else {
-            return Ok(None);
-        };
-        return Ok(preview_image(&bytes, format, cancel).map(Content::Picture));
-    }
-    Ok(String::from_utf8(bytes).ok().map(|excerpt| Content::Text {
-        excerpt,
-        clipped: true,
-    }))
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Answer {
+    pub lines: Vec<Line>,
+    pub tables: Vec<Table>,
+    pub facts: Vec<(String, String)>,
+    pub note: String,
+    pub clipped: bool,
+    /// The size of the original picture or video.
+    pub size: (u32, u32),
+    /// The size of the pixels that follow, if any.
+    pub image: (u32, u32),
 }
 
-pub(super) fn worker_bytes(path: &Path, cancel: &AtomicBool) -> io::Result<Option<Vec<u8>>> {
-    let stage = tempfile::tempdir()?;
-    let output = stage.path().join("preview");
-    let mut worker = Command::new(std::env::current_exe()?)
-        .arg("--document-preview-worker")
-        .arg(path)
-        .arg(&output)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-            let _ = worker.kill();
-            let _ = worker.wait();
-            return Ok(None);
-        }
-        if let Some(status) = worker.try_wait()? {
-            if !status.success() {
-                return Ok(None);
-            }
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    let file = File::open(output)?;
-    let mut bytes = Vec::new();
-    file.take(RESPONSE_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > RESPONSE_LIMIT {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
+/// Asks a helper process about a file. The reply is checked before use.
+pub(super) fn ask(path: &Path, cancelled: &AtomicBool) -> io::Result<Option<(Answer, Option<Pixels>)>> {
+    let Some(bytes) = worker::ask("answer", path, ANSWER_LIMIT, cancelled)? else { return Ok(None) };
+    Ok(parse(&bytes))
 }
 
-pub(crate) fn worker(path: &Path, output: &Path) -> Result<()> {
+fn parse(bytes: &[u8]) -> Option<(Answer, Option<Pixels>)> {
+    let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let end = length.checked_add(4)?;
+    let answer: Answer = serde_json::from_slice(bytes.get(4..end)?).ok()?;
+    let (width, height) = answer.image;
+    let pixels = &bytes[end..];
+    if width == 0 || height == 0 {
+        return Some((answer, None));
+    }
+    if width.checked_mul(height)?.checked_mul(4)? as usize != pixels.len() {
+        return None;
+    }
+    Some((answer, Some(Pixels::clone_from_slice(pixels, width, height))))
+}
+
+pub(super) fn cover(path: &Path, cancelled: &AtomicBool) -> io::Result<Option<Vec<u8>>> {
+    worker::ask("cover", path, 16 * 1024 * 1024, cancelled)
+}
+
+/// Entry point of the helper process.
+pub(crate) fn run(mode: &str, path: &Path) -> Result<()> {
     let folder = path.parent().context("Missing document directory")?;
     let _folders = crate::file_jobs::pin_folders(folder)?;
-    let _source = crate::file_jobs::source_file(path)?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let body = match extension.as_str() {
-        "pdf" => pdf(path)?,
-        "docx" => office(_source, "word/document.xml", b"t")?.into_bytes(),
-        "pptx" => presentation(_source)?,
-        "ppt" => windows_thumbnail(path)?,
-
-        "xlsx" => spreadsheet(_source)?.into_bytes(),
-        _ => anyhow::bail!("Format unavailable for this worker"),
-    };
-    ensure!(
-        body.len() as u64 <= RESPONSE_LIMIT,
-        "Preview response too large"
-    );
-    use std::io::Write;
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(output)?
-        .write_all(&body)?;
-    Ok(())
-}
-
-fn presentation(file: File) -> Result<Vec<u8>> {
-    let mut zip = zip::ZipArchive::new(file)?;
-    // Prefer the cover saved by PowerPoint. Never launch Office or follow external links.
-    for part in [
-        "docProps/thumbnail.jpeg",
-        "docProps/thumbnail.png",
-        "docProps/thumbnail.jpg",
-    ] {
-        if let Ok(data) = xml_part(&mut zip, part) {
-            if image::guess_format(&data).is_ok() {
-                return Ok(data);
-            }
+    let source = crate::file_jobs::source_file(path)?;
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let extension = super::extension(path);
+    match mode {
+        "pages" if extension == "pdf" => pdf_pages(path),
+        "pages" => slide_pages(source),
+        "cover" => {
+            let document = open_pdf(path)?;
+            let size = document.GetPage(0)?.Size()?;
+            let scale = 1400. / size.Width.max(size.Height);
+            let png = render_page(&document, 0, (size.Width * scale) as u32, (size.Height * scale) as u32, false)?;
+            Ok(io::stdout().lock().write_all(&png)?)
         }
+        "answer" => {
+            let (mut answer, image) = match extension.as_str() {
+                "docx" | "docm" => (office::document(source)?, None),
+                "xlsx" | "xlsm" => (office::workbook(source)?, None),
+                "ppt" | "pps" => thumbnail(path, ThumbnailMode::SingleItem)?.map(|image| (Answer::default(), Some(image))).context("No slide picture")?,
+                extension if super::is_media(extension) => media(path, extension)?,
+                _ => picture(path)?,
+            };
+            if let Some((width, height, _)) = &image {
+                answer.image = (*width, *height);
+            }
+            let text = serde_json::to_vec(&answer)?;
+            ensure!(text.len() <= TEXT_LIMIT, "Preview text is too large");
+            let mut output = io::stdout().lock();
+            output.write_all(&(text.len() as u32).to_le_bytes())?;
+            output.write_all(&text)?;
+            if let Some((_, _, pixels)) = image {
+                output.write_all(&pixels)?;
+            }
+            Ok(output.flush()?)
+        }
+        _ => bail!("Unknown preview mode"),
     }
-    let mut numbers: Vec<u32> = zip
-        .file_names()
-        .filter_map(|name| {
-            name.ok()?
-                .strip_prefix("ppt/slides/slide")?
-                .strip_suffix(".xml")?
-                .parse()
-                .ok()
+}
+
+type Bitmap = (u32, u32, Vec<u8>);
+
+fn storage(path: &Path) -> Result<StorageFile> {
+    // Windows storage accepts backslashes only.
+    let path = path.to_str().context("Unusual file name")?.replace('/', "\\");
+    Ok(StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.get()?)
+}
+
+fn open_pdf(path: &Path) -> Result<PdfDocument> {
+    let file = storage(path).map_err(|_| anyhow::anyhow!("Windows could not open this PDF."))?;
+    PdfDocument::LoadFromFileAsync(&file)?.get().map_err(|error| {
+        anyhow::anyhow!(if error.code().0 == WRONG_PASSWORD {
+            "This PDF needs a password. Open it to enter one."
+        } else {
+            "This PDF is damaged and cannot be read."
         })
-        .collect();
-    numbers.sort_unstable();
-    let mut outline = String::new();
-    for n in numbers.into_iter().take(12) {
-        let xml = xml_part(&mut zip, &format!("ppt/slides/slide{n}.xml"))?;
-        let text = values(&xml, b"t")?.join("\n");
-        outline.push_str(&format!("Slide {n}\n{text}\n\n"));
-    }
-    ensure!(!outline.is_empty(), "No slides");
-    Ok(outline.into_bytes())
+    })
 }
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { RoUninitialize() };
+fn pdf_pages(path: &Path) -> Result<()> {
+    let document = match open_pdf(path) {
+        Ok(document) => document,
+        Err(error) => return worker::serve(Err(error), |_, _| bail!("closed")),
+    };
+    let started = Instant::now();
+    let mut sizes = Vec::new();
+    let count = document.PageCount()?.min(20_000);
+    for index in 0..count {
+        // Very long documents assume the last measured size for the rest.
+        let size = if started.elapsed() < Duration::from_millis(250) || sizes.is_empty() {
+            document.GetPage(index).and_then(|page| page.Size()).ok().map(|size| (size.Width, size.Height))
+        } else {
+            None
+        };
+        let usable = |size: &(f32, f32)| [size.0, size.1].iter().all(|side| side.is_finite() && (1. ..50_000.).contains(side));
+        sizes.push(size.filter(usable).or(sizes.last().copied()).unwrap_or((816., 1056.)));
     }
+    if sizes.is_empty() {
+        return worker::serve(Err(anyhow::anyhow!("This PDF has no pages.")), |_, _| bail!("closed"));
+    }
+    let shapes = sizes.clone();
+    worker::serve(Ok(sizes), |page, width| {
+        let shape = shapes[page as usize];
+        let height = (f64::from(width) * f64::from(shape.1) / f64::from(shape.0)).round().max(1.) as u32;
+        bitmap(&render_page(&document, page, width, height, true)?)
+    })
 }
 
-fn windows_thumbnail(path: &Path) -> Result<Vec<u8>> {
-    use windows::Storage::FileProperties::{ThumbnailMode, ThumbnailType};
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED)?;
-    }
-    let _apartment = Apartment;
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
-    let thumb = file
-        .GetThumbnailAsyncOverloadDefaultOptions(ThumbnailMode::SingleItem, 1024)?
-        .get()?;
-    ensure!(thumb.Type()? == ThumbnailType::Image, "No slide thumbnail");
-    let size = thumb.Size()?;
-    ensure!(size > 0 && size <= RESPONSE_LIMIT, "Invalid slide size");
-    let reader = DataReader::CreateDataReader(&thumb.GetInputStreamAt(0)?)?;
-    ensure!(
-        reader.LoadAsync(size as u32)?.get()? == size as u32,
-        "Incomplete slide"
-    );
-    let mut data = vec![0; size as usize];
-    reader.ReadBytes(&mut data)?;
-    Ok(data)
-}
-
-fn pdf(path: &Path) -> Result<Vec<u8>> {
-    unsafe {
-        RoInitialize(RO_INIT_MULTITHREADED)?;
-    }
-    let _apartment = Apartment;
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
-    let document = PdfDocument::LoadFromFileAsync(&file)?.get()?;
-    let page = document.GetPage(0)?;
-    let size = page.Size()?;
-    ensure!(
-        size.Width.is_finite() && size.Height.is_finite() && size.Width > 0. && size.Height > 0.,
-        "Invalid page size"
-    );
-    let scale = 1400. / size.Width.max(size.Height);
+/// Windows draws the page. BMP avoids compressing pixels that are read back at once.
+fn render_page(document: &PdfDocument, index: u32, width: u32, height: u32, bmp: bool) -> Result<Vec<u8>> {
+    let page = document.GetPage(index)?;
     let stream = InMemoryRandomAccessStream::new()?;
     let options = PdfPageRenderOptions::new()?;
-    options.SetDestinationWidth((size.Width * scale).round().max(1.) as u32)?;
-    options.SetDestinationHeight((size.Height * scale).round().max(1.) as u32)?;
-    page.RenderWithOptionsToStreamAsync(&stream, &options)?
-        .get()?;
+    options.SetDestinationWidth(width.max(1))?;
+    options.SetDestinationHeight(height.max(1))?;
+    // High contrast must not repaint the page in system colors.
+    options.SetIsIgnoringHighContrast(true)?;
+    if bmp {
+        options.SetBitmapEncoderId(windows::Graphics::Imaging::BitmapEncoder::BmpEncoderId()?)?;
+    }
+    page.RenderWithOptionsToStreamAsync(&stream, &options)?.get()?;
     let size = stream.Size()?;
-    ensure!(
-        size > 0 && size <= RESPONSE_LIMIT,
-        "Rendered page exceeds the preview limit"
-    );
+    ensure!(size > 0 && size <= 80 * 1024 * 1024, "Rendered page exceeds the preview limit");
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-    ensure!(
-        reader.LoadAsync(size as u32)?.get()? == size as u32,
-        "Incomplete rendered page"
-    );
+    ensure!(reader.LoadAsync(size as u32)?.get()? == size as u32, "Incomplete rendered page");
     let mut bytes = vec![0; size as usize];
     reader.ReadBytes(&mut bytes)?;
     Ok(bytes)
 }
 
-fn xml_part(archive: &mut zip::ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
-    let part = archive.by_name(name)?;
-    let mut bytes = Vec::new();
-    part.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= 2 * 1024 * 1024,
-        "Document part exceeds the preview limit"
-    );
-    Ok(bytes)
-}
-
-fn values(xml: &[u8], key: &[u8]) -> Result<Vec<String>> {
-    let mut reader = Reader::from_reader(BufReader::new(xml));
-    let mut buffer = Vec::new();
-    let mut rows = Vec::new();
-    let mut value = None::<String>;
-    loop {
-        match reader.read_event_into(&mut buffer)? {
-            Event::Start(tag) if tag.local_name().as_ref() == key => value = Some(String::new()),
-            Event::Text(text) => {
-                if let Some(value) = &mut value {
-                    value.push_str(&text.decode()?);
-                }
-            }
-            Event::GeneralRef(entity) => {
-                if let Some(value) = &mut value {
-                    if let Some(ch) = entity.resolve_char_ref()? {
-                        value.push(ch);
-                    } else if let Some(ch) =
-                        quick_xml::escape::resolve_predefined_entity(&entity.decode()?)
-                    {
-                        value.push_str(ch);
-                    }
-                }
-            }
-            Event::End(tag) if tag.local_name().as_ref() == key => {
-                if let Some(text) = value.take() {
-                    rows.push(
-                        text.chars()
-                            .take(256)
-                            .filter(|ch| !ch.is_control())
-                            .collect(),
-                    );
-                    if rows.len() >= 160 {
-                        break;
-                    }
-                }
-            }
-            Event::Eof => break,
-            _ => {}
+/// Converts an uncompressed 32-bit BMP to RGBA.
+fn bitmap(bytes: &[u8]) -> Result<Bitmap> {
+    let field = |at: usize| -> Result<u32> { Ok(u32::from_le_bytes(bytes.get(at..at + 4).context("Short bitmap")?.try_into()?)) };
+    let (start, width, height) = (field(10)? as usize, field(18)?, field(22)? as i32);
+    let rows = height.unsigned_abs();
+    ensure!(bytes.starts_with(b"BM") && width > 0 && rows > 0 && width.checked_mul(rows).is_some_and(|area| area <= worker::PAGE_PIXELS), "Unexpected bitmap");
+    let depth = field(28)? & 0xffff;
+    ensure!(depth == 32 || depth == 24, "Unexpected bitmap");
+    let step = depth as usize / 8;
+    let stride = (width as usize * step).next_multiple_of(4);
+    let body = bytes.get(start..start + stride * rows as usize).context("Short bitmap")?;
+    let mut pixels = Vec::with_capacity(width as usize * rows as usize * 4);
+    for row in 0..rows as usize {
+        let row = if height > 0 { rows as usize - 1 - row } else { row };
+        for pixel in body[row * stride..][..width as usize * step].chunks_exact(step) {
+            pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
         }
-        buffer.clear();
     }
-    Ok(rows)
+    Ok((width, rows, pixels))
 }
 
-fn office(file: File, name: &str, field: &[u8]) -> Result<String> {
-    let mut archive = zip::ZipArchive::new(file)?;
-    Ok(values(&xml_part(&mut archive, name)?, field)?.join("\n"))
+fn slide_pages(source: File) -> Result<()> {
+    let mut deck = match slides::Deck::open(source) {
+        Ok(deck) => deck,
+        Err(_) => return worker::serve(Err(anyhow::anyhow!("This presentation is protected or damaged.")), |_, _| bail!("closed")),
+    };
+    let sizes = vec![deck.size(); deck.count()];
+    worker::serve(Ok(sizes), |page, width| deck.render(page as usize, width))
 }
 
-fn spreadsheet(file: File) -> Result<String> {
-    let mut archive = zip::ZipArchive::new(file)?;
-    let sheet = xml_part(&mut archive, "xl/worksheets/sheet1.xml")?;
-    let cells = values(&sheet, b"v")?;
-    // Shared values are shown separately when the workbook uses a string table.
-    let mut result = cells.join("\n");
-    if archive.index_for_name("xl/sharedStrings.xml").is_some() {
-        result.push_str("\n\nShared text\n");
-        result
-            .push_str(&values(&xml_part(&mut archive, "xl/sharedStrings.xml")?, b"t")?.join("\n"));
+fn decode(stream: &IRandomAccessStream) -> Result<((u32, u32), Bitmap)> {
+    let decoder = BitmapDecoder::CreateAsync(stream)?.get()?;
+    let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
+    ensure!(width > 0 && height > 0 && u64::from(width) * u64::from(height) <= 400_000_000, "Picture is too large");
+    let real = (decoder.OrientedPixelWidth()?, decoder.OrientedPixelHeight()?);
+    let scale = (f64::from(IMAGE_EDGE) / f64::from(width.max(height))).min(1.);
+    let shrink = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    let transform = BitmapTransform::new()?;
+    transform.SetScaledWidth(shrink(width))?;
+    transform.SetScaledHeight(shrink(height))?;
+    transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
+    let data = decoder.GetPixelDataTransformedAsync(
+        BitmapPixelFormat::Rgba8,
+        BitmapAlphaMode::Straight,
+        &transform,
+        ExifOrientationMode::RespectExifOrientation,
+        ColorManagementMode::ColorManageToSRgb,
+    )?.get()?;
+    let pixels = data.DetachPixelData()?.to_vec();
+    let turned = real.0 != width;
+    let size = if turned { (shrink(height), shrink(width)) } else { (shrink(width), shrink(height)) };
+    ensure!(pixels.len() == size.0 as usize * size.1 as usize * 4, "Unexpected picture data");
+    Ok((real, (size.0, size.1, pixels)))
+}
+
+fn picture(path: &Path) -> Result<(Answer, Option<Bitmap>)> {
+    let stream = storage(path)?.OpenAsync(FileAccessMode::Read)?.get()?;
+    let (size, image) = decode(&stream)?;
+    Ok((Answer { size, ..Answer::default() }, Some(image)))
+}
+
+fn thumbnail(path: &Path, mode: ThumbnailMode) -> Result<Option<Bitmap>> {
+    let thumb = storage(path)?.GetThumbnailAsyncOverloadDefaultOptions(mode, 1024)?.get()?;
+    if thumb.Type()? != ThumbnailType::Image {
+        return Ok(None);
     }
-    Ok(result)
+    Ok(Some(decode(&thumb.cast()?)?.1))
+}
+
+fn media(path: &Path, extension: &str) -> Result<(Answer, Option<Bitmap>)> {
+    // A playlist with a media extension could point to the internet.
+    let mut head = [0; 16];
+    let read = File::open(path)?.read(&mut head)?;
+    let head = String::from_utf8_lossy(&head[..read]).trim_start_matches(['\u{feff}', ' ', '\n', '\r']).to_ascii_lowercase();
+    ensure!(read > 0 && !head.starts_with('<') && !head.starts_with('#') && !head.starts_with('['), "Not a media file");
+    let properties = storage(path)?.Properties()?;
+    let mut answer = Answer::default();
+    let mut fact = |name: &str, value: String| {
+        let value = value.trim().to_owned();
+        if !value.is_empty() {
+            answer.facts.push((name.to_owned(), super::styled::cell(&value)));
+        }
+    };
+    let time = |duration: windows::Foundation::TimeSpan| {
+        let seconds = duration.Duration / 10_000_000;
+        if seconds <= 0 { String::new() }
+        else if seconds >= 3600 { format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60) }
+        else { format!("{}:{:02}", seconds / 60, seconds % 60) }
+    };
+    let rate = |bits: u32| if bits == 0 { String::new() } else if bits >= 1_000_000 { format!("{:.1} Mbps", f64::from(bits) / 1e6) } else { format!("{} kbps", bits / 1000) };
+    let video = super::is_video(extension);
+    if video {
+        if let Ok(info) = properties.GetVideoPropertiesAsync().and_then(|job| job.get()) {
+            let size = (info.Width().unwrap_or(0), info.Height().unwrap_or(0));
+            fact("Title", info.Title().unwrap_or_default().to_string_lossy());
+            fact("Length", info.Duration().map(time).unwrap_or_default());
+            if size.0 > 0 { fact("Resolution", format!("{} × {}", size.0, size.1)); }
+            fact("Bit rate", info.Bitrate().map(rate).unwrap_or_default());
+            answer.size = size;
+        }
+    } else if let Ok(info) = properties.GetMusicPropertiesAsync().and_then(|job| job.get()) {
+        fact("Title", info.Title().unwrap_or_default().to_string_lossy());
+        fact("Artist", info.Artist().unwrap_or_default().to_string_lossy());
+        fact("Album", info.Album().unwrap_or_default().to_string_lossy());
+        fact("Length", info.Duration().map(time).unwrap_or_default());
+        fact("Bit rate", info.Bitrate().map(rate).unwrap_or_default());
+    }
+    let mode = if video { ThumbnailMode::VideosView } else { ThumbnailMode::MusicView };
+    let image = thumbnail(path, if video { ThumbnailMode::SingleItem } else { mode }).ok().flatten();
+    Ok((answer, image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_answers_with_wrong_sizes_are_refused() {
+        let answer = |image, extra: usize| {
+            let text = serde_json::to_vec(&Answer { image, ..Answer::default() }).unwrap();
+            let mut bytes = (text.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(text);
+            bytes.resize(bytes.len() + extra, 7);
+            bytes
+        };
+        assert!(parse(&answer((2, 2), 16)).unwrap().1.is_some());
+        assert!(parse(&answer((2, 2), 15)).is_none());
+        assert!(parse(&answer((u32::MAX, 9), 16)).is_none());
+        assert!(parse(&u32::MAX.to_le_bytes()).is_none());
+        assert!(parse(b"").is_none());
+    }
 }

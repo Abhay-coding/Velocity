@@ -98,13 +98,35 @@ In a folder, right-click a file or press **Shift+F10**, then choose **Convert & 
 
 Conversions run locally, one job at a time. Images are limited to 40 megapixels and 128 MiB of input. Image exports are static. A JPEG embedded directly in a PDF retains its metadata, including any GPS tags. Other image exports may omit metadata. Text inputs are limited to 2 MiB. Keep originals for animation, formatting and metadata.
 
-### Document previews
+### Previews
 
-Select a PDF, PPTX or PPT file in a folder or wide search results to see its preview. **Alt+P** in a folder toggles the pane manually. In search, **Space** opens a larger preview. The configured preview size limit and local file restrictions still apply.
+Press **Alt+P** in a folder to show or hide the preview pane. Drag its left edge to resize it; Velocity remembers the width. Resizing keeps the page and zoom. The pane follows the selection.
 
-Velocity embeds the Microsoft PDF and PowerPoint preview handlers when installed. Scroll in the pane to read the document or move between slides. The PDF toolbar can also jump to a page. Choose **Expand** in a single pane for a larger view. The pane stays open as you change selections. Unsupported file types show **No preview available**.
+Press **Space** on a selected file to open **Quick Look**, a floating window that also remembers its size. The arrow keys still move through the list behind it. **Space** or **Esc** closes it.
 
-If a handler cannot start, Velocity can display the first PDF page, a saved presentation cover, or text from up to 12 PPTX slide parts. Legacy PPT thumbnails depend on Windows. Protected documents and cloud placeholders may show details instead.
+| Files | What you can do |
+| --- | --- |
+| PDF | Scroll all pages, type a page number, zoom, fit the width or fit the page |
+| PPTX | The same controls, one page per slide |
+| DOCX, XLSX | Read the text with headings and lists, or browse the sheets as tables |
+| Images | Zoom, pan and rotate, with size and camera details. Rotation never changes the file. |
+| Video and audio | Play, seek and set the volume, using the codecs in Windows |
+| Markdown, source code, text | Formatted Markdown, coloured code with line numbers |
+| CSV, TSV | A table with fixed headers |
+| ZIP | The list of contents, without extracting |
+
+| Key in Quick Look | Action |
+| --- | --- |
+| **Page Up**, **Page Down** | Previous or next page |
+| **+**, **-** | Zoom |
+| **R** | Rotate a photo |
+| **P** | Play or pause |
+
+**Built-in view** and **Office view** appear for Office files when Microsoft Office is installed. The built-in view opens faster and works without Office, but it leaves out charts, animations and some layout. The Office view uses the Microsoft preview handler. If it cannot start, Velocity keeps the built-in view.
+
+Large files show their beginning: 512 KB or 5,000 lines of text, 2,000 CSV rows, 1,000 rows per XLSX sheet or 5,000 archive items. Large photos are scaled to 3,200 pixels on the longer side. The configured preview size limit still applies. Cloud files that are not on this PC show details only.
+
+PDFs, slides, Office files, large photos and media are opened in separate helper processes with limited memory. A damaged file can stop a helper but not Velocity. Files marked as downloaded from the internet are not passed to the Office handler. See [measured preview times](benchmarks/2026-12-23-previews.md).
 
 ### Folder actions
 

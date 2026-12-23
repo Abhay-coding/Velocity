@@ -9,37 +9,59 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
         Arc,
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
-use slint::{ComponentHandle, Image, ModelRc, SharedPixelBuffer, VecModel};
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::{runtime::Runtime, sync::watch, task::JoinSet};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
-use crate::{format_bytes, format_timestamp, PreviewKind, PreviewLine, PreviewView, SearchBar};
+use crate::{
+    format_bytes, format_timestamp, PreviewFact, PreviewHost, PreviewKind, PreviewLine,
+    PreviewPage, PreviewRow, PreviewSpan, PreviewTable, PreviewView, SearchBar,
+};
 
-mod media;
+mod cache;
+mod code;
 mod document;
+mod exif;
 pub(crate) mod host;
+pub(crate) mod layout;
+mod media;
+mod office;
+mod pages;
+mod player;
+mod slides;
 mod styled;
-pub(crate) use document::worker as run_document_worker;
+#[cfg(test)]
+mod trials;
+mod worker;
 
-const TEXT_BYTES: usize = 32 * 1024;
-const TEXT_LINES: usize = 200;
+const TEXT_BYTES: usize = 512 * 1024;
+const TEXT_LINES: usize = 5_000;
+const LINE_CHARS: usize = 1_000;
+const EXCERPT_LINES: usize = 200;
 const MEDIA_BYTES: u64 = 24 * 1024 * 1024;
-const ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
-const IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+const IMAGE_BYTES: u64 = 96 * 1024 * 1024;
+const IMAGE_PIXELS: u64 = 24 * 1024 * 1024;
+/// Bigger photos go to the Windows decoder, which can shrink them while reading.
+const PHOTO_PIXELS: u64 = 8 * 1024 * 1024;
+/// Larger photos are shown at this size, which still allows a close look.
+const IMAGE_EDGE: u32 = 3200;
 const OFFLINE: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN;
 const DRIVE_FIXED: u32 = 3;
 const DRIVE_REMOVABLE: u32 = 2;
+
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 struct Request {
     path: PathBuf,
@@ -47,50 +69,90 @@ struct Request {
     cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Span {
+    text: String,
+    kind: i32,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Line {
+    text: String,
+    kind: i32,
+    number: i32,
+    spans: Vec<Span>,
+    /// Escaped markup for paragraphs. Source lines use spans instead.
+    rich: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Table {
+    name: String,
+    columns: Vec<f32>,
+    header: bool,
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    fn new(name: String, rows: Vec<Vec<String>>, header: bool) -> Self {
+        let count = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut columns = vec![6; count];
+        for row in rows.iter().take(200) {
+            for (width, cell) in columns.iter_mut().zip(row) {
+                *width = cell.chars().count().max(*width);
+            }
+        }
+        let columns = columns.into_iter().map(|chars| (chars as f32 * 7. + 22.).min(320.)).collect();
+        Self { name, columns, header, rows }
+    }
+}
+
+#[derive(Clone)]
+struct Text {
+    lines: Arc<Vec<Line>>,
+    width: usize,
+    numbered: bool,
+    clipped: bool,
+}
+
+/// A finished preview. Cloning shares the pixels and text.
+#[derive(Clone)]
 pub(crate) struct Loaded {
     native_path: String,
     content: Content,
     metadata: String,
+    facts: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 enum Content {
-    Text {
-        excerpt: String,
-        clipped: bool,
-    },
-    Styled {
-        lines: Vec<PreviewLine>,
-        excerpt: String,
-        clipped: bool,
-    },
-    Picture(RgbaImage),
-    Document(RgbaImage, &'static str),
-    Frame(RgbaImage),
-    Listing {
-        entries: String,
-        total: usize,
-        shown: usize,
-    },
-    Details(&'static str),
+    Text(Text),
+    Tables { tables: Arc<Vec<Table>>, clipped: bool, note: String },
+    Picture { pixels: Pixels, size: (u32, u32) },
+    Document(Arc<pages::Book>),
+    /// A single picture that stands for a document.
+    Cover(Pixels, &'static str),
+    Frame(Pixels),
+    Listing { table: Arc<Vec<Table>>, total: usize },
+    Media { path: String, video: bool, cover: Option<Pixels> },
+    Details(String),
 }
 
 impl Loaded {
     pub(crate) fn thumbnail(self) -> Option<RgbaImage> {
-        let Content::Picture(image) = self.content else { return None };
+        let Content::Picture { pixels, .. } = self.content else { return None };
+        let image = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.as_bytes().to_vec())?;
         Some(DynamicImage::ImageRgba8(image).thumbnail(192, 136).into_rgba8())
     }
 
-    fn details(message: &'static str, metadata: Option<&Metadata>) -> Self {
-        Self::new(Content::Details(message), metadata)
+    fn details(message: impl Into<String>, metadata: Option<&Metadata>) -> Self {
+        Self::new(Content::Details(message.into()), metadata)
     }
 
     fn new(content: Content, metadata: Option<&Metadata>) -> Self {
         let metadata = metadata.map_or_else(String::new, |data| {
-            let kind = if data.is_dir() {
-                "Folder".into()
-            } else {
-                format_bytes(data.len())
-            };
+            let kind = if data.is_dir() { "Folder".into() } else { format_bytes(data.len()) };
             let modified = data
                 .modified()
                 .ok()
@@ -101,66 +163,200 @@ impl Loaded {
                 None => kind,
             }
         });
-        Self { content, metadata, native_path: String::new() }
+        Self { content, metadata, native_path: String::new(), facts: Vec::new() }
+    }
+
+    /// Approximate bytes kept alive by this preview.
+    fn cost(&self) -> usize {
+        1024 + match &self.content {
+            Content::Text(text) => text.lines.iter().map(|line| {
+                160 + line.text.len() + line.rich.len() + line.spans.iter().map(|span| 48 + span.text.len()).sum::<usize>()
+            }).sum(),
+            Content::Tables { tables, .. } | Content::Listing { table: tables, .. } => {
+                tables.iter().flat_map(|table| &table.rows).flatten().map(|cell| 40 + cell.len()).sum()
+            }
+            Content::Picture { pixels, .. } | Content::Frame(pixels) | Content::Cover(pixels, _) => pixels.as_bytes().len(),
+            Content::Media { cover, .. } => cover.as_ref().map_or(0, |pixels| pixels.as_bytes().len()),
+            Content::Document(book) => book.sizes.len() * 8,
+            Content::Details(_) => 0,
+        }
     }
 
     pub(crate) fn view(self) -> PreviewView {
+        static TOKEN: AtomicI32 = AtomicI32::new(1);
         let mut view = PreviewView {
+            token: TOKEN.fetch_add(1, Ordering::Relaxed),
             metadata: self.metadata.into(),
             native_path: self.native_path.into(),
             ..PreviewView::default()
+        };
+        let mut facts = self.facts;
+        let single = |view: &mut PreviewView, pixels: Pixels, (width, height): (u32, u32)| {
+            view.picture = Image::from_rgba8(pixels);
+            let (width, height) = (width as f32, height as f32);
+            (view.widest, view.page_width, view.page_height) = (width, width, height);
+            view.pages = ModelRc::new(VecModel::from(vec![PreviewPage {
+                top: 0., width, height, image: view.picture.clone(), ready: true, failed: false,
+            }]));
         };
         match self.content {
             Content::Details(message) => {
                 view.kind = PreviewKind::Metadata;
                 view.status = message.into();
             }
-            Content::Text { excerpt, clipped } => {
+            Content::Text(text) => {
                 view.kind = PreviewKind::Text;
-                view.text = excerpt.into();
-                view.status = if clipped {
-                    "Beginning of file".into()
-                } else {
-                    "".into()
-                };
+                view.text = text.lines.iter().take(EXCERPT_LINES).map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n").into();
+                view.line_chars = text.width as i32;
+                view.numbered = text.numbered;
+                view.status = if text.clipped { "Beginning of file" } else { "" }.into();
+                view.lines = ModelRc::new(Lines(text.lines));
             }
-            Content::Styled { lines, excerpt, clipped } => {
-                view.kind = PreviewKind::Text;
-                view.text = excerpt.into();
-                view.lines = ModelRc::new(VecModel::from(lines));
-                if clipped { view.status = "Beginning of file".into(); }
+            Content::Tables { tables, clipped, note } => {
+                view.kind = PreviewKind::Table;
+                view.status = if clipped { "Beginning of file".into() } else { note.into() };
+                view.text = tables.iter().flat_map(|table| &table.rows).take(20).map(|row| row.join(" ")).collect::<Vec<_>>().join("\n").into();
+                view.tables = show_tables(&tables);
             }
-            Content::Listing {
-                entries,
-                total,
-                shown,
-            } => {
+            Content::Listing { table, total } => {
                 view.kind = PreviewKind::Listing;
-                view.text = entries.into();
-                view.status = format!("ZIP archive · Showing {shown} of {total} entries").into();
+                let rows = &table[0].rows[1..];
+                view.text = rows.iter().take(EXCERPT_LINES).map(|row| row[0].as_str()).collect::<Vec<_>>().join("\n").into();
+                view.status = if rows.len() < total { format!("Showing {} of {total} items", rows.len()) }
+                    else { format!("{total} item{}", if total == 1 { "" } else { "s" }) }.into();
+                view.tables = show_tables(&table);
             }
-            Content::Document(ref image, label) => {
+            Content::Document(book) => {
                 view.kind = PreviewKind::Document;
-                view.status = label.into();
-                view.picture = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                    image.as_raw(), image.width(), image.height(),
-                ));
+                view.slides = book.slides;
+                view.widest = book.sizes.iter().map(|size| size.0).fold(1., f32::max);
+(view.page_width, view.page_height) = common(&book.sizes);
+                view.pages = pages::PageModel::show(book);
+                view.picture = view.pages.row_data(0).map(|page| page.image).unwrap_or_default();
             }
-            Content::Picture(ref image) | Content::Frame(ref image) => {
-                view.kind = if matches!(self.content, Content::Frame(_)) {
-                    view.status = "First video frame".into();
-                    PreviewKind::Frame
-                } else {
-                    PreviewKind::Picture
-                };
-                view.picture = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                    image.as_raw(),
-                    image.width(),
-                    image.height(),
-                ));
+            Content::Cover(pixels, label) => {
+                view.kind = PreviewKind::Document;
+                view.slides = true;
+                view.status = label.into();
+                let size = (pixels.width(), pixels.height());
+                single(&mut view, pixels, size);
+            }
+            Content::Picture { pixels, size } => {
+                view.kind = PreviewKind::Picture;
+                view.status = format!("{} × {}", size.0, size.1).into();
+                facts.insert(0, ("Dimensions".into(), format!("{} × {}  ·  {:.1} MP", size.0, size.1, f64::from(size.0) * f64::from(size.1) / 1e6)));
+                single(&mut view, pixels, size);
+            }
+            Content::Frame(pixels) => {
+                view.kind = PreviewKind::Frame;
+                view.status = "First video frame".into();
+                view.picture = Image::from_rgba8(pixels);
+            }
+            Content::Media { path, video, cover } => {
+                view.kind = PreviewKind::Media;
+                view.media_path = path.into();
+                view.video = video;
+                view.picture = cover.map(Image::from_rgba8).unwrap_or_default();
             }
         }
+        view.facts = ModelRc::new(VecModel::from(facts.into_iter().map(|(label, value)| PreviewFact { label: label.into(), value: value.into() }).collect::<Vec<_>>()));
         view
+    }
+}
+
+/// The page size used most often, so one wide page does not shrink the others.
+fn common(sizes: &[(f32, f32)]) -> (f32, f32) {
+    let mut counts = std::collections::HashMap::new();
+    for (index, size) in sizes.iter().enumerate() {
+        counts.entry((size.0 as i32, size.1 as i32)).or_insert((0usize, index)).0 += 1;
+    }
+    counts.into_values().max_by_key(|(count, first)| (*count, std::cmp::Reverse(*first))).map_or((1., 1.), |(_, index)| sizes[index])
+}
+
+/// Builds rows only when they scroll into view.
+struct Lines(Arc<Vec<Line>>);
+
+impl Model for Lines {
+    type Data = PreviewLine;
+    fn row_count(&self) -> usize { self.0.len() }
+    fn model_tracker(&self) -> &dyn ModelTracker { &() }
+    fn row_data(&self, row: usize) -> Option<PreviewLine> {
+        let line = self.0.get(row)?;
+        let tabs = |text: &str| SharedString::from(text.replace('\t', "    "));
+        Some(PreviewLine {
+            text: tabs(&line.text),
+            kind: line.kind,
+            number: line.number,
+            spans: if line.spans.is_empty() { ModelRc::default() } else {
+                ModelRc::new(VecModel::from(line.spans.iter().map(|span| PreviewSpan { text: tabs(&span.text), kind: span.kind }).collect::<Vec<_>>()))
+            },
+            rich: if line.rich.is_empty() { Default::default() } else {
+                slint::StyledText::from_markdown(&line.rich).unwrap_or_else(|_| slint::StyledText::from_plain_text(&line.text))
+            },
+        })
+    }
+}
+
+/// The rows below the header, which the list never sees as a row of its own.
+struct Rows(Arc<Vec<Table>>, usize);
+
+impl Rows {
+    fn body(&self) -> &[Vec<String>] {
+        let table = &self.0[self.1];
+        &table.rows[usize::from(table.header).min(table.rows.len())..]
+    }
+}
+
+impl Model for Rows {
+    type Data = PreviewRow;
+    fn row_count(&self) -> usize { self.body().len() }
+    fn model_tracker(&self) -> &dyn ModelTracker { &() }
+    fn row_data(&self, row: usize) -> Option<PreviewRow> {
+        let cells: Vec<SharedString> = self.body().get(row)?.iter().map(Into::into).collect();
+        Some(PreviewRow { cells: ModelRc::new(VecModel::from(cells)) })
+    }
+}
+
+fn show_tables(tables: &Arc<Vec<Table>>) -> ModelRc<PreviewTable> {
+    ModelRc::new(VecModel::from(tables.iter().enumerate().map(|(index, table)| PreviewTable {
+        name: (&table.name).into(),
+        width: table.columns.iter().sum(),
+        columns: ModelRc::new(VecModel::from(table.columns.clone())),
+        titles: match table.rows.first().filter(|_| table.header) {
+            Some(titles) => ModelRc::new(VecModel::from(titles.iter().map(SharedString::from).collect::<Vec<_>>())),
+            None => ModelRc::default(),
+        },
+        rows: ModelRc::new(Rows(tables.clone(), index)),
+    }).collect::<Vec<_>>()))
+}
+
+/// Connects the viewer controls of any window that shows previews.
+pub(crate) fn connect_viewer<T: ComponentHandle + 'static>(ui: &T, host: fn(&T) -> PreviewHost<'_>) {
+    host(ui).on_page_at(|pages, position| pages::page_at(&pages, position));
+    host(ui).on_show_pages(|pages, first, last, scale| pages::want(&pages, first, last, scale));
+    layout::connect(ui, host);
+    host::connect(ui, host);
+    player::connect(ui, host);
+}
+
+/// The app starts itself again to read untrusted files in another process.
+fn program() -> io::Result<PathBuf> {
+    let current = std::env::current_exe()?;
+    if cfg!(test) {
+        let built = current.ancestors().map(|folder| folder.join("velocity-ui.exe")).find(|path| path.is_file());
+        return built.ok_or_else(|| io::ErrorKind::NotFound.into());
+    }
+    Ok(current)
+}
+
+/// Entry point for helper processes. They never create a window of their own.
+pub(crate) fn run_worker(mut args: impl Iterator<Item = std::ffi::OsString>) -> anyhow::Result<()> {
+    let (Some(mode), Some(path)) = (args.next(), args.next()) else { anyhow::bail!("Invalid preview request") };
+    let path = PathBuf::from(path);
+    match mode.to_str() {
+        Some("play") => player::run(&path, args.collect()),
+        Some(mode) => document::run(mode, &path),
+        None => anyhow::bail!("Invalid preview request"),
     }
 }
 
@@ -203,6 +399,10 @@ impl PaintTiming {
                 "webp" => "webp_image",
                 _ => "image",
             },
+            PreviewKind::Document if ui.get_preview_view().slides => "slides",
+            PreviewKind::Document => "pdf",
+            PreviewKind::Table => "table",
+            PreviewKind::Media => "media",
             PreviewKind::Metadata | PreviewKind::Text => "details",
             _ => return,
         };
@@ -262,6 +462,7 @@ pub(crate) fn connect(
                     }
                     ui.set_preview_view(loaded.view());
                     ui.set_preview_response_path(request.label.as_str().into());
+                    crate::quick_look::sync(&ui);
                 });
             });
         }
@@ -298,6 +499,7 @@ pub(crate) fn connect(
         }
         ui.set_preview_response_path("".into());
         ui.set_preview_view(PreviewView::default());
+        crate::quick_look::sync(&ui);
         send.send_replace(None);
         if label.is_empty() {
             return;
@@ -327,24 +529,43 @@ pub(crate) fn connect(
 }
 
 pub(crate) fn pdf_cover(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<u8>> {
-    let Some(page) = document::worker_bytes(path, cancel)? else {
+    let Some(page) = document::cover(path, cancel)? else {
         anyhow::bail!("Cannot render PDF cover or conversion cancelled");
     };
     anyhow::ensure!(image::guess_format(&page)? == ImageFormat::Png, "Expected a PNG page");
     Ok(page)
 }
 
+fn extension(path: &Path) -> String {
+    path.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase()
+}
+
 pub(crate) fn auto_document(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
-        ["pdf", "ppt", "pptx"].iter().any(|e| ext.eq_ignore_ascii_case(e))
-    })
+    matches!(extension(path).as_str(), "pdf" | "ppt" | "pptx")
+}
+
+fn is_video(extension: &str) -> bool {
+    matches!(extension, "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "wmv" | "mpg" | "mpeg" | "3gp" | "m2ts" | "mts")
+}
+
+fn is_media(extension: &str) -> bool {
+    is_video(extension) || matches!(extension, "mp3" | "m4a" | "aac" | "wav" | "flac" | "wma" | "ogg" | "opus" | "aif" | "aiff")
 }
 
 pub(crate) fn load(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<Loaded> {
+    load_with(path, max_bytes, cancelled, true)
+}
+
+/// Thumbnails skip the shared cache, so a folder of photos cannot push out open documents.
+pub(crate) fn load_thumbnail(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> Option<RgbaImage> {
+    load_with(path, max_bytes, cancelled, false)?.thumbnail()
+}
+
+fn load_with(path: &Path, max_bytes: u64, cancelled: &AtomicBool, keep: bool) -> Option<Loaded> {
     if cancelled.load(Ordering::Acquire) {
         return None;
     }
-    let result = read_preview(path, max_bytes, cancelled);
+    let result = read_preview(path, max_bytes, cancelled, keep);
     #[cfg(feature = "desktop-acceptance")]
     if matches!(
         &result,
@@ -386,7 +607,7 @@ fn can_read_local(path: &Path) -> bool {
     })
 }
 
-fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Result<Loaded> {
+fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool, keep: bool) -> io::Result<Loaded> {
     if !can_read_local(path) {
         return Ok(Loaded::details(
             "Content preview is available for local files.",
@@ -418,124 +639,187 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool) -> io::Resu
     if !metadata.is_file() {
         return detail("Content preview is unavailable for this item.");
     }
-    if metadata.len() > max_bytes {
-        return detail("This file exceeds the preview size limit.");
-    }
-
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let format = match extension.as_str() {
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "png" => Some(ImageFormat::Png),
-        "bmp" => Some(ImageFormat::Bmp),
-        "webp" => Some(ImageFormat::WebP),
-        _ => None,
-    };
-    let is_avi = extension == "avi";
-    let is_zip = extension == "zip";
-    if matches!(extension.as_str(), "pdf" | "docx" | "ppt" | "pptx" | "xlsx") {
-        let mut loaded = match document::render(path, &extension, cancelled) {
-            Ok(Some(Content::Picture(image))) => {
-                let label = if extension == "pdf" { "PDF  ·  First page" } else { "PowerPoint  ·  Cover" };
-                Loaded::new(Content::Document(image, label), Some(&metadata))
-            }
-            Ok(Some(content)) => Loaded::new(content, Some(&metadata)),
-            _ if extension == "ppt" => Loaded::details("No Windows slide thumbnail. Save as PPTX with a preview image.", Some(&metadata)),
-            _ => Loaded::details("Cannot preview this document. It may be protected, damaged, or slow to open.", Some(&metadata)),
-        };
-        if auto_document(path) {
-            loaded.native_path = path.to_str().unwrap_or_default().to_owned();
+    // Another process can change the file while it is read. The key is checked again before keeping it.
+    let key = cache::FileKey::new(path, &metadata);
+    if keep {
+        if let Some(loaded) = cache::file(&key) {
+            return Ok(loaded);
         }
-        return Ok(loaded);
     }
-    let media = format.is_some() || is_avi || is_zip;
-    let text = matches!(
-        extension.as_str(),
-        "" | "txt"
-            | "md"
-            | "log"
-            | "csv"
-            | "tsv"
-            | "json"
-            | "jsonl"
-            | "toml"
-            | "yaml"
-            | "yml"
-            | "xml"
-            | "html"
-            | "css"
-            | "ini"
-            | "rs"
-            | "py"
-            | "js"
-            | "ts"
-            | "ps1"
-            | "sh"
-            | "c"
-            | "cpp"
-            | "h"
-            | "go"
-            | "java"
-            | "cs"
-            | "sql"
-    );
-    if !text && !media { return detail("No preview available."); }
-    let limit = if is_zip {
-        ARCHIVE_BYTES.min(max_bytes)
-    } else if media {
-        MEDIA_BYTES.min(max_bytes)
-    } else if text {
-        TEXT_BYTES as u64
-    } else {
-        512
-    };
-    if media && metadata.len() > limit {
-        return detail("This file exceeds the preview size limit.");
-    }
-
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) => return detail(unavailable_message(&error)),
-    };
-    let actual = file.metadata()?;
-    if attributes_block_preview(actual.file_attributes()) || !actual.is_file() {
-        return detail("Content is unavailable offline or at this location.");
-    }
-    if actual.len() > max_bytes {
-        return detail("This file exceeds the preview size limit.");
-    }
-    let bytes = read_prefix(&mut file, limit as usize + 1, cancelled)?;
-    drop(file);
+    let extension = extension(path);
+    let (content, facts) = read_content(path, &extension, &key, &metadata, max_bytes, cancelled)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    if media && bytes.len() as u64 > limit {
-        return detail("This file exceeds the preview size limit.");
+    let failed = matches!(content, Content::Details(_));
+    let mut loaded = Loaded::new(content, Some(&metadata));
+    loaded.facts = facts;
+    if host::available(&extension) {
+        if from_internet(path) {
+            if matches!(extension.as_str(), "doc" | "xls" | "rtf") {
+                loaded.content = Content::Details("This file came from the internet. Open it to view it in Office's protected mode.".into());
+            }
+        } else {
+            loaded.native_path = path.to_str().unwrap_or_default().to_owned();
+        }
     }
-    let content = if let Some(format) = format {
-        preview_image(&bytes, format, cancelled)
-            .map(Content::Picture)
-            .unwrap_or(Content::Details(
-                "This image is invalid or too large to preview.",
-            ))
-    } else if is_avi {
-        media::avi_frame(&bytes, cancelled).unwrap_or(Content::Details(
-            "A Motion JPEG frame could not be read from this AVI.",
-        ))
-    } else if is_zip {
-        media::archive_listing(&bytes)
-            .unwrap_or(Content::Details("This ZIP listing could not be read."))
-    } else {
-        preview_text(&bytes).map_or(Content::Details("No preview available."), |content| styled::format(content, &extension))
+    let unchanged = fs::symlink_metadata(path).is_ok_and(|now| cache::FileKey::new(path, &now) == key);
+    if keep && !failed && unchanged {
+        let mut shelved = loaded.clone();
+        if let Content::Document(book) = &mut shelved.content {
+            *book = book.shelved();
+        }
+        cache::keep_file(key, &shelved);
+    }
+    Ok(loaded)
+}
+
+/// Files marked by a browser or mail app are never handed to other apps' preview code.
+fn from_internet(path: &Path) -> bool {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let mut mark = String::new();
+    File::open(stream).is_ok_and(|file| {
+        let _ = file.take(4096).read_to_string(&mut mark);
+        mark.lines().any(|line| matches!(line.trim(), "ZoneId=3" | "ZoneId=4"))
+    })
+}
+
+type Facts = Vec<(String, String)>;
+
+fn read_content(path: &Path, extension: &str, key: &cache::FileKey, metadata: &Metadata, max_bytes: u64, cancelled: &AtomicBool) -> io::Result<(Content, Facts)> {
+    let details = |message: &str| Ok((Content::Details(message.into()), Vec::new()));
+    const TOO_BIG: &str = "This file exceeds the preview size limit.";
+    match extension {
+        // Pages are streamed from disk, so size alone does not matter.
+        "pdf" | "pptx" | "pptm" | "ppsx" => {
+            if let Err(error) = open_checked(path) {
+                return details(unavailable_message(&error));
+            }
+            return match pages::open(path, key.clone(), extension != "pdf", cancelled) {
+                Ok(book) => Ok((Content::Document(book), Vec::new())),
+                Err(reason) => details(&reason),
+            };
+        }
+        "docx" | "docm" | "xlsx" | "xlsm" | "ppt" | "pps" => {
+            if metadata.len() > max_bytes {
+                return details(TOO_BIG);
+            }
+            if let Err(error) = open_checked(path) {
+                return details(unavailable_message(&error));
+            }
+            return match document::ask(path, cancelled)? {
+                Some((_, Some(image))) => Ok((Content::Cover(image, "Cover"), Vec::new())),
+                Some((answer, None)) if !answer.tables.is_empty() && answer.tables.iter().all(|table| table.columns.len() < 100) => {
+                    Ok((Content::Tables { tables: Arc::new(answer.tables), clipped: answer.clipped, note: answer.note }, answer.facts))
+                }
+                Some((answer, None)) if !answer.lines.is_empty() => {
+                    Ok((Content::Text(Text { lines: Arc::new(answer.lines), width: 0, numbered: false, clipped: answer.clipped }), answer.facts))
+                }
+                _ if matches!(extension, "ppt" | "pps") => details("This older format needs PowerPoint. Save it as PPTX to preview it here."),
+                _ => details("This document is protected, damaged or empty."),
+            };
+        }
+        "doc" | "xls" | "rtf" => return details("This format needs Microsoft Office for a preview."),
+        "zip" | "jar" | "nupkg" | "vsix" => {
+            let file = match open_checked(path) {
+                Ok(file) => file,
+                Err(error) => return details(unavailable_message(&error)),
+            };
+            let content = media::archive_listing(file, cancelled);
+            return Ok((content.unwrap_or(Content::Details("This ZIP listing could not be read.".into())), Vec::new()));
+        }
+        _ => {}
+    }
+    if is_media(extension) {
+        let mut file = match open_checked(path) {
+            Ok(file) => file,
+            Err(error) => return details(unavailable_message(&error)),
+        };
+        if extension == "avi" && metadata.len() <= MEDIA_BYTES {
+            let bytes = read_prefix(&mut file, MEDIA_BYTES as usize, cancelled)?;
+            // Some small camera clips have no Windows codec, but their first frame is a JPEG.
+            if let Some(frame) = media::avi_frame(&bytes, cancelled) {
+                return Ok((frame, Vec::new()));
+            }
+        }
+        drop(file);
+        let Some((answer, cover)) = document::ask(path, cancelled)? else {
+            return details("This media file is damaged or not supported.");
+        };
+        let content = Content::Media { path: path.to_str().unwrap_or_default().to_owned(), video: is_video(extension), cover };
+        return Ok((content, answer.facts));
+    }
+    if let Some(format) = image_format(extension) {
+        if metadata.len() > max_bytes.min(IMAGE_BYTES) {
+            return details(TOO_BIG);
+        }
+        let mut file = match open_checked(path) {
+            Ok(file) => file,
+            Err(error) => return details(unavailable_message(&error)),
+        };
+        let bytes = read_prefix(&mut file, IMAGE_BYTES as usize + 1, cancelled)?;
+        let (decoded, facts) = photo(&bytes, format, cancelled);
+        if let Some((pixels, size)) = decoded {
+            return Ok((Content::Picture { pixels, size }, facts));
+        }
+        drop(bytes);
+        return windows_picture(path, facts, cancelled);
+    }
+    if matches!(extension, "gif" | "tif" | "tiff" | "ico" | "heic" | "heif" | "avif" | "jxr" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "orf" | "rw2") {
+        if metadata.len() > max_bytes.max(IMAGE_BYTES) {
+            return details(TOO_BIG);
+        }
+        if let Err(error) = open_checked(path) {
+            return details(unavailable_message(&error));
+        }
+        return windows_picture(path, Vec::new(), cancelled);
+    }
+    let mut file = match open_checked(path) {
+        Ok(file) => file,
+        Err(error) => return details(unavailable_message(&error)),
     };
-    Ok(Loaded::new(content, Some(&actual)))
+    let head = read_prefix(&mut file, 4096, cancelled)?;
+    if head.is_empty() {
+        return details("Empty file");
+    }
+    // A quick look at the start avoids reading large binary files.
+    if head.contains(&0) && !head.starts_with(&[0xff, 0xfe]) && !head.starts_with(&[0xfe, 0xff]) {
+        return details("No preview available.");
+    }
+    let mut bytes = head;
+    bytes.extend(read_prefix(&mut file, TEXT_BYTES + 1 - bytes.len().min(TEXT_BYTES), cancelled)?);
+    let known = code::known(extension) || matches!(extension, "" | "txt" | "log" | "md" | "markdown" | "csv" | "tsv");
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().trim_start_matches('.').to_ascii_lowercase();
+    let style = if code::known(extension) || !code::known(&name) { extension } else { &name };
+    Ok((decode_text(&bytes, known).map_or(Content::Details("No preview available.".into()), |(text, clipped)| styled::format(text, clipped, style)), Vec::new()))
+}
+
+fn image_format(extension: &str) -> Option<ImageFormat> {
+    Some(match extension {
+        "jpg" | "jpeg" | "jfif" => ImageFormat::Jpeg,
+        "png" => ImageFormat::Png,
+        "bmp" => ImageFormat::Bmp,
+        "webp" => ImageFormat::WebP,
+        _ => return None,
+    })
+}
+
+fn windows_picture(path: &Path, facts: Facts, cancelled: &AtomicBool) -> io::Result<(Content, Facts)> {
+    Ok(match document::ask(path, cancelled)? {
+        Some((answer, Some(pixels))) => (Content::Picture { pixels, size: answer.size }, facts),
+        _ => (Content::Details("This picture is damaged, or Windows has no codec for it.".into()), Vec::new()),
+    })
+}
+
+/// Opens a file without following links and without blocking other apps.
+fn open_checked(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let actual = file.metadata()?;
+    if attributes_block_preview(actual.file_attributes()) || !actual.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
 }
 
 fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
@@ -556,84 +840,81 @@ fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Res
 }
 
 pub(crate) fn archive_member(name: &str, bytes: &[u8], cancelled: &AtomicBool) -> Loaded {
-    let format = Path::new(name).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    let image = match format.as_deref() {
-        Some("png") => Some(ImageFormat::Png),
-        Some("jpg" | "jpeg") => Some(ImageFormat::Jpeg),
-        Some("bmp") => Some(ImageFormat::Bmp),
-        Some("webp") => Some(ImageFormat::WebP),
-        _ => None,
-    };
-    let content = if let Some(format) = image {
-        preview_image(bytes, format, cancelled).map(Content::Picture)
+    let extension = extension(Path::new(name));
+    let content = if let Some(format) = image_format(&extension) {
+        photo(bytes, format, cancelled).0.map(|(pixels, size)| Content::Picture { pixels, size })
     } else {
-        preview_text(bytes)
-    }.unwrap_or(Content::Details("No supported preview for this member."));
-    Loaded { content, native_path: String::new(), metadata: format_bytes(bytes.len() as u64) }
+        decode_text(bytes, false).map(|(text, clipped)| styled::format(text, clipped, &extension))
+    }.unwrap_or(Content::Details("No supported preview for this member.".into()));
+    let mut loaded = Loaded::new(content, None);
+    loaded.metadata = format_bytes(bytes.len() as u64);
+    loaded
 }
 
-fn preview_text(bytes: &[u8]) -> Option<Content> {
-    let clipped = bytes.len() > TEXT_BYTES;
+/// Text in UTF-8, UTF-16 or, for known text files, the older Windows encoding.
+fn decode_text(bytes: &[u8], known: bool) -> Option<(String, bool)> {
+    let mut clipped = bytes.len() > TEXT_BYTES;
     let bytes = &bytes[..bytes.len().min(TEXT_BYTES)];
+    let wide = |body: &[u8], word: fn([u8; 2]) -> u16| String::from_utf16_lossy(&body.chunks_exact(2).map(|c| word([c[0], c[1]])).collect::<Vec<_>>());
     let mut text = if let Some(body) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        let words: Vec<_> = body
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16(&words).ok()?
+        wide(body, u16::from_le_bytes)
+    } else if let Some(body) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        wide(body, u16::from_be_bytes)
     } else {
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
         match std::str::from_utf8(bytes) {
             Ok(text) => text.to_owned(),
-            Err(error) if clipped && error.error_len().is_none() => {
-                std::str::from_utf8(&bytes[..error.valid_up_to()])
-                    .ok()?
-                    .to_owned()
-            }
+            Err(error) if clipped && error.error_len().is_none() => std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?.to_owned(),
+            Err(_) if known => bytes.iter().map(|byte| char::from(*byte)).filter(|ch| !('\u{80}'..'\u{a0}').contains(ch)).collect(),
             Err(_) => return None,
         }
     };
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-    {
+    if text.contains('\0') || text.chars().take(4096).filter(|ch| ch.is_control() && !matches!(ch, '\t' | '\r' | '\n' | '\u{1b}' | '\u{c}')).count() > 0 {
         return None;
     }
-    if text.is_empty() {
-        return Some(Content::Details("Empty file"));
-    }
-    let end = text
-        .match_indices('\n')
-        .nth(TEXT_LINES - 1)
-        .map(|(end, _)| end);
-    if let Some(end) = end {
+    if let Some((end, _)) = text.match_indices('\n').nth(TEXT_LINES - 1) {
+        clipped |= end + 1 < text.len();
         text.truncate(end);
     }
-    Some(Content::Text {
-        excerpt: text,
-        clipped: clipped || end.is_some(),
-    })
+    (!text.is_empty()).then_some((text, clipped))
 }
 
-fn preview_image(bytes: &[u8], format: ImageFormat, cancelled: &AtomicBool) -> Option<RgbaImage> {
+fn decoder(bytes: &[u8], format: ImageFormat) -> Option<impl ImageDecoder + '_> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    let decoder = reader.into_decoder().ok()?;
+    reader.into_decoder().ok()
+}
+
+fn decode_image(bytes: &[u8], format: ImageFormat) -> Option<RgbaImage> {
+    let decoder = decoder(bytes, format)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > IMAGE_PIXELS || cancelled.load(Ordering::Acquire) {
+    if u64::from(width) * u64::from(height) > IMAGE_PIXELS {
         return None;
     }
-    let image = DynamicImage::from_decoder(decoder).ok()?;
+    Some(DynamicImage::from_decoder(decoder).ok()?.into_rgba8())
+}
+
+type Photo = (Pixels, (u32, u32));
+
+/// Decodes a photo upright. Camera details survive even when the photo is too large.
+fn photo(bytes: &[u8], format: ImageFormat, cancelled: &AtomicBool) -> (Option<Photo>, Facts) {
+    let Some(mut decoder) = decoder(bytes, format) else { return (None, Vec::new()) };
+    let facts = decoder.exif_metadata().ok().flatten().map(|data| exif::facts(&data)).unwrap_or_default();
+    let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > PHOTO_PIXELS || cancelled.load(Ordering::Acquire) {
+        return (None, facts);
+    }
+    let Ok(mut image) = DynamicImage::from_decoder(decoder) else { return (None, facts) };
     if cancelled.load(Ordering::Acquire) {
-        return None;
+        return (None, facts);
     }
-    Some(if width > 1600 || height > 1200 {
-        image.thumbnail(1600, 1200).into_rgba8()
-    } else {
-        image.into_rgba8()
-    })
+    image.apply_orientation(turn);
+    let size = (image.width(), image.height());
+    let image = if width.max(height) > IMAGE_EDGE { image.thumbnail(IMAGE_EDGE, IMAGE_EDGE) } else { image }.into_rgba8();
+    (Some((Pixels::clone_from_slice(image.as_raw(), image.width(), image.height()), size)), facts)
 }
 
 #[cfg(test)]
@@ -641,27 +922,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_wide_page_does_not_set_the_fit_size() {
+        assert_eq!(common(&[(1200., 800.), (600., 800.), (600., 800.)]), (600., 800.));
+        assert_eq!(common(&[(600., 800.), (800., 600.)]), (600., 800.));
+    }
+
+    #[test]
+    fn table_headers_are_not_repeated_as_rows() {
+        let rows = vec![vec!["Name".to_owned()], vec!["Oak".to_owned()]];
+        let table = |header| Table::new(String::new(), rows.clone(), header);
+        let tables = Arc::new(vec![table(true), table(false)]);
+        assert_eq!(Rows(tables.clone(), 0).row_count(), 1);
+        assert_eq!(Rows(tables, 1).row_count(), 2);
+    }
+
+    #[test]
     fn unsupported_file_has_no_binary_dump_or_native_handler() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.exe");
         fs::write(&path, b"MZ\0\0").unwrap();
-        let result = read_preview(&path, 1024, &AtomicBool::new(false)).unwrap();
-        assert!(matches!(result.content, Content::Details("No preview available.")));
+        let result = read_preview(&path, 1024, &AtomicBool::new(false), true).unwrap();
+        assert!(matches!(result.content, Content::Details(text) if text == "No preview available."));
         assert!(result.native_path.is_empty());
     }
 
     #[test]
     fn text_is_bounded_and_binary_is_rejected() {
-        let input = "line\n".repeat(250);
-        let Some(Content::Text { excerpt, clipped }) = preview_text(input.as_bytes()) else {
-            panic!("expected text")
-        };
-        assert_eq!(excerpt.lines().count(), 200);
-        assert!(clipped);
-        assert!(preview_text(b"binary\0payload").is_none());
-        assert!(
-            matches!(preview_text(&[0xff, 0xfe, b'A', 0]), Some(Content::Text { excerpt, .. }) if excerpt == "A")
-        );
+        let (text, clipped) = decode_text("line\n".repeat(6000).as_bytes(), true).unwrap();
+        assert_eq!((text.lines().count(), clipped), (TEXT_LINES, true));
+        assert!(decode_text(b"binary\0payload", true).is_none());
+        assert_eq!(decode_text(&[0xff, 0xfe, b'A', 0], false).unwrap().0, "A");
+        assert_eq!(decode_text(&[0xfe, 0xff, 0, b'A'], false).unwrap().0, "A");
+        assert_eq!(decode_text(b"caf\xe9", true).unwrap().0, "caf\u{e9}");
+        assert!(decode_text(b"caf\xe9", false).is_none());
     }
 
     #[test]

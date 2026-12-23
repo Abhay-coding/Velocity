@@ -1,33 +1,47 @@
 use std::{
-    io::Cursor,
-    sync::atomic::{AtomicBool, Ordering},
+    fs::File,
+    io::BufReader,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use image::ImageFormat;
 
-use super::{preview_image, Content};
+use super::{format_bytes, photo, styled::cell, Content, Table};
 
-pub(super) fn archive_listing(bytes: &[u8]) -> Option<Content> {
-    let archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+const MEMBERS: usize = 5_000;
+
+/// Lists a ZIP from its directory. Nothing is unpacked.
+pub(super) fn archive_listing(file: File, cancelled: &AtomicBool) -> Option<Content> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut archive = zip::ZipArchive::new(BufReader::new(file)).ok()?;
     if archive.is_empty() {
-        return Some(Content::Details("Empty ZIP archive"));
+        return Some(Content::Details("Empty ZIP archive".into()));
     }
-    const MAX_MEMBERS: usize = 32;
-    let mut listing = String::new();
-    for name in archive.file_names().take(MAX_MEMBERS) {
-        let name = name.ok()?;
-        listing.extend(name.chars().take(220).map(|ch| match ch {
-            '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
-            _ if ch.is_control() => '\u{fffd}',
-            _ => ch,
-        }));
-        listing.push('\n');
+    let total = archive.len();
+    let mut rows = vec![vec!["Name".to_owned(), "Size".to_owned(), "Modified".to_owned()]];
+    for index in 0..total.min(MEMBERS) {
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        if Instant::now() > deadline {
+            break;
+        }
+        // Raw access reads details without decompressing or needing a password.
+        let Ok(member) = archive.by_index_raw(index) else { continue };
+        let name: String = member.name().map(|name| cell(&name)).unwrap_or_else(|_| "Unreadable name".into());
+        let size = if member.is_dir() { "Folder".into() } else { format_bytes(member.size()) };
+        let time = member.last_modified().filter(|time| time.year() > 1980).map_or_else(String::new, |time| {
+            format!("{}-{:02}-{:02} {:02}:{:02}", time.year(), time.month(), time.day(), time.hour(), time.minute())
+        });
+        rows.push(vec![name + if member.encrypted() { "  (locked)" } else { "" }, size, time]);
     }
-    Some(Content::Listing {
-        entries: listing,
-        total: archive.len(),
-        shown: archive.len().min(MAX_MEMBERS),
-    })
+    let mut table = Table::new(String::new(), rows, true);
+    table.columns = vec![260., 78., 128.];
+    Some(Content::Listing { table: Arc::new(vec![table]), total })
 }
 
 /// Read the first JPEG frame of a Motion JPEG stream in a bounded RIFF AVI.
@@ -67,7 +81,7 @@ pub(super) fn avi_frame(bytes: &[u8], cancelled: &AtomicBool) -> Option<Content>
             break;
         }
     }
-    preview_image(frame?, ImageFormat::Jpeg, cancelled).map(Content::Frame)
+    photo(frame?, ImageFormat::Jpeg, cancelled).0.map(|(pixels, _)| Content::Frame(pixels))
 }
 
 fn list<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {

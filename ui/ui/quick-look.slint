@@ -1,0 +1,81 @@
+import { Palette } from "std-widgets.slint";
+import { Theme, VelocityWindow, Button, EntryIcon } from "theme.slint";
+import { PreviewContent, PreviewView } from "preview.slint";
+
+export component QuickLookWindow inherits VelocityWindow {
+    in property <bool> dark: true;
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    in property <string> name;
+    in property <string> place;
+    in property <string> category;
+    in property <bool> folder;
+    in property <bool> ready;
+    in property <PreviewView> view;
+    in-out property <bool> facts;
+    // The page in view, counted from zero.
+    out property <int> page: body.page;
+    callback forward(string);
+    callback dismiss();
+    callback open-item();
+    callback drag();
+    callback fill();
+    title: name == "" ? "Quick Look" : name + " · Quick Look";
+    no-frame: true;
+    default-font-family: "Segoe UI";
+    resize-border-width: 6px;
+    min-width: 380px; min-height: 280px;
+    preferred-width: 940px; preferred-height: 700px;
+    background: Theme.surface;
+    public function focus-keys() { keys.focus(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Space { dismiss(); return accept; }
+            if event.modifiers.alt || event.modifiers.meta { return reject; }
+            if body.key(event) == accept { return accept; }
+            if event.text == Key.Return { open-item(); return accept; }
+            if (event.text == "i" || event.text == "I") { facts = !facts; return accept; }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                || event.text == Key.Home || event.text == Key.End { forward(event.text); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 1px;
+            Rectangle {
+                height: max(50px, 44px * Theme.text-scale);
+                grip := TouchArea {
+                    pointer-event(event) => { if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { keys.focus(); drag(); } }
+                    double-clicked => { fill(); }
+                }
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 10px; spacing: 11px;
+                    VerticalLayout { alignment: center; EntryIcon { folder: root.folder; category: root.category; } }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 1px;
+                        Text { text: name; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; overflow: elide; }
+                        if place != "": Text { text: place; color: Theme.muted; font-size: 11px * Theme.text-scale; overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            if view.facts.length > 0: Button { text: "File details, I"; hide-caption: true; compact: true; quiet: true; active: facts; glyph: "M 8 1.8 A 6.2 6.2 0 1 1 7.99 1.8 M 8 7.4 V 11.2 M 8 4.9 V 5"; clicked => { facts = !facts; keys.focus(); } }
+                            Button { text: "Open"; accessible-name: "Open file, Enter"; compact: true; primary: true; clicked => { open-item(); } }
+                            Button { text: "Close Quick Look, Space"; hide-caption: true; compact: true; quiet: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { dismiss(); } }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-bottom: 8px;
+                body := PreviewContent {
+                    live: true; view: root.view; ready: root.ready; item-name: root.name; facts-shown: root.facts;
+                    vertical-stretch: 1; horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+    Rectangle { border-width: 1px; border-color: Theme.line; border-radius: 8px; }
+}

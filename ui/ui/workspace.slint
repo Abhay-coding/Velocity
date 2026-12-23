@@ -1,6 +1,6 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, EntryIcon, Glyph, Theme, VelocityWindow } from "theme.slint";
-import { PreviewContent, PreviewView, PreviewKind, PreviewDivider } from "preview.slint";
+import { PreviewContent, PreviewView, PreviewDivider, PreviewHost } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
@@ -147,6 +147,8 @@ component PanePanel inherits Rectangle {
     callback command(FileCommand);
     callback back();
     callback find-typed(string) -> int;
+    callback quick-look(bool);
+    in property <bool> quick-shown;
     callback rename-edited(string);
     callback rename-finished(bool);
     in property <bool> renaming;
@@ -348,11 +350,14 @@ component PanePanel inherits Rectangle {
                     if event.text == "a" || event.text == "A" { command(FileCommand.select-all); return accept; }
                 }
                 if event.text == Key.Return && pane.selected >= 0 { open(pane.selected); return accept; }
+                if event.text == Key.Escape && quick-shown { quick-look(false); return accept; }
                 if event.text == Key.Escape && (pane.query != "" || pane.recursive) { clear(); return accept; }
                 if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && event.text != Key.Escape {
                     let found = find-typed(event.text);
                     if found >= 0 { pick(found, false, false); reveal(found); }
                     if found > -2 { return accept; }
+                    // Space belongs to a name being typed first, then to Quick Look.
+                    if event.text == Key.Space && pane.selected >= 0 { quick-look(!quick-shown); return accept; }
                 }
                 return reject;
             }
@@ -700,6 +705,12 @@ export component WorkspaceShell inherits Rectangle {
     callback find-typed(string) -> int;
     callback finish-rename(bool);
     callback toggle-preview();
+    in-out property <bool> quick-files;
+    callback show-quick-look(bool);
+    property <bool> row-chosen: selected-row >= 0 && selected-row < current.rows.length;
+    out property <string> selected-place: !row-chosen ? "" : current.rows[selected-row].parent == "" ? location : current.rows[selected-row].parent;
+    out property <string> selected-category: row-chosen ? current.rows[selected-row].category : "";
+    out property <bool> selected-folder: row-chosen && current.rows[selected-row].folder;
     callback open-place(int);
     callback change-view(int, int);
     callback open-sibling(int, int);
@@ -1070,6 +1081,8 @@ export component WorkspaceShell inherits Rectangle {
                     command(kind) => { activate-pane(0); file-command(kind); }
                     back => { activate-pane(0); go-back(); }
                     find-typed(text) => { activate-pane(0); return root.find-typed(text); }
+                    quick-shown: root.quick-files;
+                    quick-look(show) => { activate-pane(0); show-quick-look(show); }
                     renaming: root.renaming && active-pane == 0; rename-text: root.rename-text; rename-stem: root.rename-stem;
                     rename-edited(text) => { root.rename-text = text; }
                     rename-finished(save) => { finish-rename(save); }
@@ -1094,6 +1107,8 @@ export component WorkspaceShell inherits Rectangle {
                     command(kind) => { activate-pane(1); file-command(kind); }
                     back => { activate-pane(1); go-back(); }
                     find-typed(text) => { activate-pane(1); return root.find-typed(text); }
+                    quick-shown: root.quick-files;
+                    quick-look(show) => { activate-pane(1); show-quick-look(show); }
                     renaming: root.renaming && active-pane == 1; rename-text: root.rename-text; rename-stem: root.rename-stem;
                     rename-edited(text) => { root.rename-text = text; }
                     rename-finished(save) => { finish-rename(save); }
@@ -1111,9 +1126,11 @@ export component WorkspaceShell inherits Rectangle {
                     height: root.stacked ? 9px : parent.height;
                     extent: root.stacked ? dock.height : dock.width;
                     default-extent: root.stacked ? dock.default-height : dock.default-width;
-                    resize(value) => {
-                        if root.stacked { dock.requested-height = clamp(value, dock.min-preview-height, dock.max-preview-height); }
-                        else { dock.requested-width = clamp(value, dock.min-preview-width, dock.max-preview-width); }
+                    resize(value, done) => {
+                        // Zero keeps following the window until a size is chosen.
+                        if root.stacked { PreviewHost.folder-height = value == self.default-extent ? 0px : clamp(value, dock.min-preview-height, dock.max-preview-height); }
+                        else { PreviewHost.folder-width = value == self.default-extent ? 0px : clamp(value, dock.min-preview-width, dock.max-preview-width); }
+                        if done { PreviewHost.layout-changed(); }
                     }
                 }
                 dock := Rectangle {
@@ -1123,12 +1140,10 @@ export component WorkspaceShell inherits Rectangle {
                     property <length> min-preview-height: min(125px, main-area.height * 0.36);
                     property <length> max-preview-height: main-area.height * 0.65;
                     property <length> default-height: min(230px, main-area.height * 0.40);
-                    property <length> requested-width: 0px;
-                    property <length> requested-height: 0px;
-                    property <bool> document: preview-ready && preview-data.native-path != "";
-                    property <bool> show-info: preview-ready && selected-row >= 0 && selected-row < current.rows.length
-                        && self.height >= 495px * Theme.text-scale && self.width >= 205px * Theme.text-scale
-                        && (preview-data.kind == PreviewKind.Picture || preview-data.kind == PreviewKind.Frame);
+                    property <length> requested-width: PreviewHost.folder-width;
+                    property <length> requested-height: PreviewHost.folder-height;
+                    property <bool> show-info: preview-ready && row-chosen && !root.quick-files
+                        && self.height >= 470px * Theme.text-scale && self.width >= 205px * Theme.text-scale;
                     visible: preview-shown;
                     x: stacked ? content.x : content.x + content.width + 9px;
                     y: stacked ? content.height + 9px : 0px;
@@ -1142,42 +1157,33 @@ export component WorkspaceShell inherits Rectangle {
                         HorizontalLayout {
                             height: max(36px, 32px * Theme.text-scale); padding-left: 7px; spacing: 5px; vertical-stretch: 0;
                             Text { text: preview-name == "" ? "Preview" : preview-name; color: Theme.ink; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                            if dock.document && !split: Button {
-                                text: (stacked ? dock.height >= dock.max-preview-height : dock.width >= dock.max-preview-width) ? "Reset size" : "Expand"; compact: true; quiet: true;
-                                clicked => {
-                                    if stacked { dock.requested-height = dock.height >= dock.max-preview-height ? 0px : dock.max-preview-height; }
-                                    else { dock.requested-width = dock.width >= dock.max-preview-width ? 0px : dock.max-preview-width; }
-                                }
+                            if preview-name != "": Button {
+                                text: "Quick Look"; accessible-name: "Quick Look, Space"; hide-caption: true; compact: true; quiet: true;
+                                glyph: "M 9.5 2.5 H 13.5 V 6.5 M 13.5 2.5 L 9 7 M 6.5 13.5 H 2.5 V 9.5 M 2.5 13.5 L 7 9";
+                                clicked => { show-quick-look(true); }
                             }
                             Button { text: "Close"; accessible-name: "Close preview"; compact: true; quiet: true; clicked => { toggle-preview(); } }
                         }
                         if preview-name == "": Text { text: "Select a file to preview"; vertical-stretch: 1; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
-                        if preview-name != "" && !dock.show-info: PreviewContent {
+                        if preview-name != "" && root.quick-files: Text {
+                            text: "Shown in Quick Look"; vertical-stretch: 1; color: Theme.muted;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        if preview-name != "" && !root.quick-files: PreviewContent {
                             live: root.browsing && root.preview-shown;
                             view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1;
+                            facts-shown: dock.show-info; brief: dock.show-info;
                         }
                         if dock.show-info: VerticalLayout {
-                            padding: 9px; spacing: 12px;
-                            Image { source: preview-data.picture; image-fit: contain; height: min(192px, dock.height * 0.35); }
-                            if preview-data.status != "": Text { text: preview-data.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
-                            Rectangle { height: 1px; background: Theme.divider; }
-                            Text { text: "File details"; font-weight: 600; color: Theme.ink; }
+                            padding: 11px; padding-top: 9px; spacing: 6px; vertical-stretch: 0;
                             for label[i] in ["Type", "Size", "Modified"]: HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: label; width: 63px * Theme.text-scale; color: Theme.muted; font-size: 12px * Theme.text-scale; }
+                                spacing: 8px;
+                                Text { text: label; width: 86px * Theme.text-scale; color: Theme.muted; font-size: 12px * Theme.text-scale; }
                                 Text {
                                     text: i == 0 ? current.rows[selected-row].kind : i == 1 ? current.rows[selected-row].size : current.rows[selected-row].modified;
                                     font-size: 12px * Theme.text-scale; color: Theme.ink; horizontal-stretch: 1; overflow: elide;
                                 }
                             }
-                            Rectangle { height: 1px; background: Theme.divider; }
-                            Text { text: "Location"; color: Theme.muted; font-size: 12px * Theme.text-scale; }
-                            Text {
-                                text: current.rows[selected-row].parent == "" ? location : current.rows[selected-row].parent;
-                                color: Theme.ink; font-size: 12px * Theme.text-scale;
-                                wrap: char-wrap; height: 56px * Theme.text-scale; vertical-alignment: top; overflow: elide;
-                            }
-                            Rectangle { vertical-stretch: 1; }
                         }
                     }
                 }

@@ -10,7 +10,7 @@ use std::{
 use slint::ComponentHandle;
 use tokio::{runtime::Handle, sync::Semaphore};
 
-use crate::{PreviewView, WorkspaceWindow};
+use crate::{PreviewKind, PreviewView, WorkspaceWindow};
 
 use super::model::Workspace;
 
@@ -49,10 +49,11 @@ impl Dock {
             }
             let pane = tab.active();
             let entry = pane.entries.get(pane.selected()?)?;
-            if !self.manual.load(Ordering::Acquire) && !entry.row.folder && crate::preview::auto_document(&entry.path) {
+            let quick = ui.get_quick_files();
+            if !quick && !self.manual.load(Ordering::Acquire) && !entry.row.folder && crate::preview::auto_document(&entry.path) {
                 ui.set_preview_shown(true);
             }
-            ui.get_preview_shown().then(|| (entry.path.clone(), entry.row.name.clone()))
+            (quick || ui.get_preview_shown()).then(|| (entry.path.clone(), entry.row.name.clone()))
         });
         let mut active = self.active.lock().unwrap();
         if active.as_ref().map(|(path, _)| path) == target.as_ref().map(|(path, _)| path) {
@@ -69,7 +70,17 @@ impl Dock {
                 .map(|(_, name)| name.clone())
                 .unwrap_or_default(),
         );
-        let Some((path, _)) = target else { return };
+        let Some((path, _)) = target else {
+            if ui.get_quick_files() {
+                ui.set_preview_data(PreviewView {
+                    kind: PreviewKind::Metadata,
+                    status: "Select a file to preview".into(),
+                    ..PreviewView::default()
+                });
+                ui.set_preview_ready(true);
+            }
+            return;
+        };
         let token = Arc::new(AtomicBool::new(false));
         *active = Some((path.clone(), token.clone()));
         let (weak, slots, limit) = (ui.as_weak(), self.slots.clone(), self.max_bytes);
@@ -89,7 +100,7 @@ impl Dock {
             .await;
             let Ok(Some(loaded)) = loaded else { return };
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                if !token.load(Ordering::Acquire) && ui.get_preview_shown() {
+                if !token.load(Ordering::Acquire) && (ui.get_preview_shown() || ui.get_quick_files()) {
                     ui.set_preview_data(loaded.view());
                     ui.set_preview_ready(true);
                 }

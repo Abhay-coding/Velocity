@@ -28,6 +28,8 @@
 
 > [!NOTE]
 > **Velocity 0.6.0 is out.** It adds File Explorer keys, selection and right-click menus, with sharper text and clearer icons. It also has the lime and violet design shown here and a fuller home page with your pinned and recent files.
+>
+> **0.7.0 is on `main` and not in the download yet.** It adds the Quick Look window and the new previews described below. To try it now, [build from source](#build-from-source).
 
 ## Get started
 
@@ -51,7 +53,9 @@ Velocity indexes the folders you choose, on your PC. The newest matches come fir
 
 [![A folder with an image open in the preview pane](docs/screenshots/preview.png)](docs/screenshots/preview.png)
 
-Check images, text, PDFs and PowerPoint slides without leaving the list. Full document navigation uses the Microsoft preview handlers installed on your PC. Without them, Velocity can show a first page, cover or text outline. [Preview details](docs/usage.md#document-previews)
+[![A PDF open in the floating Quick Look window with page and zoom controls](docs/screenshots/quick-look.png)](docs/screenshots/quick-look.png)
+
+Read PDFs, slides, Office files, code and archives, look closely at photos, and play video and audio without leaving the list. Press <kbd>Space</kbd> for a floating Quick Look window. It works without Microsoft Office. [Preview details](docs/usage.md#previews)
 
 ### Works across folders
 
@@ -116,7 +120,7 @@ For a date filter, try `PDFs in Downloads modified last week`. Review the dates 
 
 **76 ms** at the median and **80 ms** at p95, from the final keystroke to the first correct results in an index of **one million entries**.
 
-This is an earlier Windows benchmark of 20 typing trials on a warm, idle index with a 30 ms typing delay. It was measured before the unified window. [Method and raw results](docs/benchmarks/2026-12-03-typing-debounce.md) · [Preview measurements](docs/benchmarks/2026-12-07-phase-6-preview.md)
+This is an earlier Windows benchmark of 20 typing trials on a warm, idle index with a 30 ms typing delay. It was measured before the unified window. [Method and raw results](docs/benchmarks/2026-12-03-typing-debounce.md) · [Preview measurements](docs/benchmarks/2026-12-23-previews.md)
 
 ## Build from source
 

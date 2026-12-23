@@ -6,7 +6,8 @@ export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
 export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
 import { PreviewHost, PreviewKind, PreviewView, PreviewContent, PreviewDivider } from "preview.slint";
-export { PreviewHost, PreviewKind, PreviewView, PreviewLine } from "preview.slint";
+export { PreviewHost, PreviewKind, PreviewView, PreviewLine, PreviewSpan, PreviewPage, PreviewFact, PreviewRow, PreviewTable } from "preview.slint";
+export { QuickLookWindow } from "quick-look.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
@@ -358,10 +359,31 @@ export component SearchBar inherits VelocityWindow {
     }
     property <bool> file-menu-open;
     out property <bool> preview-blocked: file-menu-open || search-commands-open || (browsing && shell.menu-open);
-    property <string> native-target: preview-blocked ? "" : browsing ?
+    changed preview-blocked => { PreviewHost.blocked = preview-blocked; }
+    property <string> native-target: quick-open ? "" : browsing ?
         (preview-shown && preview-ready ? preview-data.native-path : "") :
-        (search-preview-ready && (preview-open || (preview-docked && wide && !show-saved-panel)) ? preview-view.native-path : "");
+        (search-preview-ready && preview-docked && wide && !show-saved-panel ? preview-view.native-path : "");
     changed native-target => { PreviewHost.release(); }
+    // The floating Quick Look window mirrors these for search results and folder panes alike.
+    in-out property <bool> quick-files <=> shell.quick-files;
+    out property <bool> quick-open: browsing ? quick-files : preview-open;
+    out property <string> quick-name: browsing ? preview-name : detail.name;
+    out property <string> quick-place: browsing ? shell.selected-place : detail.path;
+    out property <string> quick-category: browsing ? shell.selected-category : detail.category;
+    out property <bool> quick-folder: browsing ? shell.selected-folder : detail.is_directory;
+    out property <bool> quick-ready: browsing ? preview-ready : search-preview-ready;
+    out property <PreviewView> quick-preview: browsing ? preview-data : preview-view;
+    property <int> quick-token: quick-preview.token;
+    callback quick-changed();
+    callback show-quick-look <=> shell.show-quick-look;
+    changed quick-open => { quick-changed(); }
+    changed quick-name => { quick-changed(); }
+    changed quick-ready => { quick-changed(); }
+    changed quick-token => { quick-changed(); }
+    public function close-quick-look() {
+        if browsing { show-quick-look(false); root.focus-list(); }
+        else { close-preview(); }
+    }
     property <length> menu-x;
     property <length> menu-y;
     shell := WorkspaceShell {
@@ -644,6 +666,7 @@ export component SearchBar inherits VelocityWindow {
     changed browsing => {
         file-menu-open = false;
         reset-result-actions();
+        quick-files = false;
         if browsing {
             if compact-mode { toggle-compact(); }
             dismiss-previews();
@@ -673,10 +696,13 @@ export component SearchBar inherits VelocityWindow {
     callback auto-document(string) -> bool;
     property <bool> manual-preview;
     property <bool> preview-docked;
-    property <length> inspector-width: 340px;
+    property <length> inspector-width: PreviewHost.search-width > 0px ? PreviewHost.search-width : 340px;
     property <length> inspector-limit: max(236px, min(search-width - 350px, search-width * 0.62));
     property <length> inspector-size: clamp(inspector-width, 236px, inspector-limit);
-    function resize-inspector(value: length) { inspector-width = clamp(value, 236px, inspector-limit); }
+    function resize-inspector(value: length, done: bool) {
+        PreviewHost.search-width = clamp(value, 236px, inspector-limit);
+        if done { PreviewHost.layout-changed(); }
+    }
     property <string> document-path: !browsing && wide && has-selection && root.preview-enabled ? detail.path : "";
     changed document-path => {
         if !manual-preview && document-path != "" && auto-document(document-path) { preview-docked = true; }
@@ -755,7 +781,7 @@ export component SearchBar inherits VelocityWindow {
         else { refresh-search(); }
         focus-search();
     }
-    public function dismiss-previews() { preview-open = false; preview-docked = false; }
+    public function dismiss-previews() { preview-open = false; preview-docked = false; quick-files = false; }
     public function toggle-docked-preview() { if root.preview-enabled && wide && has-selection { manual-preview = true; preview-docked = !preview-docked; } }
     public function toggle-command-preview() {
         if preview-open { close-preview(); } else { open-preview(); }
@@ -765,7 +791,7 @@ export component SearchBar inherits VelocityWindow {
         if root.preview-enabled && has-selection {
             preview-opening(detail.path);
             preview-open = true;
-            preview-keys.focus();
+            result-keys.focus();
         }
     }
 
@@ -1673,7 +1699,7 @@ export component SearchBar inherits VelocityWindow {
                                     Rectangle { vertical-stretch: 1; }
                                     HorizontalLayout {
                                         padding-left: 10px; spacing: 14px; alignment: start;
-                                        KeyTip { key: "Space"; action: "Preview"; }
+                                        KeyTip { key: "Space"; action: "Quick Look"; }
                                         KeyTip { key: "Enter"; action: "Open"; }
                                         if folders.tile-width > 330px * Theme.text-scale: KeyTip { key: "Esc"; action: "Hide"; }
                                     }
@@ -1926,7 +1952,7 @@ export component SearchBar inherits VelocityWindow {
                 if wide && has-selection && !show-saved-panel: PreviewDivider {
                     width: 10px; min-height: 0px;
                     extent: inspector-size; default-extent: 340px;
-                    resize(value) => { resize-inspector(value); }
+                    resize(value, done) => { resize-inspector(value, done); }
                 }
                 if wide && has-selection && !show-saved-panel: Rectangle {
                     width: inspector-size;
@@ -1959,12 +1985,16 @@ export component SearchBar inherits VelocityWindow {
                                 clicked => { toggle-docked-preview(); }
                             }
                             if root.preview-enabled && preview-docked: Button {
-                                text: "Enlarge"; accessible-name: "Enlarge preview"; compact: true;
+                                text: "Quick Look"; accessible-name: "Quick Look, Space"; compact: true;
                                 clicked => { open-preview(); }
                             }
                         }
-                        if preview-docked && root.preview-enabled: PreviewContent {
-                            live: !root.browsing && !root.preview-open && root.wide && !root.show-saved-panel;
+                        if preview-docked && root.preview-enabled && preview-open: Text {
+                            text: "Shown in Quick Look"; color: Theme.muted; font-size: 13px * Theme.text-scale;
+                            horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
+                        }
+                        if preview-docked && root.preview-enabled && !preview-open: PreviewContent {
+                            live: !root.browsing && root.wide && !root.show-saved-panel;
                             view: preview-view; ready: search-preview-ready; item-name: detail.name;
                             vertical-stretch: 1;
                         }
@@ -2081,7 +2111,7 @@ export component SearchBar inherits VelocityWindow {
                     if has-selection { open-result-menu(self.absolute-position.x, self.absolute-position.y); } else { show-commands(0); }
                 } }
                 if transfer-busy && result-notice: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
-                if has-selection && root.preview-enabled: Button { text: "Preview"; accessible-name: "Preview, Space"; clicked => { open-preview(); } }
+                if has-selection && root.preview-enabled: Button { text: "Quick Look"; accessible-name: "Quick Look, Space"; clicked => { open-preview(); } }
                 if has-selection: Button {
                     text: wide ? "Open containing folder" : "Open location"; accessible-name: "Open containing folder";
                     compact: true; clicked => { result-opened-folder(detail.id); input.focus-input(); }
@@ -2218,63 +2248,6 @@ export component SearchBar inherits VelocityWindow {
         }
     }
 
-    preview-overlay := Rectangle {
-        visible: preview-open;
-        width: root.width; height: root.height;
-        background: Theme.scrim;
-        TouchArea { clicked => { close-preview(); } }
-        Rectangle {
-            width: min(760px, parent.width - 28px);
-            height: min(620px, parent.height - 28px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            background: Theme.surface;
-            border-width: 1px; border-color: Theme.line; border-radius: 14px;
-            clip: true;
-            accessible-role: groupbox;
-            accessible-label: "File preview for " + detail.name;
-            TouchArea {}
-            preview-keys := FocusScope {
-                width: parent.width; height: parent.height; enabled: preview-open;
-                key-pressed(event) => { return result-key(event); }
-                VerticalLayout {
-                    width: parent.width; height: parent.height;
-                    padding: 14px; spacing: 9px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: detail.name; color: Theme.ink;
-                            font-size: 17px * Theme.text-scale; font-weight: 600;
-                            overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
-                        }
-                        Button { text: "Close"; accessible-name: "Close preview"; quiet: true; clicked => { close-preview(); } }
-                    }
-                    Text {
-                        text: detail.path; color: Theme.muted;
-                        font-size: 12px * Theme.text-scale; overflow: elide;
-                        accessible-label: detail.path;
-                    }
-                    PreviewContent {
-                        live: root.preview-open && !root.browsing;
-                        view: preview-view; ready: search-preview-ready; item-name: detail.name;
-                        vertical-stretch: 1;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: result-position + "    ↑ ↓  Browse";
-                            color: Theme.muted; font-size: 12px * Theme.text-scale;
-                            overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
-                        }
-                        Button {
-                            text: "Open"; primary: true; enabled: has-selection;
-                            clicked => { close-preview(); result-opened(detail.id); }
-                        }
-                    }
-                }
-            }
-        }
-    }
     if file-menu-open: FileMenu {
         x: 0px; y: 0px; width: root.width; height: root.height;
         items: explorer-commands; tools: explorer-tools; submenu: explorer-submenu; main: explorer-main; anchor-x: menu-x; anchor-y: menu-y;

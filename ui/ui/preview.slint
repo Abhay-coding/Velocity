@@ -1,21 +1,537 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Button, Glyph } from "theme.slint";
 
-export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing, Document }
-export struct PreviewLine { text: string, kind: int }
+export enum PreviewKind { Empty, Text, Picture, Metadata, Frame, Listing, Document, Table, Media }
+export struct PreviewSpan { text: string, kind: int }
+export struct PreviewLine { text: string, kind: int, number: int, spans: [PreviewSpan], rich: styled-text }
+export struct PreviewPage { top: float, width: float, height: float, image: image, ready: bool, failed: bool }
+export struct PreviewFact { label: string, value: string }
+export struct PreviewRow { cells: [string] }
+export struct PreviewTable { name: string, columns: [float], width: float, titles: [string], rows: [PreviewRow] }
 
-export global PreviewHost {
-    callback release();
-    callback place(string, float, float, float, float);
-}
 export struct PreviewView {
+    token: int,
     native-path: string,
+    media-path: string,
+    video: bool,
     kind: PreviewKind,
     picture: image,
     text: string,
     status: string,
     metadata: string,
     lines: [PreviewLine],
+    numbered: bool,
+    line-chars: int,
+    pages: [PreviewPage],
+    // The size most pages share, and the widest page.
+    page-width: float,
+    page-height: float,
+    widest: float,
+    slides: bool,
+    tables: [PreviewTable],
+    facts: [PreviewFact],
+}
+
+export global PreviewHost {
+    // Menus and dialogs hide native surfaces, which would otherwise cover them.
+    in-out property <bool> blocked;
+    in-out property <bool> office: true;
+    in-out property <bool> office-ready;
+    in-out property <bool> office-failed;
+    in-out property <length> search-width;
+    in-out property <length> folder-width;
+    in-out property <length> folder-height;
+    callback layout-changed();
+    callback release();
+    callback place(string, float, float, float, float, bool);
+    pure callback page-at([PreviewPage], float) -> int;
+    callback show-pages([PreviewPage], int, int, float);
+    in-out property <string> media-path;
+    // 0 stopped, 1 loading, 2 playing, 3 paused, 4 failed
+    in-out property <int> media-state;
+    in-out property <float> media-position;
+    in-out property <float> media-duration;
+    in-out property <float> media-volume: 0.8;
+    callback media-play(string);
+    callback media-stop();
+    callback media-send(string, float);
+    callback media-place(string, float, float, float, float, bool);
+}
+
+component IconButton inherits Button {
+    compact: true; quiet: true; hide-caption: true;
+}
+
+component BarLine inherits Rectangle {
+    width: 9px;
+    Rectangle { width: 1px; height: 16px; background: Theme.line; }
+}
+
+// Translucent bar shared by every viewer.
+component ViewerBar inherits Rectangle {
+    height: 36px;
+    border-radius: 18px; border-width: 1px; border-color: Theme.high-contrast ? Theme.line : Theme.line.with-alpha(0.8);
+    background: Theme.high-contrast ? Theme.chrome : Theme.chrome.with-alpha(0.94);
+    drop-shadow-blur: Theme.high-contrast ? 0px : 16px; drop-shadow-offset-y: 4px; drop-shadow-color: Theme.shadow;
+    TouchArea { }
+}
+
+component PageViewer inherits Rectangle {
+    in property <PreviewView> view;
+    in property <string> item-name;
+    in property <bool> controls: true;
+    property <bool> photo: view.kind == PreviewKind.Picture;
+    property <float> device: 1px / 1phx;
+    property <int> count: view.pages.length;
+    // 0 fits the width, 1 fits the whole page, 2 keeps a chosen zoom.
+    out property <int> mode: 0;
+    property <float> zoom: 1;
+    property <float> goal;
+    property <float> shift;
+    property <bool> smooth;
+    property <int> turns;
+    property <bool> sideways: mod(turns, 2) == 1;
+    property <float> page-width: max(1, sideways ? view.page-height : view.page-width);
+    property <float> page-height: max(1, sideways ? view.page-width : view.page-height);
+    property <float> view-width: root.width / 1px;
+    property <float> view-height: root.height / 1px;
+    property <float> edge: photo ? 8 : view-width < 420 ? 10 : 18;
+    property <float> foot: controls && !photo ? 52 : edge;
+    // Document units are pixels at 100%. Photos use screen pixels so 100% is exact.
+    property <float> natural: photo ? 1 / device : 1;
+    property <float> fit-width: max(0.02, (view-width - 2 * edge) / page-width);
+    property <float> fit-page: min(fit-width, max(0.02, (view-height - edge - foot) / page-height));
+    property <float> scale: mode == 0 ? fit-width : mode == 1 ? (photo ? min(natural, fit-page) : fit-page) : zoom;
+    property <float> total: count == 0 ? 1 : count == 1 ? page-height : view.pages[count - 1].top + view.pages[count - 1].height;
+    property <bool> roomy: total * scale + edge + foot <= view-height + 0.5;
+    property <float> start: roomy ? (view-height - total * scale) / 2 : edge;
+    property <float> furthest: roomy ? 0 : max(0, total - (view-height - edge - foot) / scale);
+    property <float> position: clamp(goal, 0, furthest);
+    property <float> top: position;
+    animate top { duration: smooth && !Theme.reduce-motion ? 130ms : 0ms; easing: ease-out; }
+    property <float> slack: max(0, (max(page-width, sideways ? 0 : view.widest) * scale - view-width) / 2 + edge);
+    property <float> pan: clamp(shift, -slack, slack);
+    property <int> first: count == 0 ? 0 : PreviewHost.page-at(view.pages, top - start / scale);
+    property <int> last: count == 0 ? 0 : PreviewHost.page-at(view.pages, top + (view-height - start) / scale);
+    out property <int> current: count == 0 ? 0 : top >= furthest - 1 && furthest > 0 ? count - 1 :
+        PreviewHost.page-at(view.pages, top + min(view-height * 0.4 / scale, page-height * 0.5));
+    // Where a scroll in progress will end, so quick key presses add up.
+    property <int> aimed: count == 0 ? 0 : position >= furthest - 1 && furthest > 0 ? count - 1 :
+        PreviewHost.page-at(view.pages, position + min(view-height * 0.4 / scale, page-height * 0.5));
+    property <bool> panning;
+
+    function request() { if count > 0 { PreviewHost.show-pages(view.pages, first, last, scale * device); } }
+    function reset() {
+        smooth = false;
+        goal = 0; shift = 0; turns = 0;
+        mode = view.kind == PreviewKind.Document && !view.slides ? 0 : view.slides && view-height < 420 ? 0 : 1;
+        request();
+    }
+    function scroll-by(distance: float) { goal = clamp(position + distance / scale, 0, furthest); }
+    public function go-to(page: int) {
+        if count > 1 { smooth = true; goal = clamp(view.pages[clamp(page, 0, count - 1)].top, 0, furthest); }
+    }
+    // Keeps the point under the pointer still.
+    function zoom-at(target: float, x: float, y: float) {
+        let next = clamp(target, 0.05, 8);
+        let old = scale;
+        let held-x = (x - view-width / 2 - pan) / old;
+        let held-y = top + (y - start) / old;
+        smooth = false;
+        zoom = next; mode = 2;
+        shift = clamp(x - view-width / 2 - held-x * next, -slack, slack);
+        goal = clamp(held-y - (y - start) / next, 0, furthest);
+    }
+    public function zoom-by(factor: float) { zoom-at(scale * factor, view-width / 2, view-height / 2); }
+    public function fit(kind: int) { smooth = false; mode = kind; shift = 0; }
+    public function actual-size() { zoom-at(natural, view-width / 2, view-height / 2); }
+    public function rotate() { if photo { turns = mod(turns + 1, 4); shift = 0; goal = 0; } }
+    public function key(event: KeyEvent, arrows: bool) -> EventResult {
+        if count == 0 { return reject; }
+        if event.text == "+" || event.text == "=" { zoom-by(1.25); return accept; }
+        if event.text == "-" { zoom-by(0.8); return accept; }
+        if event.text == "0" { fit(1); return accept; }
+        if event.text == "1" { actual-size(); return accept; }
+        if event.text == "2" { fit(0); return accept; }
+        if (event.text == "r" || event.text == "R") && photo && !event.modifiers.control { rotate(); return accept; }
+        if count > 1 {
+            if event.text == Key.PageDown { go-to(aimed + 1); return accept; }
+            if event.text == Key.PageUp { go-to(aimed - 1); return accept; }
+            if event.text == Key.Home { go-to(0); return accept; }
+            if event.text == Key.End { smooth = true; goal = furthest; return accept; }
+        }
+        if arrows {
+            if event.text == Key.DownArrow { smooth = true; scroll-by(60); return accept; }
+            if event.text == Key.UpArrow { smooth = true; scroll-by(-60); return accept; }
+        }
+        return reject;
+    }
+
+    clip: true;
+    init => { reset(); }
+    property <int> token: view.token;
+    changed token => { reset(); }
+    changed first => { request(); }
+    changed last => { request(); }
+    // Sharper pages wait until the size settles. The current ones stretch meanwhile.
+    changed scale => { settle.running = false; settle.running = true; }
+    settle := Timer { interval: 90ms; running: false; triggered => { self.running = false; root.request(); } }
+
+    accessible-role: groupbox;
+    accessible-label: photo ? "Preview of " + item-name : item-name + (view.slides ? ", slide " : ", page ") + (current + 1) + " of " + count;
+
+    drag := TouchArea {
+        property <length> from-x;
+        property <length> from-y;
+        property <float> held-top;
+        property <float> held-pan;
+        mouse-cursor: !roomy || slack > edge ? (self.pressed ? grabbing : grab) : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                from-x = self.mouse-x; from-y = self.mouse-y;
+                held-top = position; held-pan = pan;
+                panning = true; smooth = false;
+                keys.focus();
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { panning = false; }
+        }
+        moved => {
+            if self.pressed {
+                goal = clamp(held-top - (self.mouse-y - from-y) / 1px / scale, 0, furthest);
+                shift = clamp(held-pan + (self.mouse-x - from-x) / 1px, -slack, slack);
+            }
+        }
+        double-clicked => {
+            if mode == 1 && scale < natural { zoom-at(natural, self.mouse-x / 1px, self.mouse-y / 1px); }
+            else { fit(photo || view.slides ? 1 : 0); }
+        }
+        scroll-event(event) => {
+            if event.modifiers.control || (photo && roomy) || (photo && mode == 2) {
+                zoom-at(scale * (event.delta-y > 0px ? 1.15 : 1 / 1.15), self.mouse-x / 1px, self.mouse-y / 1px);
+                return accept;
+            }
+            if event.modifiers.shift || abs(event.delta-x / 1px) > abs(event.delta-y / 1px) {
+                shift = clamp(pan + (event.delta-x == 0px ? event.delta-y : event.delta-x) / 1px, -slack, slack);
+                return accept;
+            }
+            smooth = true;
+            scroll-by(-event.delta-y / 1px * 1.6);
+            return accept;
+        }
+    }
+    for slot in count == 0 ? 0 : clamp(last - first + 1, 1, 40): Rectangle {
+        property <PreviewPage> page: view.pages[first + slot];
+        property <float> wide: (sideways ? page.height : page.width) * scale;
+        property <float> high: (sideways ? page.width : page.height) * scale;
+        width: round(wide * 1px / 1phx) * 1phx;
+        height: round(high * 1px / 1phx) * 1phx;
+        x: round(((view-width - wide) / 2 + pan) * 1px / 1phx) * 1phx;
+        y: round((start + (page.top - top) * scale) * 1px / 1phx) * 1phx;
+        background: photo ? transparent : white;
+        drop-shadow-blur: photo || Theme.high-contrast ? 0px : 10px; drop-shadow-offset-y: 2px; drop-shadow-color: photo ? transparent : Theme.shadow;
+        if page.ready: Image {
+            width: sideways ? parent.height : parent.width;
+            height: sideways ? parent.width : parent.height;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            source: page.image; image-fit: fill;
+            image-rendering: photo && scale > natural * 3 ? ImageRendering.pixelated : ImageRendering.smooth;
+            transform-rotation: turns * 90deg;
+            accessible-role: image;
+            accessible-label: photo ? "Preview of " + item-name : (view.slides ? "Slide " : "Page ") + (first + slot + 1);
+        }
+        if !page.ready && !photo: Text {
+            text: page.failed ? "This page could not be drawn" : first + slot + 1;
+            color: #6d6f7d; font-size: page.failed ? 13px : 26px; font-weight: 300;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+
+    // Scroll position
+    if !roomy && count > 0: Rectangle {
+        property <length> track: parent.height - 12px;
+        property <length> thumb: max(30px, track * clamp(root.view-height / (root.total * root.scale), 0, 1));
+        x: parent.width - 9px; y: 6px; width: 7px; height: track;
+        Rectangle {
+            x: bar.has-hover || bar.pressed ? 0px : 2px; width: bar.has-hover || bar.pressed ? 6px : 4px; border-radius: self.width / 2;
+            y: (parent.height - parent.thumb) * (root.furthest > 0 ? root.top / root.furthest : 0);
+            height: parent.thumb;
+            background: bar.pressed ? Theme.accent : Theme.icon.with-alpha(0.55);
+        }
+        bar := TouchArea {
+            function follow() { root.smooth = false; root.goal = clamp((self.mouse-y - parent.thumb / 2) / max(1px, parent.height - parent.thumb), 0, 1) * root.furthest; }
+            pointer-event(event) => { if event.kind == PointerEventKind.down { follow(); } }
+            moved => { if self.pressed { follow(); } }
+        }
+    }
+
+    if controls && root.height > 130px && count > 0: ViewerBar {
+        property <bool> tight: parent.width < 330px;
+        x: (parent.width - self.width) / 2; y: parent.height - self.height - 10px;
+        width: strip.preferred-width;
+        strip := HorizontalLayout {
+            padding-left: 6px; padding-right: 6px; padding-top: 4px; padding-bottom: 4px; spacing: 1px;
+            if count > 1: IconButton { text: view.slides ? "Previous slide" : "Previous page"; glyph: "M 10 4 L 6 8 L 10 12"; enabled: current > 0; clicked => { root.go-to(root.aimed - 1); } }
+            if count > 1: Rectangle {
+              width: max(26px, number.preferred-width + 10px);
+              Rectangle {
+                height: 22px; border-radius: 5px;
+                background: number.has-focus ? Theme.canvas : page-hit.has-hover ? Theme.hover : transparent;
+                border-width: number.has-focus ? 1px : 0px; border-color: Theme.accent;
+                page-hit := TouchArea { mouse-cursor: text; clicked => { number.text = root.current + 1; number.focus(); number.select-all(); } }
+                Text {
+                    visible: !number.has-focus; width: parent.width; height: parent.height;
+                    text: root.current + 1; color: Theme.ink; font-size: 12px; font-weight: 600;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                number := TextInput {
+                    visible: self.has-focus; width: parent.width; height: parent.height; input-type: InputType.number; single-line: true;
+                    color: Theme.ink; font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
+                    selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                    accessible-role: text-input; accessible-label: view.slides ? "Go to slide" : "Go to page";
+                    accepted => { if self.text.is-float() { root.go-to(round(self.text.to-float()) - 1); } keys.focus(); }
+                    key-pressed(event) => { if event.text == Key.Escape { keys.focus(); return accept; } return reject; }
+                }
+              }
+            }
+            if count > 1: Text { text: "/ " + count; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+            if count > 1: IconButton { text: view.slides ? "Next slide" : "Next page"; glyph: "M 6 4 L 10 8 L 6 12"; enabled: current < count - 1; clicked => { root.go-to(root.aimed + 1); } }
+            if count > 1: BarLine { }
+            IconButton { text: "Zoom out"; glyph: "M 4 8 H 12"; clicked => { root.zoom-by(0.8); } }
+            if !tight: TouchArea {
+                width: 42px; clicked => { root.actual-size(); }
+                accessible-role: button; accessible-label: "Zoom " + zoom-label.text + ". Show actual size"; accessible-action-default => { root.actual-size(); }
+                zoom-label := Text {
+                    width: 100%; height: 100%; text: round(root.scale / root.natural * 100) + "%"; color: parent.has-hover ? Theme.accent : Theme.ink; font-size: 12px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            IconButton { text: "Zoom in"; glyph: "M 4 8 H 12 M 8 4 V 12"; clicked => { root.zoom-by(1.25); } }
+            BarLine { }
+            if !photo: IconButton { text: "Fit width"; active: root.mode == 0; glyph: "M 2 3 V 13 M 14 3 V 13 M 4.5 8 H 11.5 M 6.5 6 L 4.5 8 L 6.5 10 M 9.5 6 L 11.5 8 L 9.5 10"; clicked => { root.fit(0); } }
+            IconButton { text: photo ? "Fit to view" : view.slides ? "Fit slide" : "Fit page"; active: root.mode == 1; glyph: "M 2 6 V 2 H 6 M 10 2 H 14 V 6 M 14 10 V 14 H 10 M 6 14 H 2 V 10"; clicked => { root.fit(1); } }
+            if photo: IconButton { text: "Rotate"; glyph: "M 13 8 A 5 5 0 1 1 10.5 3.7 M 10.5 1 V 4 H 7.6"; clicked => { root.rotate(); } }
+        }
+    }
+    keys := FocusScope {
+        width: 0px; height: 0px; focus-on-click: false;
+        key-pressed(event) => { return root.key(event, true); }
+    }
+}
+
+component TextViewer inherits Rectangle {
+    in property <PreviewView> view;
+    property <length> char: 7.15px * Theme.text-scale;
+    property <length> gutter: view.numbered ? (view.lines.length > 999 ? 5.4 : 4.4) * char : 0px;
+    pure function tint(kind: int) -> color {
+        return kind == 1 ? Theme.media : kind == 2 ? Theme.picture : kind == 3 ? Theme.folder : kind == 4 ? Theme.muted : kind == 5 ? Theme.document : Theme.ink;
+    }
+    property <int> token: view.token;
+    changed token => { list.content-y = 0px; list.content-x = 0px; }
+    list := ListView {
+        width: parent.width; height: parent.height;
+        horizontal-scrollbar-policy: as-needed;
+        property <length> across: view.line-chars == 0 ? self.visible-width : max(self.visible-width, gutter + view.line-chars * char + 20px);
+        for line[index] in view.lines: Rectangle {
+            property <bool> prose: line.kind > 0 && line.kind != 6;
+            property <length> size: (line.kind == 2 ? 22px : line.kind == 3 ? 18px : line.kind == 4 ? 15px : line.kind > 0 && line.kind != 6 ? 14px : 13px) * Theme.text-scale;
+            property <length> gap: line.kind == 2 || line.kind == 3 ? 12px : line.kind == 8 ? 20px : prose ? 8px : 0px;
+            width: list.across;
+            height: prose && line.kind != 8 ? body.preferred-height + gap : line.kind == 8 ? 20px : 19px * Theme.text-scale;
+            background: line.kind == 6 ? Theme.chrome : transparent;
+            body := StyledText {
+                visible: prose; x: line.kind == 7 ? 22px : 14px; y: gap / 2; width: parent.width - self.x - 14px;
+                text: line.rich; default-font-size: size; default-font-family: "Segoe UI";
+                default-color: line.kind == 7 ? Theme.muted : Theme.ink; link-color: Theme.accent;
+            }
+            if line.kind >= 2 && line.kind <= 3: Rectangle { x: 14px; y: parent.height - 2px; width: parent.width - 28px; height: 1px; background: line.kind == 2 ? Theme.divider : transparent; }
+            if line.kind == 7: Rectangle { x: 12px; width: 3px; border-radius: 1.5px; background: Theme.mark-end; }
+            if line.kind == 8: Rectangle { x: 14px; y: 10px; width: parent.width - 28px; height: 1px; background: Theme.line; }
+            if !prose && line.number > 0: Text {
+                x: 0px; width: gutter - char; height: parent.height; text: line.number; color: Theme.muted.with-alpha(Theme.high-contrast ? 1 : 0.6);
+                font-family: "Consolas"; font-size: 12px * Theme.text-scale; horizontal-alignment: right; vertical-alignment: center;
+            }
+            if !prose && line.spans.length == 0: Text {
+                x: line.kind == 6 ? 22px : gutter + char; height: parent.height; text: line.text; color: Theme.ink;
+                font-family: "Consolas"; font-size: 13px * Theme.text-scale; vertical-alignment: center;
+            }
+            if !prose && line.spans.length > 0: HorizontalLayout {
+                x: line.kind == 6 ? 22px : gutter + char; height: parent.height; alignment: start;
+                for span in line.spans: Text {
+                    text: span.text; color: root.tint(span.kind); font-italic: span.kind == 4;
+                    font-family: "Consolas"; font-size: 13px * Theme.text-scale; vertical-alignment: center;
+                }
+            }
+        }
+    }
+    public function scroll(distance: length) { list.content-y = clamp(list.content-y - distance, min(0px, list.visible-height - list.content-height), 0px); }
+}
+
+component TableViewer inherits Rectangle {
+    in property <PreviewView> view;
+    property <int> sheet;
+    property <PreviewTable> table: view.tables[sheet];
+    property <length> zoom: 1px * Theme.text-scale;
+    property <length> gutter: view.kind == PreviewKind.Listing ? 0px : 44px * Theme.text-scale;
+    property <bool> stretch: view.kind == PreviewKind.Listing;
+    property <length> across: stretch ? self.width : max(self.width, gutter + table.width * zoom + 12px);
+    property <int> token: view.token;
+    changed token => { sheet = 0; rows.content-y = 0px; rows.content-x = 0px; }
+    VerticalLayout {
+        if table.titles.length > 0: Rectangle {
+            height: 28px * Theme.text-scale; clip: true; background: Theme.chrome;
+            HorizontalLayout {
+                x: rows.content-x + gutter; width: root.across - gutter; alignment: stretch ? LayoutAlignment.stretch : LayoutAlignment.start;
+                for width[index] in table.columns: Text {
+                    width: stretch && index == 0 ? max(60px, root.width - (table.width - width) * zoom - 14px) : width * zoom;
+                    text: "  " + (index < table.titles.length ? table.titles[index] : ""); color: Theme.ink; font-weight: 600; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+        rows := ListView {
+            vertical-stretch: 1; min-height: 0px;
+            horizontal-scrollbar-policy: stretch ? ScrollBarPolicy.always-off : ScrollBarPolicy.as-needed;
+            for row[index] in table.rows: Rectangle {
+                width: root.across;
+                height: 25px * Theme.text-scale;
+                background: mod(index, 2) == 1 ? transparent : Theme.surface;
+                if gutter > 0px: Text {
+                    x: 0px; width: gutter - 10px; height: parent.height; text: index + 1 + (table.titles.length > 0 ? 1 : 0); color: Theme.muted; font-size: 11px * Theme.text-scale;
+                    horizontal-alignment: right; vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    x: gutter; width: parent.width - gutter; alignment: start;
+                    for width[column] in table.columns: Text {
+                        width: stretch && column == 0 ? max(60px, root.width - (table.width - width) * zoom - 14px) : width * zoom;
+                        text: "  " + (column < row.cells.length ? row.cells[column] : "");
+                        color: stretch && column > 0 ? Theme.muted : Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        if view.tables.length > 1: Rectangle {
+            height: 34px; clip: true;
+            Flickable {
+                content-width: tabs.preferred-width;
+                tabs := HorizontalLayout {
+                    padding: 3px; spacing: 3px; alignment: start;
+                    for item[index] in view.tables: Button {
+                        text: item.name; accessible-name: "Sheet " + item.name; compact: true; quiet: true; active: index == sheet;
+                        clicked => { sheet = index; rows.content-y = 0px; rows.content-x = 0px; }
+                    }
+                }
+            }
+        }
+    }
+    public function scroll(distance: length) { rows.content-y = clamp(rows.content-y - distance, min(0px, rows.visible-height - rows.content-height), 0px); }
+}
+
+component Slider inherits Rectangle {
+    in property <float> value;
+    in property <string> name;
+    in property <float> step: 0.05;
+    callback changed-to(float);
+    property <float> shown: hit.pressed ? drag : clamp(value, 0, 1);
+    property <float> drag;
+    min-height: 28px; min-width: 40px;
+    accessible-role: slider; accessible-label: name; accessible-value: round(shown * 100); accessible-value-minimum: 0; accessible-value-maximum: 100;
+    accessible-action-increment => { changed-to(min(1, value + step)); }
+    accessible-action-decrement => { changed-to(max(0, value - step)); }
+    Rectangle {
+        height: 4px; border-radius: 2px; background: Theme.line;
+        Rectangle { x: 0px; width: parent.width * shown; border-radius: 2px; background: Theme.accent; }
+    }
+    Rectangle {
+        width: 12px; height: 12px; border-radius: 6px; x: (parent.width - self.width) * shown;
+        background: hit.has-hover || hit.pressed || keys.has-focus ? Theme.accent : Theme.ink;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { drag = clamp(self.mouse-x / parent.width, 0, 1); keys.focus(); }
+            if event.kind == PointerEventKind.up { root.changed-to(drag); }
+        }
+        moved => { if self.pressed { drag = clamp(self.mouse-x / parent.width, 0, 1); } }
+    }
+    keys := FocusScope {
+        width: 0px; height: 0px; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow { root.changed-to(min(1, value + step)); return accept; }
+            if event.text == Key.LeftArrow { root.changed-to(max(0, value - step)); return accept; }
+            return reject;
+        }
+    }
+}
+
+component MediaViewer inherits Rectangle {
+    in property <PreviewView> view;
+    in property <string> item-name;
+    in property <bool> live;
+    property <bool> mine: PreviewHost.media-path == view.media-path && PreviewHost.media-state > 0;
+    property <int> state: mine ? PreviewHost.media-state : 0;
+    property <bool> video-shown: view.video && (state == 2 || state == 3);
+    pure function two(value: int) -> string { return value < 10 ? "0" + value : value; }
+    pure function clock(seconds: float) -> string { return floor(seconds / 60) + ":" + two(mod(floor(seconds), 60)); }
+    public function toggle() {
+        if state == 0 || state == 4 { PreviewHost.media-play(view.media-path); }
+        else if state == 2 { PreviewHost.media-send("pause", 0); }
+        else if state == 3 { PreviewHost.media-send("play", 0); }
+    }
+    property <int> token: view.token;
+    changed token => { PreviewHost.media-stop(); }
+    Timer {
+        interval: 60ms; running: root.live && root.state > 0 && root.state < 4;
+        triggered => {
+            PreviewHost.media-place(view.media-path, stage.absolute-position.x / 1px, stage.absolute-position.y / 1px,
+                stage.width / 1px, stage.height / 1px, root.video-shown && !PreviewHost.blocked);
+        }
+    }
+    VerticalLayout {
+        stage := Rectangle {
+            vertical-stretch: 1; min-height: 0px; background: view.video ? black : transparent; border-radius: 8px; clip: true;
+            if view.picture.width > 0: Image {
+                x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; source: view.picture; image-fit: contain;
+                accessible-role: image; accessible-label: view.video ? "First frame of " + item-name : "Cover art";
+            }
+            if view.picture.width == 0 && state != 4: Rectangle {
+                width: 104px; height: 104px; border-radius: 26px; background: Theme.media.with-alpha(0.16);
+                Glyph { width: 44px; height: 44px; tint: Theme.media; commands: "M 6 12.5 V 3.5 L 13 2 V 11 M 6 12.5 A 2 2 0 1 1 6 12.4 M 13 11 A 2 2 0 1 1 13 10.9"; }
+            }
+            if state < 2: Rectangle {
+                width: 60px; height: 60px; border-radius: 30px; background: start-hit.has-hover ? Theme.action-hover : Theme.accent;
+                drop-shadow-blur: 18px; drop-shadow-color: #00000066;
+                visible: view.video;
+                Path { x: 22px; y: 19px; width: 20px; height: 22px; viewbox-width: 20; viewbox-height: 22; fill: Theme.action-ink; commands: "M 1 1 L 19 11 L 1 21 Z"; visible: state != 1; }
+                Text { visible: state == 1; text: "…"; color: Theme.action-ink; font-size: 24px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                start-hit := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+            }
+            if state == 4: Rectangle {
+                width: min(parent.width - 24px, 340px); height: 66px; border-radius: 12px; background: Theme.chrome; border-width: 1px; border-color: Theme.line;
+                Text { x: 12px; width: parent.width - 24px; height: parent.height; text: "Windows has no codec for this file, or it is damaged. Open it in a media app."; color: Theme.ink; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; accessible-live-region: polite; }
+            }
+        }
+        HorizontalLayout {
+            height: 44px; padding-top: 8px; padding-left: 4px; padding-right: 8px; spacing: 7px;
+            IconButton {
+                text: state == 2 ? "Pause" : "Play"; active: true;
+                glyph: state == 2 ? "M 5.5 3 V 13 M 10.5 3 V 13" : "M 4.5 2.5 L 13 8 L 4.5 13.5 Z"; clicked => { root.toggle(); }
+            }
+            Text { text: clock(state > 1 ? PreviewHost.media-position : 0); color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+            Slider {
+                horizontal-stretch: 1; name: "Position"; step: 0.02;
+                value: state > 1 && PreviewHost.media-duration > 0 ? PreviewHost.media-position / PreviewHost.media-duration : 0;
+                changed-to(value) => { if state > 1 { PreviewHost.media-position = value * PreviewHost.media-duration; PreviewHost.media-send("seek", value * PreviewHost.media-duration); } }
+            }
+            if state > 1: Text { text: clock(PreviewHost.media-duration); color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+            if root.width > 300px: VerticalLayout {
+                alignment: center; padding-left: 6px;
+                Glyph { tint: Theme.muted; commands: PreviewHost.media-volume > 0 ? "M 2.5 6 H 5 L 8.5 3 V 13 L 5 10 H 2.5 Z M 11 5.8 A 3.2 3.2 0 0 1 11 10.2" : "M 2.5 6 H 5 L 8.5 3 V 13 L 5 10 H 2.5 Z M 11 6 L 14.5 10 M 14.5 6 L 11 10"; }
+            }
+            if root.width > 300px: Slider {
+                width: 64px; name: "Volume"; value: PreviewHost.media-volume;
+                changed-to(value) => { PreviewHost.media-volume = value; PreviewHost.media-send("volume", value); PreviewHost.layout-changed(); }
+            }
+        }
+    }
 }
 
 export component PreviewContent inherits Rectangle {
@@ -23,57 +539,107 @@ export component PreviewContent inherits Rectangle {
     in property <bool> ready;
     in property <string> item-name;
     in property <bool> live;
+    in property <bool> facts-shown;
+    out property <int> page: pages.current;
+    // The owner already lists size and date.
+    in property <bool> brief;
+    property <string> summary: view.status + (view.status != "" && view.metadata != "" && !brief ? "  ·  " : "") + (brief ? "" : view.metadata);
+    property <bool> office: live && ready && view.native-path != "";
+    property <bool> office-open: office && PreviewHost.office;
+    property <int> shown-token: view.token;
+    // The last file must never stay on screen under the next one's name.
+    changed office-open => { if !office-open { PreviewHost.release(); } }
+    changed shown-token => { if office-open { PreviewHost.release(); } }
+    property <bool> paged: ready && view.pages.length > 0;
+    property <bool> media: ready && view.kind == PreviewKind.Media;
+    // Shown only for slow files, so quick ones never flash a message.
+    property <bool> slow;
+    changed ready => { slow = false; }
+    Timer { interval: 180ms; running: !root.ready && !root.slow; triggered => { root.slow = true; } }
     Timer {
-        interval: 80ms;
-        running: root.live && root.ready && root.view.native-path != "";
+        interval: 60ms;
+        running: root.office-open;
         triggered => {
-            PreviewHost.place(root.view.native-path, root.absolute-position.x / 1px,
-                root.absolute-position.y / 1px, root.width / 1px, root.height / 1px);
+            PreviewHost.place(root.view.native-path, stage.absolute-position.x / 1px,
+                stage.absolute-position.y / 1px, stage.width / 1px, stage.height / 1px, !PreviewHost.blocked);
         }
     }
-    min-height: 0px;
+    public function key(event: KeyEvent) -> EventResult {
+        if media && (event.text == "p" || event.text == "P") { player.toggle(); return accept; }
+        if paged { return pages.key(event, false); }
+        if ready && event.text == Key.PageDown { if view.tables.length > 0 { grid.scroll(self.height * 0.85); } else { text.scroll(self.height * 0.85); } return accept; }
+        if ready && event.text == Key.PageUp { if view.tables.length > 0 { grid.scroll(self.height * -0.85); } else { text.scroll(self.height * -0.85); } return accept; }
+        return reject;
+    }
+    min-height: 0px; min-width: 0px;
     clip: true;
-    background: Theme.canvas;
+    background: Theme.canvas; border-radius: 8px;
     VerticalLayout {
-        padding: 10px; spacing: 7px;
-        if !ready || view.status != "": Text {
-            text: ready ? view.status : "Loading preview…";
-            horizontal-alignment: view.kind == PreviewKind.Metadata ? center : left;
-            vertical-alignment: center;
-            vertical-stretch: view.kind == PreviewKind.Metadata ? 1 : 0;
-            color: Theme.muted;
-            font-size: 12px * Theme.text-scale;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-        if ready && view.lines.length == 0 && (view.kind == PreviewKind.Text || view.kind == PreviewKind.Listing): ScrollView {
-            min-height: 0px; vertical-stretch: 1;
-            Text { text: view.text; font-family: "Consolas"; font-size: 13px * Theme.text-scale; color: Theme.ink; wrap: char-wrap; }
-        }
-        if ready && view.lines.length > 0: ListView {
-            min-height: 0px; vertical-stretch: 1; horizontal-scrollbar-policy: as-needed;
-            for line[i] in view.lines: Rectangle {
-                height: (line.kind == 2 ? 29px : 21px) * Theme.text-scale;
-                background: line.kind == 3 ? Theme.selection : line.kind == 5 && mod(i, 2) == 0 ? Theme.surface : Theme.canvas;
+        stage := Rectangle {
+            min-height: 0px; vertical-stretch: 1; clip: true;
+            if ready && view.kind == PreviewKind.Metadata: VerticalLayout {
+                x: 20px; width: parent.width - 40px; alignment: center; spacing: 6px;
+                if parent.height > 190px: HorizontalLayout {
+                    alignment: center; padding-bottom: 8px;
+                    Rectangle {
+                        width: 72px; height: 72px; border-radius: 18px; background: Theme.icon.with-alpha(0.12);
+                        Glyph { width: 32px; height: 32px; commands: "M 4 1.5 H 9.5 L 13 5 V 14.5 H 4 Z M 9.5 1.5 V 5 H 13"; }
+                    }
+                }
                 Text {
-                    x: 5px; width: parent.width - 10px; height: parent.height;
-                    text: line.text; overflow: elide; vertical-alignment: center;
-                    color: line.kind == 4 ? Theme.muted : line.kind == 1 || line.kind == 2 ? Theme.accent : Theme.ink;
-                    font-weight: line.kind == 2 || line.kind == 3 ? 600 : 500;
-                    font-family: line.kind == 2 || line.kind == 6 ? "Segoe UI" : "Consolas";
-                    font-size: (line.kind == 2 ? 17px : 13px) * Theme.text-scale;
+                    text: view.status; color: Theme.ink; font-size: 13px * Theme.text-scale; wrap: word-wrap;
+                    horizontal-alignment: center; accessible-live-region: polite;
+                }
+                if !brief && view.metadata != "": Text {
+                    text: view.metadata; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-alignment: center;
+                }
+            }
+            if !ready && slow: Rectangle {
+                Text { y: parent.height / 2 - 24px; text: "Loading preview…"; color: Theme.muted; font-size: 13px * Theme.text-scale; accessible-live-region: polite; }
+                Rectangle {
+                    y: parent.height / 2 + 6px; width: min(160px, parent.width * 0.6); height: 3px; border-radius: 1.5px; background: Theme.divider; clip: true;
+                    Rectangle {
+                        x: Theme.reduce-motion ? 0px : (mod(animation-tick(), 1.2s) / 1.2s) * (parent.width + self.width) - self.width;
+                        width: parent.width * 0.4; border-radius: 1.5px; background: Theme.accent;
+                    }
+                }
+            }
+            pages := PageViewer { visible: paged; width: parent.width; height: parent.height; view: root.view; item-name: root.item-name; }
+            text := TextViewer { visible: ready && view.lines.length > 0; width: parent.width; height: parent.height; view: root.view; }
+            grid := TableViewer { visible: ready && view.tables.length > 0; width: parent.width; height: parent.height; view: root.view; }
+            player := MediaViewer { visible: media; x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 8px; view: root.view; item-name: root.item-name; live: root.live && root.media; }
+            if ready && view.kind == PreviewKind.Frame: Image {
+                x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; source: view.picture; image-fit: contain;
+                accessible-role: image; accessible-label: "Preview of " + item-name;
+            }
+        }
+        if ready && facts-shown && view.facts.length > 0: Rectangle {
+            background: Theme.surface;
+            Rectangle { y: 0px; height: 1px; background: Theme.divider; }
+            VerticalLayout {
+                padding: 12px; spacing: 6px;
+                for fact in view.facts: HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 86px * Theme.text-scale; text: fact.label; color: Theme.muted; font-size: 12px * Theme.text-scale; }
+                    Text { horizontal-stretch: 1; text: fact.value; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; }
                 }
             }
         }
-        if ready && (view.kind == PreviewKind.Picture || view.kind == PreviewKind.Frame || view.kind == PreviewKind.Document): Image {
-            vertical-stretch: 1; min-height: 0px;
-            source: view.picture; image-fit: contain;
-            accessible-role: image;
-            accessible-label: "Preview of " + item-name;
-        }
-        if ready && view.metadata != "": Text {
-            text: view.metadata; color: Theme.muted;
-            font-size: 12px * Theme.text-scale; overflow: elide;
+        if ready && view.kind != PreviewKind.Metadata && (summary != "" || office): Rectangle {
+            height: 32px * Theme.text-scale;
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 4px; spacing: 6px;
+                Text {
+                    text: summary; color: Theme.muted;
+                    font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px;
+                }
+                if office && PreviewHost.office && PreviewHost.office-failed: Text { text: "Office view could not start"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                if office && !(PreviewHost.office && PreviewHost.office-failed): Button {
+                    text: PreviewHost.office ? "Built-in view" : "Office view"; compact: true; quiet: true; y: 2px;
+                    accessible-name: PreviewHost.office ? "Switch to the built-in view" : "Switch to the Microsoft Office view";
+                    clicked => { PreviewHost.office = !PreviewHost.office; if !PreviewHost.office { PreviewHost.release(); } PreviewHost.layout-changed(); }
+                }
+            }
         }
     }
 }
@@ -82,19 +648,23 @@ export component PreviewDivider inherits Rectangle {
     in property <bool> stacked;
     in property <length> extent;
     in property <length> default-extent;
-    callback resize(length);
+    // The final call lets the owner save the size.
+    callback resize(length, bool);
     accessible-role: button;
     accessible-label: "Resize preview pane";
     accessible-description: "Drag or use arrow keys. Press Enter to reset the size.";
-    accessible-action-default => { resize(default-extent); }
+    accessible-action-default => { resize(default-extent, true); }
     forward-focus: keys;
     Rectangle {
-        width: root.stacked ? 36px : 3px;
-        height: root.stacked ? 3px : 36px;
+        width: root.stacked ? (grip.pressed ? 64px : 36px) : 3px;
+        height: root.stacked ? 3px : (grip.pressed ? 64px : 36px);
         border-radius: 2px;
         background: grip.has-hover || grip.pressed || keys.has-focus ? Theme.accent : Theme.divider;
+        animate width, height, background { duration: Theme.reduce-motion ? 0ms : 120ms; easing: ease-out; }
     }
     grip := TouchArea {
+        // The divider moves while it is dragged, so positions are measured from the window.
+        property <length> place: root.stacked ? self.absolute-position.y + self.mouse-y : self.absolute-position.x + self.mouse-x;
         property <length> start;
         property <length> original;
         mouse-cursor: root.stacked ? ns-resize : ew-resize;
@@ -102,20 +672,20 @@ export component PreviewDivider inherits Rectangle {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 keys.focus();
                 original = root.extent;
-                start = root.stacked ? self.mouse-y : self.mouse-x;
-            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
-                let position = root.stacked ? self.mouse-y : self.mouse-x;
-                root.resize(original + start - position);
+                start = place;
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && place != start {
+                root.resize(original + start - place, true);
             }
         }
-        double-clicked => { root.resize(root.default-extent); }
+        moved => { if self.pressed { root.resize(original + start - place, false); } }
+        double-clicked => { root.resize(root.default-extent, true); }
     }
     keys := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if event.text == Key.Return { root.resize(root.default-extent); return accept; }
-            if event.text == (root.stacked ? Key.UpArrow : Key.LeftArrow) { root.resize(root.extent + 24px); return accept; }
-            if event.text == (root.stacked ? Key.DownArrow : Key.RightArrow) { root.resize(root.extent - 24px); return accept; }
+            if event.text == Key.Return { root.resize(root.default-extent, true); return accept; }
+            if event.text == (root.stacked ? Key.UpArrow : Key.LeftArrow) { root.resize(root.extent + 24px, true); return accept; }
+            if event.text == (root.stacked ? Key.DownArrow : Key.RightArrow) { root.resize(root.extent - 24px, true); return accept; }
             return reject;
         }
     }

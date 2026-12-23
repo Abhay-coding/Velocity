@@ -249,7 +249,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     body(ui, PreviewKind::Metadata, "locked or cannot be read").await?;
     drop(handle);
     send_key(ui, Key::UpArrow).await?;
-    body(ui, PreviewKind::Text, "Hex bytes").await?;
+    body(ui, PreviewKind::Metadata, "No preview available").await?;
     send_key(ui, Key::UpArrow).await?;
     body(ui, PreviewKind::Picture, "image preview").await?;
     // Renaming is possible after loading because rendering retains pixels only.

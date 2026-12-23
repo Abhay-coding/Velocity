@@ -143,6 +143,7 @@ thread_local! {
 
 pub(crate) fn initialize(workers: Handle, path: Option<PathBuf>) -> Result<()> {
     let window = DiscoveryWindow::new()?;
+    crate::preview::connect_viewer(&window, |window| window.global::<crate::PreviewHost>());
     let (settings, read_error) = match load(path.as_deref()) {
         Ok(settings) => (settings, None),
         Err(error) => (

@@ -64,9 +64,7 @@ impl Thumbnails {
                     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
                         REQUESTS.lock().unwrap().push(path.clone());
                     }
-                    let Some(image) = crate::preview::load(&path, limit, &token)
-                        .and_then(|loaded| loaded.thumbnail())
-                    else {
+                    let Some(image) = crate::preview::load_thumbnail(&path, limit, &token) else {
                         continue;
                     };
                     let (revision, token) = (revision.clone(), token.clone());
