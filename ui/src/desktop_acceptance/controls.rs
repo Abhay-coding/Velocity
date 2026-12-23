@@ -40,6 +40,8 @@ use crate::{SearchBar, WorkspaceWindow};
 pub(super) mod selection_preview;
 #[path = "preview_tour.rs"]
 mod preview_tour;
+#[path = "search_tour.rs"]
+mod search_tour;
 #[path = "workspace_browsing.rs"]
 mod workspace_browsing;
 #[path = "command_palette.rs"]
@@ -84,6 +86,14 @@ pub(crate) fn start_controls(
         let ui = ui.as_weak();
         return Ok(Some(runtime.spawn(async move {
             let result = preview_tour::verify(&ui, Path::new(&files)).await;
+            let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
+            result
+        })));
+    }
+    if std::env::var_os("VELOCITY_SEARCH_TOUR").is_some() {
+        let ui = ui.as_weak();
+        return Ok(Some(runtime.spawn(async move {
+            let result = search_tour::verify(&ui).await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result
         })));

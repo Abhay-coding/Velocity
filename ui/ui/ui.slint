@@ -635,7 +635,15 @@ export component SearchBar inherits VelocityWindow {
     property <int> search-menu;
     property <length> search-menu-x;
     property <length> search-menu-y;
-    function close-search-menu() { search-menu = 0; input.focus-input(); }
+    public function close-search-menu() { search-menu = 0; input.focus-input(); }
+    // Buttons that open a menu keep their own place up to date.
+    property <length> order-x; property <length> location-x; property <length> toolbar-bottom;
+    public function open-search-menu(kind: int) {
+        search-menu-x = kind == 1 ? order-x : location-x;
+        search-menu-y = toolbar-bottom + 4px;
+        search-menu = kind;
+    }
+    public function show-filter(kind: string, label: string) { filters-open = true; open-filter(kind, label); }
     function accept-suggestion() {
         if operator-suggestions.length > 0 { restore-search(operator-suggestions[0].expression, result-filter); }
         else if search-suggestions.length > 0 { restore-search(search-suggestions[0].expression, result-filter); }
@@ -1148,9 +1156,13 @@ export component SearchBar inherits VelocityWindow {
                     filter: true; compact: true; hide-caption: !root.roomy;
                     active: search-menu == 2 || location-label != "Everywhere";
                     clicked => {
-                        search-menu-x = self.absolute-position.x; search-menu-y = self.absolute-position.y + self.height + 4px;
-                        search-menu = search-menu == 2 ? 0 : 2;
+                        if search-menu == 2 { search-menu = 0; } else { open-search-menu(2); }
                     }
+                    property <length> place-x: self.absolute-position.x;
+                    property <length> place-bottom: self.absolute-position.y + self.height;
+                    init => { location-x = place-x; toolbar-bottom = place-bottom; }
+                    changed place-x => { location-x = place-x; }
+                    changed place-bottom => { toolbar-bottom = place-bottom; }
                 }
                 if native-backend && !needs-folder && !launcher-view: Button {
                     text: ["Newest", "Best match", "Name", "Largest"][rank-index];
@@ -1158,9 +1170,13 @@ export component SearchBar inherits VelocityWindow {
                     glyph: "M 5 2 V 14 M 2 11 L 5 14 L 8 11 M 10 4 H 15 M 10 8 H 14 M 10 12 H 12";
                     filter: true; compact: true; hide-caption: !root.roomy; active: search-menu == 1;
                     clicked => {
-                        search-menu-x = self.absolute-position.x; search-menu-y = self.absolute-position.y + self.height + 4px;
-                        search-menu = search-menu == 1 ? 0 : 1;
+                        if search-menu == 1 { search-menu = 0; } else { open-search-menu(1); }
                     }
+                    property <length> place-x: self.absolute-position.x;
+                    property <length> place-bottom: self.absolute-position.y + self.height;
+                    init => { order-x = place-x; toolbar-bottom = place-bottom; }
+                    changed place-x => { order-x = place-x; }
+                    changed place-bottom => { toolbar-bottom = place-bottom; }
                 }
                 Text {
                     text: searching ? "Searching…" : table.header-height == 0px && !quick-view && !launcher-view ? result-summary : "";

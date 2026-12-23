@@ -1,0 +1,106 @@
+//! Uses search in the real app the way a person would, checks it and saves pictures.
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use slint::{ComponentHandle, LogicalSize, Model, Weak};
+use tokio::time::sleep;
+use velocity_core::VelocityResult;
+
+use super::{enter_query, failure, on_ui, ui_wait};
+use crate::SearchBar;
+
+async fn capture(ui: &Weak<SearchBar>, folder: &Path, name: &str) -> VelocityResult<()> {
+    sleep(Duration::from_millis(400)).await;
+    let path = folder.join(format!("{name}.png"));
+    on_ui(ui, move |ui| {
+        let Ok(picture) = ui.window().take_snapshot() else { return false };
+        image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok()
+    }).await?.then_some(()).ok_or_else(|| failure(&format!("Could not capture {name}")))
+}
+
+fn names(ui: &SearchBar) -> Vec<String> {
+    ui.get_search_results().iter().map(|row| row.name.to_string()).collect()
+}
+
+fn labels(model: slint::ModelRc<crate::QueryAction>) -> Vec<String> {
+    model.iter().map(|item| item.label.to_string()).collect()
+}
+
+async fn look(ui: &Weak<SearchBar>, text: &'static str) -> VelocityResult<()> {
+    on_ui(ui, move |ui| enter_query(&ui, text)).await?;
+    ui_wait(ui, text, |ui| !ui.get_searching() && !ui.get_result_summary().is_empty()).await?;
+    let shown = on_ui(ui, |ui| (labels(ui.get_query_filters()), labels(ui.get_search_suggestions()), names(&ui))).await?;
+    println!("{text}\n  filters {:?}\n  suggestions {:?}\n  results {:?}", shown.0, shown.1, shown.2);
+    Ok(())
+}
+
+pub(super) async fn verify(ui: &Weak<SearchBar>) -> VelocityResult<()> {
+    let output = PathBuf::from(std::env::var_os("VELOCITY_SEARCH_TOUR").ok_or_else(|| failure("No picture folder"))?);
+    std::fs::create_dir_all(&output)?;
+    on_ui(ui, |ui| {
+        ui.window().set_size(LogicalSize::new(1280., 780.));
+        ui.set_dark(true);
+    }).await?;
+    ui_wait(ui, "the index", |ui| ui.get_search_locations().row_count() == 1 && !ui.get_index_scanning()).await?;
+    capture(ui, &output, "home").await?;
+
+    look(ui, "PDFs in Downloads from last week").await?;
+    capture(ui, &output, "request").await?;
+    let shorter = on_ui(ui, |ui| ui.get_query_filters().iter().last().map(|chip| chip.expression)).await?;
+    let shorter = shorter.ok_or_else(|| failure("The request has no filters"))?;
+    on_ui(ui, move |ui| ui.invoke_restore_search(shorter, 0)).await?;
+    ui_wait(ui, "every PDF in Downloads", |ui| ui.get_result_summary() == "5 results" && ui.get_query_filters().row_count() == 2).await?;
+    capture(ui, &output, "filter-removed").await?;
+
+    look(ui, "videos larger than 200 MB").await?;
+    ui_wait(ui, "two large videos", |ui| ui.get_result_summary() == "2 results").await?;
+    look(ui, "inv").await?;
+    capture(ui, &output, "suggestions").await?;
+    look(ui, "holiday photos").await?;
+    look(ui, "presntatoin").await?;
+    ui_wait(ui, "a typo finding both presentations", |ui| names(&ui).iter().filter(|name| name.starts_with("Presentation")).count() == 2).await?;
+    capture(ui, &output, "typo").await?;
+
+    for (rank, first) in [(0, "Sailing day.jpg"), (3, "Harbour timelapse.mp4"), (2, "Camera firmware.zip")] {
+        on_ui(ui, move |ui| ui.invoke_rank_requested(rank)).await?;
+        look(ui, "size:>2mb").await?;
+        let found = on_ui(ui, |ui| names(&ui).first().cloned().unwrap_or_default()).await?;
+        if rank != 0 && found != first { return Err(failure(&format!("Order {rank} starts with {found}"))); }
+    }
+    on_ui(ui, |ui| ui.invoke_rank_requested(0)).await?;
+    look(ui, "invoice").await?;
+    for (menu, name) in [(1, "order-menu"), (2, "location-menu")] {
+        on_ui(ui, move |ui| ui.invoke_open_search_menu(menu)).await?;
+        capture(ui, &output, name).await?;
+        on_ui(ui, |ui| ui.invoke_close_search_menu()).await?;
+    }
+
+    // Looking inside files is off until someone chooses a folder.
+    look(ui, "content:\"payment terms\"").await.ok();
+    ui_wait(ui, "help for content search", |ui| ui.get_status_text().contains("Turn on content search")).await?;
+    on_ui(ui, |ui| ui.invoke_show_filter("content".into(), "Text inside files".into())).await?;
+    capture(ui, &output, "content-off").await?;
+    on_ui(ui, |ui| ui.invoke_content_action(9, 0)).await?;
+    ui_wait(ui, "the content index", |ui| ui.get_content_enabled() && ui.get_content_status().starts_with("6 files ready")).await?;
+    look(ui, "files containing payment terms").await?;
+    ui_wait(ui, "three files with that phrase and the matching line", |ui| ui.get_result_summary() == "3 results"
+        && ui.get_search_results().iter().all(|row| row.match_note.starts_with("Line "))).await?;
+    capture(ui, &output, "content").await?;
+    look(ui, "content:\"database migration\"").await?;
+    ui_wait(ui, "no literal match", |ui| ui.get_result_summary() == "0 results").await?;
+    on_ui(ui, |ui| ui.invoke_content_action(2, 0)).await?;
+    ui_wait(ui, "the related note", |ui| names(&ui) == ["Project kickoff.md"]).await?;
+    on_ui(ui, |ui| ui.invoke_content_action(3, 0)).await?;
+    ui_wait(ui, "content search turned off", |ui| !ui.get_content_enabled() && ui.get_status_text().contains("Turn on content search")).await?;
+
+    on_ui(ui, |ui| { ui.invoke_search_history_action(0); ui.set_dark(false); }).await?;
+    look(ui, "photos from last week").await?;
+    on_ui(ui, |ui| ui.invoke_show_filter("type".into(), "Type".into())).await?;
+    capture(ui, &output, "light-filters").await?;
+    on_ui(ui, |ui| { ui.invoke_restore_search("invoice pdfs larger than 1 MB".into(), 0); ui.window().set_size(LogicalSize::new(560., 520.)); }).await?;
+    capture(ui, &output, "narrow").await?;
+    on_ui(ui, |ui| ui.window().set_size(LogicalSize::new(900., 640.))).await?;
+    capture(ui, &output, "medium").await?;
+    println!("Search tour finished");
+    Ok(())
+}

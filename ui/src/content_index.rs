@@ -366,6 +366,11 @@ pub(crate) fn wire(ui: &SearchBar, index: Option<Arc<ContentIndex>>) {
                 }
                 2 => next.related = !next.related,
                 3 => next = Settings::default(),
+                #[cfg(feature = "desktop-acceptance")]
+                9 => {
+                    next.folders.extend(std::env::var_os("VELOCITY_CONTENT_FOLDER").map(PathBuf::from));
+                    next.enabled = true;
+                }
                 _ => return,
             }
             ui.set_filter_error(index.change(next).err().unwrap_or_default().into());

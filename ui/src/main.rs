@@ -294,8 +294,8 @@ fn receive_page(
                 !invalid_query && (!ui.get_native_backend() || ui.get_index_needs_retry()),
             );
             ui.set_status_text(
-                if invalid_query {
-                    err.to_string()
+                if let VelocityError::InvalidQuery(message) = &err {
+                    message.clone()
                 } else {
                     format!("{} · {err}", ui.get_backend_name())
                 }
