@@ -121,7 +121,7 @@ At 100,000 files with every passage in use, meaning takes 85.8 MB. The table add
 
 ### Words and meaning together
 
-Files with several words of a request, in any order, now rank higher. Forty reworded requests and thirty that mix a name with a loose description, such as “gym membership cancellation”, were compared with 170 to 185 short texts. Many of these share a name or word with a request but are about something else.
+Files with several words of a request, in any order, now rank higher. Forty reworded requests and thirty that mix a name with a loose description, such as “gym membership cancellation”, were compared with 115 to 140 short texts. Many of these share a name or word with a request but are about something else.
 
 | | Meaning only | With words |
 | :--- | ---: | ---: |
