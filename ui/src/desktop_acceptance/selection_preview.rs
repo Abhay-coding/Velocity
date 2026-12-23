@@ -203,7 +203,12 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
 
     // The docked preview needs room next to the sidebar.
     set_layout(ui, 1120.).await?;
-    on_ui(ui, |ui| ui.invoke_toggle_docked_preview()).await?;
+    // The wide layout, and with it the button, arrives just after the window has its new size.
+    ui_wait(ui, "the docked preview to open", |ui| {
+        ui.invoke_toggle_docked_preview();
+        ui.get_preview_path() != ""
+    })
+    .await?;
     body(ui, PreviewKind::Text, "Intended copy").await?;
     on_ui(ui, |ui| ui.invoke_toggle_docked_preview()).await?;
 
