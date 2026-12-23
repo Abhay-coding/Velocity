@@ -7,7 +7,7 @@ Measured on 23 December 2026 in the real window of a debug build on Windows 11, 
 | Action | Files | Time | Longest wait |
 | :--- | ---: | ---: | ---: |
 | Open a folder | 30,000 | 0.25 s | 55 ms |
-| Select everything | 30,000 | 0.18 s | 182 ms |
+| Select everything | 30,000 | 0.18 s | not measured |
 | Filter the folder by name | 30,000 | 0.12 s | 72 ms |
 | Copy to another folder | 3,000 | 17.4 s | 218 ms |
 | Undo that copy | 3,000 | 9.5 s | not measured |
