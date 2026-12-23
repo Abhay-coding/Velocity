@@ -5,8 +5,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
 };
+
+use super::meaning::Meanings;
 
 const MAGIC: &[u8; 8] = b"VCONTNT1";
 const MAX_SEGMENT: u64 = 512 * 1024 * 1024;
@@ -32,6 +34,8 @@ pub(super) struct Segment {
     words: Vec<Word>,
     /// For each word: file step, number of places, then the step to each place.
     postings: Vec<u8>,
+    /// What each file is about, while finding files by meaning is on.
+    meanings: RwLock<Option<Arc<Meanings>>>,
 }
 
 /// Lowercase words with their position in the text.
@@ -88,6 +92,7 @@ pub(super) struct Builder {
     docs: Vec<Doc>,
     lists: HashMap<Box<str>, List>,
     pub bytes: usize,
+    pub meanings: Option<Meanings>,
 }
 
 impl Builder {
@@ -95,6 +100,11 @@ impl Builder {
         let mut places: HashMap<String, Vec<u32>> = HashMap::new();
         for (place, word) in words(text).enumerate() {
             places.entry(word).or_default().push(place as u32);
+        }
+        if let Some(meanings) = &mut self.meanings {
+            let before = meanings.memory();
+            meanings.add(&name(&path), text);
+            self.bytes += meanings.memory() - before;
         }
         let doc = self.push(path, modified, size);
         for (word, places) in places {
@@ -127,8 +137,13 @@ impl Builder {
             postings.extend(list.bytes);
             Word { text, start, files: list.files }
         }).collect();
-        Segment { docs: self.docs, words, postings }
+        Segment { docs: self.docs, words, postings, meanings: RwLock::new(self.meanings.map(Arc::new)) }
     }
+}
+
+/// The name as words, without its extension.
+pub(super) fn name(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Files with the places a word was found in.
@@ -139,8 +154,17 @@ impl Segment {
         !self.docs[doc].dead.load(Ordering::Relaxed)
     }
 
+    pub fn meanings(&self) -> Option<Arc<Meanings>> {
+        self.meanings.read().unwrap().clone()
+    }
+
+    pub fn set_meanings(&self, meanings: Option<Meanings>) {
+        *self.meanings.write().unwrap() = meanings.map(Arc::new);
+    }
+
     pub fn memory(&self) -> usize {
-        self.postings.len()
+        self.meanings().map_or(0, |meanings| meanings.memory())
+            + self.postings.len()
             + self.words.iter().map(|word| word.text.len() + size_of::<Word>()).sum::<usize>()
             + self.docs.iter().map(|doc| doc.path.as_os_str().len() + size_of::<Doc>()).sum::<usize>()
     }
@@ -183,6 +207,14 @@ impl Segment {
     /// Join parts and leave out files that are gone.
     pub fn merge(parts: &[std::sync::Arc<Self>]) -> Self {
         let mut builder = Builder::default();
+        let meanings: Option<Vec<_>> = parts.iter().map(|part| part.meanings()).collect();
+        builder.meanings = meanings.map(|meanings| {
+            let mut joined = Meanings::default();
+            for (part, meanings) in parts.iter().zip(meanings) {
+                (0..part.docs.len()).filter(|doc| part.live(*doc)).for_each(|doc| joined.copy(&meanings, doc));
+            }
+            joined
+        });
         for part in parts {
             let ids: Vec<_> = part.docs.iter().enumerate().map(|(index, doc)| {
                 part.live(index).then(|| builder.push(doc.path.clone(), doc.modified, doc.size))
@@ -259,11 +291,11 @@ impl Segment {
         if body.len() != length || words.iter().any(|word| word.start as usize > length) {
             return None;
         }
-        Some(Self { docs, words, postings: body.to_vec() })
+        Some(Self { docs, words, postings: body.to_vec(), meanings: RwLock::default() })
     }
 }
 
-fn checksum(bytes: &[u8]) -> u64 {
+pub(super) fn checksum(bytes: &[u8]) -> u64 {
     use sha2::{Digest, Sha256};
     u64::from_le_bytes(Sha256::digest(bytes)[..8].try_into().unwrap())
 }

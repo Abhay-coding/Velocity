@@ -270,6 +270,7 @@ impl Run {
                 roots: Vec::new(),
                 rank: Default::default(),
                 only: None,
+                close: 0,
                 kind: Default::default(),
                 max_results: 0,
                 offset: 0,

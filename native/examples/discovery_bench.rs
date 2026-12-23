@@ -72,6 +72,7 @@ fn query(text: &str, offset: usize) -> SearchQuery {
         roots: Vec::new(),
         rank: velocity_core::index_provider::Ranking::Newest,
         only: None,
+        close: 0,
     }
 }
 

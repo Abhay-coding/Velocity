@@ -25,7 +25,6 @@ mod duplicates;
 mod ocr;
 mod related;
 
-pub(crate) use related::term as concept;
 
 const MAX_SCOPES: usize = 24;
 const MAX_CATALOGS: usize = 4;

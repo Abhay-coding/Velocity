@@ -1,0 +1,111 @@
+heart problems|Cardiac arrest and high blood pressure are leading causes of death.
+renew passport|Travel document expires in June, apply for a new one at the consulate.
+kids birthday|Balloons, cake and a clown for when our daughter turns six.
+employee dismissal|He was let go after repeated warnings from management.
+buying a home|Mortgage approval and an offer on the property near the park.
+bad weather warning|Heavy rain and strong winds are forecast for tonight.
+software bugs|Several defects were found while testing the latest build.
+save money|Cut spending and put aside a tenth of every paycheck.
+sleep trouble|Insomnia keeps me awake until three in the morning.
+bike trip|Cycling along the river from Vienna to Budapest.
+exam preparation|Study schedule before the finals, with past papers to practise.
+restaurant review|The pasta was cold but the waiter was friendly.
+privacy policy|How we collect, store and share your personal information.
+marketing plan|Advertise on social media and send newsletters to subscribers.
+broken heating|The boiler stopped working and the radiators are cold.
+apology letter|I am sorry for the late reply and the trouble it caused.
+investment advice|Put your savings in index funds and hold them for decades.
+speech at funeral|Words in memory of my grandfather, who passed away on Sunday.
+cooking rice|Rinse the grains, add two cups of water and simmer.
+delivery delay|Your parcel will arrive two days later than planned.
+machine learning notes|Neural networks adjust their weights by gradient descent.
+startup funding|Venture capital investors offered two million for ten percent.
+allergy|Peanuts give me a rash and make it hard to breathe.
+loud neighbours|The people upstairs play music until midnight.
+backup strategy|Keep three copies of your files, one of them off site.
+code review feedback|Please rename this function and add tests before merging the pull request.
+parking fine|Penalty of forty pounds for leaving the vehicle on a double yellow line.
+language course|Spanish lessons for beginners every Monday evening.
+electric cars|Battery powered vehicles with a range of 500 kilometres.
+divorce papers|Petition to end the marriage and split the assets.
+network slow|High latency and dropped packets on the office wifi.
+retirement|Pension options when I stop working at sixty-five.
+painting walls|Two coats of emulsion in the living room after sanding.
+missing dog|Our terrier ran away, please call if you see him.
+conference talk|I will present our findings to the audience in Berlin.
+user interface design|Buttons should be large, with clear labels and enough contrast.
+product launch|We release the new model to stores in September.
+fire safety|Leave the building by the nearest exit when the alarm sounds.
+weight loss|I dropped eight kilos by eating less sugar and walking.
+timetable for trains|Railway departures from platform two every half hour.
+
+The committee approved the minutes of the previous session.
+Inventory count for warehouse B is due on Thursday.
+The museum opens at ten and closes at six.
+Chapter four describes the history of the canal.
+Tighten the four bolts before attaching the shelf.
+The orchestra tuned while the hall filled up.
+Please find the signed form attached.
+Rows are sorted by date and then by name.
+The lake freezes most winters.
+She collected stamps from forty countries.
+Print the labels on matte paper.
+The recipe for bread needs strong flour and yeast.
+Volcanoes form where plates meet.
+Our office moved to the third floor.
+The film won an award for editing.
+Bees visit the orchard in April.
+Return the library books by Friday.
+The satellite completes an orbit in ninety minutes.
+Use a soft cloth to clean the lens.
+The parliament votes on the bill tomorrow.
+Three new species of beetle were described.
+The bus stop is opposite the bakery.
+A triangle has angles that sum to 180 degrees.
+Export the drawing as a vector file.
+The novel is set in a fishing village.
+Milk, eggs, butter, coffee and washing powder.
+The team lost two goals to one.
+Rotate the crops to keep the soil fertile.
+Install the driver and restart the printer.
+The treaty was signed in 1848.
+Moving Postgres to the new cluster over the weekend.
+Supplier expenses for March came in higher than expected.
+Downtime on the main machine lasted forty minutes.
+Onboarding checklist for people who join the team.
+Renew the credentials each quarter and store them safely.
+Vacation reservation for two adults at the beach resort.
+The automobile was fixed by the mechanic on Tuesday.
+Appointment with the physician about my blood test.
+Monthly lease payment for the apartment on Mill Street.
+I would like to be considered for the open position at your company.
+Annual income filing for the revenue service.
+The pay raise starts in May.
+The client was unhappy with the service and wants a refund.
+Boarding pass and airline itinerary to Lisbon.
+Compensation request after the storm damaged the roof.
+Party planning before the birth, with games and small gifts.
+Grilled salmon with quinoa and steamed broccoli, low in fat.
+Three days of squats, push-ups and running each week.
+List of people invited to the marriage ceremony.
+Affordable notebook computer under four hundred dollars.
+Report card for the autumn term: maths B, history A.
+Feed the dog twice a day and brush the cat weekly.
+Water the tomatoes early and prune the roses in spring.
+The glass on my mobile is cracked and needs replacing.
+Two colleagues keep arguing and refuse to work together.
+Reduce page load time by compressing images and caching.
+Net earnings rose nine percent this quarter.
+No new employees will be recruited until next year.
+My suitcase did not arrive at the airport carousel.
+Global temperatures and sea levels continue to rise.
+Nicotine patches helped me give up cigarettes.
+Practise chords and strumming for twenty minutes daily.
+The process keeps allocating heap and never frees it.
+Hackers gained access to user accounts last night.
+Hire a van and pack the kitchen boxes before the relocation.
+This contract is binding on both parties.
+Once upon a time a sleepy rabbit lived under a hill.
+You used 310 kWh; the amount due for power is 62 euros.
+Convince buyers why our product beats the competition.
+Minutes: we agreed on the budget and assigned next steps.

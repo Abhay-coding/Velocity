@@ -19,6 +19,10 @@ pub struct SearchQuery {
     /// Only return these files, for example the ones that contain a phrase.
     #[serde(skip)]
     pub only: Option<Arc<Vec<PathBuf>>>,
+    /// This many files at the end of `only` are ordered by how close they are to the
+    /// request. They follow the others, unless results are ordered by name or size.
+    #[serde(skip)]
+    pub close: usize,
 }
 
 impl SearchQuery {
@@ -32,6 +36,7 @@ impl SearchQuery {
             roots: Vec::new(),
             rank: Ranking::Name,
             only: None,
+            close: 0,
         }
     }
 }

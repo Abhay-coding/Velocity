@@ -74,7 +74,7 @@ Indexing time depends mostly on what Windows has cached. Each value is one run, 
 
 ## Search inside files
 
-20,000 generated text files, 27.8 MB in total, indexed through the same background worker as in the app.
+20,000 generated text files, 27.8 MB in total, indexed for words through the same background worker as in the app.
 
 | | |
 | :--- | ---: |
@@ -90,15 +90,34 @@ Indexing time depends mostly on what Windows has cached. Each value is one run, 
 | A word in 458 files | 458 | 0.06 ms | 0.07 ms |
 | A word in nearly every file | 19,620 | 4.1 ms | 4.6 ms |
 | Three very common words in order | 9 | 12.1 ms | 13.2 ms |
-| The same three words with Related words | 16,876 | 23.5 ms | 25.9 ms |
 
-Related words looks for the words in any order. After content search was turned off, the stored index was gone, searches inside files returned nothing and private memory fell from 34.3 MB or more to 11.8 MB.
+After content search was turned off, the stored index was gone, searches inside files returned nothing and private memory fell from 34.3 MB or more to 11.8 MB.
 
-## Related words
+## Find by meaning
 
-Sixteen requests were compared with a document that says the same thing in other words, such as “vendor costs” and “Supplier expenses for March”. Without Related words none were found. With it, six were found and no wrong document was returned. All six use words from the built-in list. The other ten, such as “car repair” and “The automobile was fixed by the mechanic”, were missed.
+Forty requests were compared with 110 short texts. For each request one text says the same in other words, such as “heart problems” and “Cardiac arrest and high blood pressure are leading causes of death”. These requests were not used to make the table or to choose its limits.
 
-No neural language model is included. One would have to be downloaded, and none has been measured here.
+| | Synonym list, before | By meaning |
+| :--- | ---: | ---: |
+| Right text shown | 0 of 40 | 31 of 40 |
+| Right text first | 0 | 23 |
+| Right text in the first three, without the limits | 0 | 35 |
+| Other texts shown for each request | 0 | 2.2 |
+
+The texts are short and were written for this test. Real documents are longer and more alike, so expect weaker results there.
+
+| Search time on the processor alone | p50 | p95 |
+| :--- | ---: | ---: |
+| 5,000 files, words and meaning together | 0.9 ms | 1.0 ms |
+| 100,000 files, meaning only | 18.4 ms | 19.3 ms |
+
+| Cost for 5,000 generated text files, 10.1 MB | Words only | Added by meaning |
+| :--- | ---: | ---: |
+| CPU to index | 3.6 s | 1.5 s |
+| Index in memory | 6.2 MB | 4.3 MB |
+| Index on disk | 4.7 MB | 4.3 MB |
+
+At 100,000 files with every passage in use, meaning takes 85.8 MB. The table adds 3.8 MB to the app. No graphics card is used.
 
 ## Repeat the measurements
 
@@ -106,4 +125,6 @@ No neural language model is included. One would have to be downloaded, and none 
 cargo run --release -p velocity-native --example discovery_bench -- prepare D:\bench\100k 100000
 cargo run --release -p velocity-native --example discovery_bench -- run D:\bench\100k 100000
 cargo test --release -p velocity-ui measure_content -- --ignored --nocapture
+cargo test --release -p velocity-ui measure_meaning -- --ignored --nocapture
+cargo test -p velocity-ui finds_reworded -- --nocapture
 ```

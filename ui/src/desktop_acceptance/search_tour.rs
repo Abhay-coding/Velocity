@@ -109,7 +109,10 @@ pub(super) async fn verify(ui: &Weak<SearchBar>) -> VelocityResult<()> {
     look(ui, "content:\"database migration\"").await?;
     ui_wait(ui, "no literal match", |ui| ui.get_result_summary() == "0 results").await?;
     on_ui(ui, |ui| ui.invoke_content_action(2, 0)).await?;
-    ui_wait(ui, "the related note", |ui| names(&ui) == ["Project kickoff.md"]).await?;
+    ui_wait(ui, "the note that says it differently", |ui| names(&ui).first().is_some_and(|name| name == "Project kickoff.md")
+        && ui.get_search_results().iter().next().is_some_and(|row| row.match_note.starts_with("Similar, line "))).await?;
+    on_ui(ui, |ui| ui.invoke_show_filter("content".into(), "Text inside files".into())).await?;
+    capture(ui, &output, "meaning").await?;
     on_ui(ui, |ui| ui.invoke_content_action(3, 0)).await?;
     ui_wait(ui, "content search turned off", |ui| !ui.get_content_enabled() && ui.get_status_text().contains("Turn on content search")).await?;
 

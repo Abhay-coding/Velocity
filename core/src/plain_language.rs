@@ -136,7 +136,7 @@ fn matched(words: &[Word], context: &Context, after_filter: bool) -> Option<Matc
     if first.text.contains([':', '\\', '/']) && !first.text.starts_with("c:") {
         return None;
     }
-    content(words)
+    content(words, after_filter)
         .or_else(|| size(words))
         .or_else(|| date(words, context.today))
         .or_else(|| place(words, context, after_filter))
@@ -219,12 +219,14 @@ fn exclusion(words: &[Word]) -> Option<Match> {
     })
 }
 
-fn content(words: &[Word]) -> Option<Match> {
+fn content(words: &[Word], after_filter: bool) -> Option<Match> {
     let skip = match (plain(words, 0), plain(words, 1), plain(words, 2)) {
         ("with" | "that", "the", "text" | "words" | "phrase" | "word") => 3,
         ("that", "contain" | "contains" | "mention" | "mentions" | "say" | "says", _) => 2,
         ("containing" | "mentioning", "the", "text" | "words" | "phrase" | "word") => 3,
         ("containing" | "mentioning", _, _) => 1,
+        // "Documents about car repair". On its own, "about me" is more likely a name.
+        ("about", _, _) if after_filter => 1,
         _ => return None,
     };
     let value = words.get(skip)?;
@@ -409,6 +411,7 @@ mod tests {
             ("the largest files in my documents folder", "sort:size file: in:documents"),
             ("folders called archive 2019", "archive 2019 type:folder"),
             ("pdfs containing payment terms", "type:pdf content:\"payment terms\""),
+            ("documents about car repair", "type:document content:\"car repair\""),
             ("documents in this folder", "type:document in:\"C:\\Acme\""),
             ("photos in the summer trip folder", "type:image in:\"summer trip\""),
             ("holiday photos from last year but not draft", "holiday type:image modified:\"last year\" exclude:draft"),

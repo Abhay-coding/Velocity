@@ -7,6 +7,12 @@ These Uiverse components informed the native Slint controls.
 - [Command palette search input](https://uiverse.io/uiverse-astronaut/orange-starfish-84) · Copyright (c) 2026 uiverse-astronaut (Astronaut)
 - [Button](https://uiverse.io/adamgiebl/purple-wasp-14) · Copyright (c) 2026 adamgiebl (Adam Giebl)
 
+## Meaning table
+
+`ui/assets/meaning.bin` was derived from a language model. See `tools/meaning/README.md`.
+
+- [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) · Copyright (c) 2022 staoxiao
+
 ## MIT license
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -21,6 +21,7 @@ fn query(scope: &Path, text: impl Into<String>, limit: usize) -> SearchQuery {
         roots: Vec::new(),
         rank: Default::default(),
         only: None,
+        close: 0,
         kind: SearchKind::Files,
     }
 }

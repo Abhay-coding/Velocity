@@ -28,6 +28,8 @@ pub(crate) struct Scan<'a> {
     pub(crate) limit: usize,
     /// Search only these positions, in ascending order.
     pub(crate) only: Option<Vec<usize>>,
+    /// Entries that follow the others, with their place among themselves.
+    pub(crate) after: HashMap<usize, u64>,
     /// Entries that match through a name they had earlier.
     pub(crate) renamed: &'a HashMap<usize, String>,
 }
@@ -55,7 +57,8 @@ impl Collector<'_> {
         page.total += 1;
         // Each value is read once, so the order and the fingerprint always agree.
         let (modified, size) = (entry.modified(), entry.size());
-        for value in [index as u64, modified, size] {
+        let after = if matches!(scan.rank, Ranking::Newest | Ranking::Relevance) { scan.after.get(&index) } else { None };
+        for value in [index as u64, modified, size, after.map_or(0, |place| place + 1)] {
             page.fingerprint = (page.fingerprint.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         if scan.rank == Ranking::Name {
@@ -65,6 +68,7 @@ impl Collector<'_> {
             return;
         }
         let key = match scan.rank {
+            _ if after.is_some() => (u64::MAX, 1 + after.copied().unwrap_or_default(), index as u32),
             Ranking::Size => (!size, !modified, index as u32),
             Ranking::Relevance => (relevance(&self.wanted, name, entry.is_directory), !modified, index as u32),
             Ranking::Newest | Ranking::Name => (!modified, 0, index as u32),

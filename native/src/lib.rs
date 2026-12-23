@@ -1029,6 +1029,10 @@ impl FolderProvider {
         #[cfg(not(windows))]
         let previous_names: Vec<(usize, String)> = Vec::new();
         let renamed: std::collections::HashMap<_, _> = previous_names.into_iter().collect();
+        let after = query.only.as_ref().map_or_else(Default::default, |paths| {
+            paths[paths.len().saturating_sub(query.close)..].iter().enumerate()
+                .filter_map(|(place, path)| Some((position(&entries, path)?, place as u64))).collect()
+        });
         let only = query.only.as_ref().map(|paths| {
             let mut only: Vec<_> = paths.iter().filter_map(|path| position(&entries, path)).collect();
             only.sort_unstable();
@@ -1050,6 +1054,7 @@ impl FolderProvider {
             offset: query.offset,
             limit: query.max_results,
             only,
+            after,
             renamed: &renamed,
         };
         let uses_metadata = rank != Ranking::Name || terms.iter().any(Term::uses_metadata);

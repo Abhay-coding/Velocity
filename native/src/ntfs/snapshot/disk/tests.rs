@@ -150,6 +150,7 @@ async fn assert_walk(provider: &FolderProvider, roots: &[PathBuf], extra_exclusi
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: Default::default(),
             max_results: usize::MAX,
             offset: 0,
@@ -200,6 +201,7 @@ async fn measure_warm_open(
         roots: Vec::new(),
         rank: Default::default(),
         only: None,
+        close: 0,
         kind: Default::default(),
     };
     let (first, opened) = tokio::time::timeout(Duration::from_secs(20), async {
@@ -426,6 +428,7 @@ async fn persistent_snapshots_recover_against_fresh_walks() {
                         roots: Vec::new(),
                         rank: Default::default(),
                         only: None,
+                        close: 0,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 10,

@@ -350,6 +350,7 @@ mod benchmark {
                         roots: Vec::new(),
                         rank: Default::default(),
                         only: None,
+                        close: 0,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 10,

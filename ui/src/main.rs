@@ -225,9 +225,10 @@ async fn show_excerpts(
     phrases: Vec<String>,
     paths: Vec<PathBuf>,
     start: usize,
+    close: bool,
 ) {
     let Some(phrase) = phrases.into_iter().next() else { return };
-    let found = content_index::excerpts(paths, phrase).await;
+    let found = content_index::excerpts(paths, phrase, close).await;
     let _ = weak.upgrade_in_event_loop(move |ui| {
         if ui.get_search_generation() != generation { return; }
         let mut state = state.lock().unwrap();
@@ -984,6 +985,7 @@ fn main() -> VelocityResult<()> {
             roots: search_assist.roots(),
             rank: search_assist.rank(),
             only: None,
+            close: 0,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,
@@ -1018,12 +1020,17 @@ fn main() -> VelocityResult<()> {
             }
             let phrases = content_index::phrases(&query.text);
             if let Some(content) = content.filter(|_| !phrases.is_empty()) {
-                query.only = content.find(phrases.clone()).await;
+                if let Some(found) = content.find(phrases.clone()).await {
+                    query.only = Some(found.files);
+                    query.close = found.close;
+                }
                 // Later pages use the same files.
                 if let Some(shown) = result_state.lock().unwrap().query.as_mut().filter(|shown| shown.text == query.text) {
                     shown.only = query.only.clone();
+                    shown.close = query.close;
                 }
             }
+            let close = query.close > 0;
             let excerpts = (weak.clone(), result_state.clone());
             let count_target = (weak.clone(), result_state.clone());
             let deliver_page = move |outcome, complete| {
@@ -1079,7 +1086,7 @@ fn main() -> VelocityResult<()> {
                 Ok(SearchCompletion::Page(page)) => {
                     let paths = page.results.iter().map(|row| row.path.clone()).collect();
                     deliver_page(Ok(page), true);
-                    show_excerpts(excerpts, generation, phrases, paths, 0).await;
+                    show_excerpts(excerpts, generation, phrases, paths, 0, close).await;
                 }
                 Err(error) => deliver_page(Err(error), true),
                 Ok(SearchCompletion::Count { revision, total }) => {
@@ -1129,6 +1136,7 @@ fn main() -> VelocityResult<()> {
         ui.set_status_text("".into());
 
         let (provider, weak, page_state) = (page_provider.clone(), weak.clone(), page_state.clone());
+        let close = query.close > 0;
         state.pending = Some(handle.spawn(async move {
             let outcome = match provider.search(query.clone()).await {
                 Ok(page) if page.snapshot_revision != Some(revision) => {
@@ -1156,7 +1164,7 @@ fn main() -> VelocityResult<()> {
                     }
                 }
             });
-            show_excerpts(excerpts, generation, phrases, paths, start).await;
+            show_excerpts(excerpts, generation, phrases, paths, start, close).await;
         }));
     });
 

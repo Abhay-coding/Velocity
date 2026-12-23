@@ -638,6 +638,7 @@ fn query(text: &str, offset: usize, max_results: usize) -> SearchQuery {
         roots: Vec::new(),
         rank: Default::default(),
         only: None,
+        close: 0,
         kind: Default::default(),
         offset,
         max_results,
@@ -968,7 +969,19 @@ async fn filters_by_kind_size_and_several_folders() {
     let mut request = query("content:anything", 0, 20);
     assert!(matches!(provider.search(request.clone()).await, Err(VelocityError::InvalidQuery(_))));
     request.only = Some(Arc::new(vec![fixture.0.join("c/letter.pdf"), fixture.0.join("missing.txt"), fixture.0.join("a/PHOTO.jpg")]));
-    assert_eq!(names(&provider.search(request).await.unwrap()), ["letter.pdf", "photo.JPG"]);
+    assert_eq!(names(&provider.search(request.clone()).await.unwrap()), ["letter.pdf", "photo.JPG"]);
+    // Files that are only similar follow the others, closest first, on every page.
+    request.only = Some(Arc::new(["a/photo.JPG", "c/letter.pdf", "b/clip.mp4", "c/table.xlsx"].map(|path| fixture.0.join(path)).into()));
+    request.close = 3;
+    for rank in [Ranking::Newest, Ranking::Relevance] {
+        request.rank = rank;
+        let mut seen = Vec::new();
+        for offset in 0..4 {
+            (request.offset, request.max_results) = (offset, 1);
+            seen.extend(provider.search(request.clone()).await.unwrap().results.into_iter().map(|row| row.path));
+        }
+        assert_eq!(&seen, &**request.only.as_ref().unwrap(), "{rank:?}");
+    }
 }
 
 #[cfg(windows)]

@@ -70,6 +70,7 @@ fn query(text: &str, max_results: usize) -> SearchQuery {
         roots: Vec::new(),
         rank: Default::default(),
         only: None,
+        close: 0,
         kind: Default::default(),
         max_results,
         offset: 0,

@@ -67,7 +67,15 @@ This is off until you choose a folder. Open **Filters → Text inside files** an
 - **Memory:** the index stops growing at 192 MB and says so.
 - **Turning it off:** **Turn off** stops the work and deletes the stored index at once. A folder you remove is dropped from the index as well.
 
-**Related words** also finds common words with a similar meaning, such as “migration” for “moving” and “database” for “Postgres”. It is a short fixed list in English, not a language model, and it is off by default. It does not understand meaning in general.
+### Find by meaning
+
+**By meaning** also finds files that say the same thing in other words. A search for “car repair” finds “The automobile was fixed by the mechanic”. It is off until you select it next to the folder controls.
+
+- **Order:** files that contain your words come first, then up to 50 similar files with the closest first. Ordering by name or size mixes them. Similar files show **Similar, line …** with the nearest line.
+- **Any PC:** it uses a 3.8 MB table inside the app and an ordinary processor. There is no model to download, no graphics card is used and nothing leaves the PC.
+- **Size:** each file adds up to 1 KB to the index, within the same 192 MB limit.
+- **Turning it off:** selecting it again deletes what it stored and keeps the word index.
+- **Limits:** it understands English. It compares the main subject, so it can show files that are only loosely related, and it does not follow “not” or the order of words. Long files are compared by their name, their opening and up to seven larger sections.
 
 The index is stored in `%LOCALAPPDATA%\Velocity\content`. It contains words from your documents and is not encrypted.
 

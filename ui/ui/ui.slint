@@ -635,7 +635,7 @@ export component SearchBar inherits VelocityWindow {
     in property <bool> content-related;
     in property <[string]> content-folders: [];
     in property <string> content-status;
-    // 0 adds a folder, 1 removes one, 2 changes related words, 3 turns it off.
+    // 0 adds a folder, 1 removes one, 2 changes finding by meaning, 3 turns it off.
     callback content-action(int, int);
     property <bool> narrow-hints: query != "" && !failed && active-filter-count + operator-suggestions.length + search-suggestions.length == 0;
     property <bool> show-query-row: native-backend && !needs-folder && !launcher-view && (query != "" || visual-filters != "");
@@ -1304,8 +1304,8 @@ export component SearchBar inherits VelocityWindow {
                     if !content-enabled: Button { text: "Choose a folder"; primary: true; clicked => { content-action(0, 0); } }
                     if content-enabled: Button { text: "Add folder"; clicked => { content-action(0, 0); } }
                     if content-enabled: Button {
-                        text: "Related words"; filter: true; active: content-related;
-                        accessible-name: "Also find words with a related meaning";
+                        text: "By meaning"; filter: true; active: content-related;
+                        accessible-name: "Also find files that say the same in other words";
                         clicked => { content-action(2, 0); }
                     }
                     if content-enabled: Button {

@@ -22,8 +22,10 @@ use velocity_native::FolderProvider;
 use crate::{folder_setup, SearchBar};
 
 mod extract;
+mod meaning;
 mod segment;
 
+use meaning::Meanings;
 use segment::{words, Builder, Found, Segment};
 
 /// Files in one part. A part is saved as soon as it is complete.
@@ -33,6 +35,10 @@ const MAX_PARTS: usize = 8;
 /// The index stops growing here and says so.
 const MAX_MEMORY: usize = 192 * 1024 * 1024;
 const MAX_FOLDERS: usize = 20;
+/// Files found by meaning have to be this close, and not much further than the closest one.
+const CLOSE: f32 = 0.3;
+const CLOSE_SHARE: f32 = 0.6;
+const MAX_CLOSE: usize = 50;
 /// Changes are collected for this long between updates.
 const PAUSE: Duration = Duration::from_secs(8);
 
@@ -40,7 +46,7 @@ const PAUSE: Duration = Duration::from_secs(8);
 #[serde(default)]
 pub(crate) struct Settings {
     pub enabled: bool,
-    /// Also find words with a related meaning.
+    /// Also find files that say the same in other words.
     pub related: bool,
     pub folders: Vec<PathBuf>,
 }
@@ -110,6 +116,7 @@ impl ContentIndex {
         }
         let was = std::mem::replace(&mut *self.settings.lock().unwrap(), next.clone());
         if next.enabled {
+            if was.related && !next.related { self.forget_meanings(); }
             if !was.enabled { self.start(); } else { self.wake(); }
             return Ok(());
         }
@@ -122,6 +129,18 @@ impl ContentIndex {
             Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not delete the content index: {error}")),
             _ => Ok(()),
         }
+    }
+
+    /// Delete what files are about and keep their words.
+    fn forget_meanings(&self) {
+        let _storage = self.storage.lock().unwrap();
+        for part in self.parts.read().unwrap().iter() { part.set_meanings(None); }
+        for entry in self.folder.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten().flatten() {
+            if entry.path().extension().is_some_and(|extension| extension == "meaning") {
+                if let Err(error) = fs::remove_file(entry.path()) { tracing::warn!(%error, "Could not delete stored meanings"); }
+            }
+        }
+        self.status.lock().unwrap().memory = self.memory();
     }
 
     pub fn stop(&self) {
@@ -146,7 +165,8 @@ impl ContentIndex {
             while let Some(index) = index.upgrade() {
                 if index.stopped(run) { return; }
                 let status = index.provider.status();
-                let state = (status.revision, status.metadata_revision, index.settings().folders);
+                let settings = index.settings();
+                let state = (status.revision, status.metadata_revision, settings.folders, settings.related);
                 if status.searchable && !status.scanning && seen.as_ref() != Some(&state) {
                     index.update(run);
                     seen = Some(state);
@@ -169,6 +189,11 @@ impl ContentIndex {
             .filter(|path| path.extension().is_some_and(|extension| extension == "part")).collect();
         files.sort();
         let parts: Vec<_> = files.iter().filter_map(|path| Segment::load(path)).map(Arc::new).collect();
+        if self.settings().related {
+            for part in &parts {
+                part.set_meanings(Meanings::load(&folder.join(format!("{:016x}.meaning", identity(part))), part.docs.len()));
+            }
+        }
         if !self.stopped(run) { *self.parts.write().unwrap() = parts; }
     }
 
@@ -194,7 +219,12 @@ impl ContentIndex {
         drop(unreadable);
         // Recent files are the likeliest to be searched for, so they come first.
         waiting.sort_unstable_by(|left, right| right.1 .0.cmp(&left.1 .0).then_with(|| left.0.cmp(&right.0)));
-        let mut builder = Builder::default();
+        let fresh = || {
+            let mut builder = Builder::default();
+            builder.meanings = self.settings().related.then(Meanings::default);
+            builder
+        };
+        let mut builder = fresh();
         let mut left = waiting.len();
         self.report(left, false, false);
         for (path, (modified, size)) in waiting {
@@ -213,13 +243,37 @@ impl ContentIndex {
             }
             left -= 1;
             if builder.len() >= PART_FILES || builder.bytes >= PART_BYTES {
-                self.keep(std::mem::take(&mut builder), run);
+                self.keep(std::mem::replace(&mut builder, fresh()), run);
             }
             if left.is_multiple_of(100) { self.report(left, false, false); }
         }
         self.keep(builder, run);
+        let full = !self.learn(run);
         self.tidy(run);
-        self.report(0, false, true);
+        if !self.stopped(run) { self.report(0, full, true); }
+    }
+
+    /// Read files again that were indexed before finding by meaning was turned on.
+    /// Their words stay searchable meanwhile. Returns false when the index is full.
+    fn learn(&self, run: u64) -> bool {
+        let parts: Vec<_> = self.parts.read().unwrap().iter().filter(|part| part.meanings().is_none()).cloned().collect();
+        let mut left: usize = parts.iter().map(|part| part.docs.len()).sum();
+        for part in parts {
+            if self.memory() > MAX_MEMORY { return !self.settings().related; }
+            let mut meanings = Meanings::default();
+            for (index, doc) in part.docs.iter().enumerate() {
+                if self.stopped(run) || !self.settings().related { return true; }
+                if left.is_multiple_of(100) { self.report(left, false, false); }
+                left -= 1;
+                match part.live(index).then(|| extract::text(&doc.path)) {
+                    Some(Ok(text)) => meanings.add(&segment::name(&doc.path), &text),
+                    _ => meanings.skip(),
+                }
+            }
+            part.set_meanings(Some(meanings));
+            self.store(run, |_| {});
+        }
+        true
     }
 
     fn memory(&self) -> usize {
@@ -262,6 +316,8 @@ impl ContentIndex {
             change(&mut parts);
             parts.clone()
         };
+        // Finding by meaning may have been turned off in the meantime too.
+        if !self.settings().related { parts.iter().for_each(|part| part.set_meanings(None)); }
         self.changes.fetch_add(1, Ordering::Relaxed);
         let Some(folder) = &self.folder else { return };
         let saved = (|| {
@@ -272,9 +328,15 @@ impl ContentIndex {
                 let path = folder.join(&name);
                 if !path.exists() { part.save(&path)?; }
                 names.insert(name);
+                if let Some(meanings) = part.meanings() {
+                    let name = format!("{:016x}.meaning", identity(part));
+                    let path = folder.join(&name);
+                    if !path.exists() { meanings.save(&path)?; }
+                    names.insert(name);
+                }
             }
             for entry in fs::read_dir(folder)?.flatten() {
-                if entry.file_name().to_str().is_some_and(|name| name.ends_with(".part") && !names.contains(name)) {
+                if entry.file_name().to_str().is_some_and(|name| (name.ends_with(".part") || name.ends_with(".meaning")) && !names.contains(name)) {
                     fs::remove_file(entry.path())?;
                 }
             }
@@ -292,15 +354,39 @@ impl ContentIndex {
         let mut paths = Vec::new();
         for part in parts {
             if cancel.load(Ordering::Acquire) { return Some(Vec::new()); }
-            paths.extend(matching(&part, &wanted, settings.related).into_iter().map(|doc| part.docs[doc as usize].path.clone()));
+            paths.extend(matching(&part, &wanted).into_iter().map(|doc| part.docs[doc as usize].path.clone()));
         }
         Some(paths)
     }
+
+    /// Files about the same thing as `text`, and how close each one is.
+    fn close(&self, text: &str, cancel: &AtomicBool) -> HashMap<PathBuf, f32> {
+        let Some(wanted) = self.settings().related.then(|| meaning::of(text)).flatten() else { return HashMap::new() };
+        let mut found = Vec::new();
+        for part in self.parts.read().unwrap().clone() {
+            if cancel.load(Ordering::Acquire) { return HashMap::new(); }
+            let Some(meanings) = part.meanings() else { continue };
+            meanings.compare(&wanted, |doc, value| {
+                if value >= CLOSE && part.live(doc) { found.push((value, part.clone(), doc)); }
+            });
+        }
+        found.sort_unstable_by(|left, right| right.0.total_cmp(&left.0));
+        let least = found.first().map_or(CLOSE, |best| best.0 * CLOSE_SHARE);
+        found.into_iter().take_while(|item| item.0 >= least).take(MAX_CLOSE)
+            .map(|(value, part, doc)| (part.docs[doc].path.clone(), value)).collect()
+    }
+}
+
+/// Files that contain the words, then files about the same thing with the closest first.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Matches {
+    pub files: Arc<Vec<PathBuf>>,
+    pub close: usize,
 }
 
 impl ContentIndex {
     /// Files that contain every phrase, or `None` while content search is off.
-    pub async fn find(self: Arc<Self>, phrases: Vec<String>) -> Option<Arc<Vec<PathBuf>>> {
+    pub async fn find(self: Arc<Self>, phrases: Vec<String>) -> Option<Matches> {
         struct Cancel(Arc<AtomicBool>);
         impl Drop for Cancel {
             fn drop(&mut self) { self.0.store(true, Ordering::Release); }
@@ -309,15 +395,23 @@ impl ContentIndex {
         let guard = Cancel(Arc::default());
         let cancel = guard.0.clone();
         tokio::task::spawn_blocking(move || {
-            let mut found: Option<HashSet<PathBuf>> = None;
+            // `None` marks a file with the words themselves.
+            let mut found: Option<HashMap<PathBuf, Option<f32>>> = None;
             for phrase in phrases {
-                let next: HashSet<_> = self.search(&phrase, &cancel)?.into_iter().collect();
+                let mut next: HashMap<_, _> = self.close(&phrase, &cancel).into_iter().map(|(path, value)| (path, Some(value))).collect();
+                next.extend(self.search(&phrase, &cancel)?.into_iter().map(|path| (path, None)));
                 found = Some(match found {
                     None => next,
-                    Some(before) => before.intersection(&next).cloned().collect(),
+                    Some(before) => before.into_iter().filter_map(|(path, one)| {
+                        let two = next.get(&path)?;
+                        let value = match (one, *two) { (Some(one), Some(two)) => Some(one.min(two)), (one, two) => one.or(two) };
+                        Some((path, value))
+                    }).collect(),
                 });
             }
-            Some(Arc::new(found?.into_iter().collect()))
+            let (mut close, exact): (Vec<_>, Vec<_>) = found?.into_iter().partition(|(_, value)| value.is_some());
+            close.sort_unstable_by(|left, right| right.1.unwrap_or_default().total_cmp(&left.1.unwrap_or_default()).then_with(|| left.0.cmp(&right.0)));
+            Some(Matches { close: close.len(), files: Arc::new(exact.into_iter().chain(close).map(|(path, _)| path).collect()) })
         }).await.ok().flatten()
     }
 }
@@ -330,11 +424,11 @@ pub(crate) fn phrases(query: &str) -> Vec<String> {
 }
 
 /// The matching line of each file, for as many files as two seconds allow.
-pub(crate) async fn excerpts(paths: Vec<PathBuf>, phrase: String) -> Vec<(usize, PathBuf, String)> {
+pub(crate) async fn excerpts(paths: Vec<PathBuf>, phrase: String, close: bool) -> Vec<(usize, PathBuf, String)> {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         paths.into_iter().enumerate().take_while(|_| started.elapsed() < Duration::from_secs(2))
-            .filter_map(|(index, path)| excerpt(&path, &phrase).map(|text| (index, path, text))).collect()
+            .filter_map(|(index, path)| excerpt(&path, &phrase, close).map(|text| (index, path, text))).collect()
     }).await.unwrap_or_default()
 }
 
@@ -411,7 +505,7 @@ fn identity(part: &Segment) -> u64 {
     hash.finish()
 }
 
-fn matching(part: &Segment, wanted: &[String], related: bool) -> Vec<u32> {
+fn matching(part: &Segment, wanted: &[String]) -> Vec<u32> {
     let mut found: Option<Found> = None;
     for (index, word) in wanted.iter().enumerate() {
         let last = index + 1 == wanted.len();
@@ -421,19 +515,10 @@ fn matching(part: &Segment, wanted: &[String], related: bool) -> Vec<u32> {
         } else {
             part.find(word, |text| (text == word).then_some(true))
         };
-        if related {
-            if let Some(concept) = crate::discovery::concept(word) {
-                for (doc, places) in part.find("", |text| Some(crate::discovery::concept(text) == Some(concept))) {
-                    next.entry(doc).or_default().extend(places);
-                }
-            }
-        }
         found = Some(match found {
             None => next,
             Some(before) => before.into_iter().filter_map(|(doc, places)| {
                 let after = next.remove(&doc)?;
-                // Related words rarely keep the order, so then being in the same file is enough.
-                if related { return Some((doc, after)); }
                 let after: HashSet<_> = after.into_iter().collect();
                 let places: Vec<_> = places.into_iter().map(|place| place + 1).filter(|place| after.contains(place)).collect();
                 (!places.is_empty()).then_some((doc, places))
@@ -446,23 +531,34 @@ fn matching(part: &Segment, wanted: &[String], related: bool) -> Vec<u32> {
     found
 }
 
-/// The first line that holds the phrase, read from the file as it is now.
-pub(crate) fn excerpt(path: &Path, text: &str) -> Option<String> {
+/// The first line that holds the phrase, read from the file as it is now. With `close`,
+/// a file without the phrase shows the line that is nearest in meaning.
+pub(crate) fn excerpt(path: &Path, text: &str, close: bool) -> Option<String> {
     let wanted: Vec<_> = words(text).collect();
     let body = extract::text(path).ok()?;
-    let (number, line) = body.lines().enumerate().find(|(_, line)| {
+    let exact = body.lines().enumerate().find(|(_, line)| {
         let line: Vec<_> = words(line).collect();
         line.windows(wanted.len().max(1)).any(|window| window.iter().zip(&wanted).enumerate().all(|(index, (left, right))| {
             left == right || index + 1 == wanted.len() && left.starts_with(right.as_str())
         }))
-    })?;
+    });
+    let (label, (number, line)) = match exact {
+        Some(line) => ("Line", line),
+        None if close => {
+            let about = meaning::of(text)?;
+            let near = |line: &str| meaning::of(line).map_or(f32::MIN, |line| meaning::closeness(&about, &line));
+            ("Similar, line", body.lines().enumerate().take(2000).filter(|(_, line)| !line.trim().is_empty())
+                .max_by(|left, right| near(left.1).total_cmp(&near(right.1)))?)
+        }
+        None => return None,
+    };
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = line.trim_start_matches(['-', '*', '#', '>', ' ']);
     let lower = line.to_lowercase();
     let at = wanted.first().and_then(|word| lower.find(word.as_str())).map_or(0, |at| lower[..at].chars().count());
     let from = at.saturating_sub(24);
     let piece: String = line.chars().skip(from).take(96).filter(|ch| !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
-    Some(format!("Line {} · {}{piece}", number + 1, if from > 0 { "…" } else { "" }))
+    Some(format!("{label} {} · {}{piece}", number + 1, if from > 0 { "…" } else { "" }))
 }
 
 #[cfg(test)]
@@ -476,27 +572,20 @@ mod tests {
         Arc::new(builder.finish())
     }
 
-    fn find(part: &Segment, text: &str, related: bool) -> Vec<u32> {
-        matching(part, &words(text).collect::<Vec<_>>(), related)
+    fn find(part: &Segment, text: &str) -> Vec<u32> {
+        matching(part, &words(text).collect::<Vec<_>>())
     }
 
     #[test]
     fn finds_words_phrases_and_half_typed_words() {
         let part = part(&["The payment terms are net 30.", "Terms of payment", "Überweisung für März", "prepayment"]);
-        assert_eq!(find(&part, "payment", false), [0, 1]);
-        assert_eq!(find(&part, "Payment Terms", false), [0]);
-        assert_eq!(find(&part, "payment te", false), [0]);
-        assert_eq!(find(&part, "paym", false), [0, 1]);
-        assert_eq!(find(&part, "märz", false), [2]);
-        assert!(find(&part, "pay te", false).is_empty());
-        assert!(find(&part, "", false).is_empty());
-    }
-
-    #[test]
-    fn related_words_are_only_used_when_allowed() {
-        let part = part(&["Relocate the PostgreSQL cluster", "Picnic plans"]);
-        assert!(find(&part, "database migration", false).is_empty());
-        assert_eq!(find(&part, "database migration", true), [0]);
+        assert_eq!(find(&part, "payment"), [0, 1]);
+        assert_eq!(find(&part, "Payment Terms"), [0]);
+        assert_eq!(find(&part, "payment te"), [0]);
+        assert_eq!(find(&part, "paym"), [0, 1]);
+        assert_eq!(find(&part, "märz"), [2]);
+        assert!(find(&part, "pay te").is_empty());
+        assert!(find(&part, "").is_empty());
     }
 
     #[test]
@@ -506,13 +595,13 @@ mod tests {
         let merged = Segment::merge(&[first.clone(), second.clone()]);
         assert_eq!(merged.docs.len(), 4);
         for text in ["beta", "alpha beta", "beta gamma", "delta", "gone", "beta beta"] {
-            assert_eq!(find(&merged, text, false).len(), find(&first, text, false).len() + find(&second, text, false).len(), "{text}");
+            assert_eq!(find(&merged, text).len(), find(&first, text).len() + find(&second, text).len(), "{text}");
         }
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.part");
         merged.save(&path).unwrap();
         let loaded = Segment::load(&path).unwrap();
-        assert_eq!(find(&loaded, "alpha beta", false), find(&merged, "alpha beta", false));
+        assert_eq!(find(&loaded, "alpha beta"), find(&merged, "alpha beta"));
         let mut bytes = fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&path, bytes).unwrap();
@@ -563,6 +652,26 @@ mod tests {
         }
         again.stop();
         assert!(folder.exists());
+        // Finding by meaning adds to the same index and can be removed on its own.
+        let stored = || fs::read_dir(&folder).unwrap().flatten().filter(|file| file.path().extension().is_some_and(|extension| extension == "meaning")).count();
+        assert!(index.close("bill to pay", &never).is_empty() && stored() == 0, "off by default");
+        fs::write(chosen.join("f.txt"), "The automobile was fixed by the mechanic.").unwrap();
+        provider.reindex().await.unwrap();
+        settle(&|| hits("automobile").len() == 1);
+        index.change(Settings { related: true, ..index.settings() }).unwrap();
+        settle(&|| index.close("car repair", &never).contains_key(&chosen.join("f.txt")));
+        settle(&|| stored() > 0);
+        assert_eq!(hits("shopping"), [chosen.join("a.txt")], "words stay searchable");
+        let found = index.clone().find(vec!["automobile".into()]).await.unwrap();
+        assert_eq!(found.files[0], chosen.join("f.txt"));
+        assert_eq!(found.close, found.files.len() - 1, "a file with the word is never only similar");
+        let found = index.clone().find(vec!["car repair".into()]).await.unwrap();
+        assert_eq!((found.close, &found.files[0]), (found.files.len(), &chosen.join("f.txt")));
+        index.change(Settings { related: false, ..index.settings() }).unwrap();
+        assert!(stored() == 0 && index.close("car repair", &never).is_empty());
+        assert_eq!(hits("shopping"), [chosen.join("a.txt")]);
+        index.change(Settings { related: true, ..index.settings() }).unwrap();
+        settle(&|| stored() > 0);
         index.change(Settings { enabled: false, ..index.settings() }).unwrap();
         assert!(!folder.exists(), "turning it off removes the stored words");
         assert!(index.search("invoice", &never).is_none());
@@ -575,13 +684,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
         fs::write(&path, "one\ntwo\nThe Payment terms are net 30").unwrap();
-        assert_eq!(excerpt(&path, "payment ter").unwrap(), "Line 3 · The Payment terms are net 30");
-        assert!(excerpt(&path, "missing").is_none());
+        assert_eq!(excerpt(&path, "payment ter", false).unwrap(), "Line 3 · The Payment terms are net 30");
+        assert!(excerpt(&path, "missing", false).is_none());
+        assert_eq!(excerpt(&path, "invoice due", true).unwrap(), "Similar, line 3 · The Payment terms are net 30");
     }
 
     /// cargo test --release -p velocity-ui measure_content -- --ignored --nocapture
     #[tokio::test]
-    #[ignore = "measures 20,000 generated documents"]
+    #[ignore = "measures 5,000 generated documents"]
     async fn measure_content_search() {
         use windows_sys::Win32::System::{ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS}, Threading::{GetCurrentProcess, GetProcessTimes}};
         let used = || unsafe {
@@ -597,17 +707,18 @@ mod tests {
         let mut seed = 7u64;
         let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
         let mut bytes = 0;
-        for number in 0..20_000 {
+        for number in 0..5_000 {
             let folder = files.path().join(format!("{:03}", number / 200));
             if number % 200 == 0 { fs::create_dir(&folder).unwrap(); }
             let mut text = String::new();
             for word in 0..300 {
                 // A few words are common and most are rare, as in real writing.
                 let share = (next() % 1_000_000) as f64 / 1e6;
-                text.push_str(&format!("w{}{}", (30_000f64.powf(share)) as u32, if word % 12 == 11 { ".\n" } else { " " }));
+                text.push_str(meaning::sample(20_000f64.powf(share) as usize));
+                text.push_str(if word % 12 == 11 { ".\n" } else { " " });
             }
             if number % 400 == 0 { text.push_str("the signed payment terms\n"); }
-            if number % 500 == 0 { text.push_str("moving the postgres cluster\n"); }
+            if number % 500 == 0 { text.push_str("the automobile was fixed by the mechanic\n"); }
             bytes += text.len();
             fs::write(folder.join(format!("{number}.txt")), text).unwrap();
         }
@@ -625,42 +736,31 @@ mod tests {
             index.status().memory as f64 / 1048576., disk as f64 / 1048576., before.1, after.1, after.2);
         let never = AtomicBool::new(false);
         for related in [false, true] {
-            index.change(Settings { related, ..index.settings() }).unwrap();
-            for text in ["w7", "w2500", "payment terms", "w3 w9 w40", "database migration", "missingword"] {
+            if related {
+                let (before, started) = (used(), std::time::Instant::now());
+                index.change(Settings { related, ..index.settings() }).unwrap();
+                while !index.parts.read().unwrap().iter().all(|part| part.meanings().is_some()) || index.status().waiting > 0 { std::thread::sleep(Duration::from_millis(20)); }
+                let disk: u64 = fs::read_dir(store.path().join("content")).unwrap().flatten().filter(|file| file.path().extension().is_some_and(|extension| extension == "meaning")).map(|file| file.metadata().unwrap().len()).sum();
+                println!("meaning added wall_s={:.1} cpu_s={:.1} index_mb={:.1} meaning_disk_mb={:.1} private_mb={:.1}->{:.1}", started.elapsed().as_secs_f64(), used().0 - before.0,
+                    index.memory() as f64 / 1048576., disk as f64 / 1048576., before.1, used().1);
+            }
+            for text in ["invoice", "payment terms", "car repair", "how much did we pay the supplier in march", "missingword"] {
                 let cpu = used().0;
                 let mut times: Vec<_> = (0..200).map(|_| {
                     let started = std::time::Instant::now();
-                    std::hint::black_box(index.search(text, &never));
+                    std::hint::black_box((index.search(text, &never), index.close(text, &never)));
                     started.elapsed().as_secs_f64() * 1000.
                 }).collect();
                 let first = times[0];
                 times.sort_unstable_by(f64::total_cmp);
-                println!("related={related} {text:?} hits={} first_ms={first:.2} p50_ms={:.2} p95_ms={:.2} cpu_ms={:.2}",
-                    index.search(text, &never).unwrap().len(), times[99], times[189], (used().0 - cpu) * 5.);
+                println!("meaning={related} {text:?} hits={} close={} first_ms={first:.2} p50_ms={:.2} p95_ms={:.2} cpu_ms={:.2}",
+                    index.search(text, &never).unwrap().len(), index.close(text, &never).len(), times[99], times[189], (used().0 - cpu) * 5.);
             }
         }
         index.change(Settings::default()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        assert!(!store.path().join("content").exists() && index.search("w7", &never).is_none());
+        assert!(!store.path().join("content").exists() && index.search("invoice", &never).is_none());
         println!("turned off private_mb={:.1}", used().1);
 
-        // Wording people might use for a document that says it differently.
-        let pairs = [
-            ("database migration", "Moving Postgres to the new cluster"), ("vendor costs", "Supplier expenses for March"),
-            ("server outage", "Downtime on the main server"), ("staff orientation", "Onboarding for new staff"),
-            ("password rotation", "Renew the credentials each quarter"), ("launch deadline", "The release is due on Friday"),
-            ("holiday booking", "Vacation reservation for two"), ("car repair", "The automobile was fixed by the mechanic"),
-            ("doctor visit", "Appointment with the physician"), ("house rent", "Monthly lease payment for the apartment"),
-            ("job application", "Applying for the open position"), ("tax return", "Annual income filing"),
-            ("salary increase", "The pay raise starts in May"), ("customer complaint", "The client was unhappy with the service"),
-            ("flight ticket", "Boarding pass and airline itinerary"), ("insurance claim", "Compensation request after the storm"),
-        ];
-        let texts: Vec<_> = pairs.iter().map(|(_, text)| *text).collect();
-        let part = part(&texts);
-        for related in [false, true] {
-            let found = pairs.iter().enumerate().filter(|(index, (query, _))| find(&part, query, related).contains(&(*index as u32))).count();
-            let wrong: usize = pairs.iter().enumerate().map(|(index, (query, _))| find(&part, query, related).iter().filter(|doc| **doc != index as u32).count()).sum();
-            println!("meaning related={related} found={found}/{} wrong={wrong}", pairs.len());
-        }
     }
 }

@@ -219,6 +219,7 @@ impl IndexProvider for EverythingCliAdapter {
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: SearchKind::All,
         };
         let output = self.run(self.build_search_args(&probe)).await?;
@@ -393,6 +394,7 @@ fn main() {
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: SearchKind::All,
         };
         for (name, diagnosis) in [
@@ -428,6 +430,7 @@ fn main() {
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -447,6 +450,7 @@ fn main() {
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -466,6 +470,7 @@ fn main() {
             roots: Vec::new(),
             rank: Default::default(),
             only: None,
+            close: 0,
             kind: SearchKind::All,
         };
         assert_eq!(
