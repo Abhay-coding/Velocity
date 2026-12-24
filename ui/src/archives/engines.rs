@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -52,7 +53,11 @@ pub(super) fn fit(path: &Path, switches: &Switches) -> Result<Fit> {
 pub(super) fn list(path: &Path, switches: &Switches) -> Result<Listing> {
     let mut listing = Listing::default();
     let mut add = |name: &str, size: u64| {
-        let name = name.replace('\\', "/");
+        let mut name = name.replace('\\', "/");
+        if let Some(only) = &switches.only {
+            let Some(place) = only.place(&super::edit::tidy(&name)) else { return };
+            name = place;
+        }
         let top = name.split('/').find(|part| !matches!(*part, "" | "."));
         listing.tops.get_or_insert_default().extend(top.map(str::to_owned));
         listing.bytes = Some(listing.bytes.unwrap_or(0).saturating_add(size));
@@ -93,29 +98,47 @@ pub(super) fn unpack(path: &Path, output: &Arc<Output>) -> Result<()> {
 pub(super) fn members(path: &Path, switches: &Switches) -> Result<(Vec<Member>, usize)> {
     let mut members = Vec::new();
     let mut skipped = 0;
-    let mut add = |index: usize, name: &str, folder: bool, special: bool, encrypted: bool, size: Option<u64>, crc: u32| {
+    let mut add = |name: &str, special: bool, member: Member| {
         let name = name.replace('\\', "/");
         let name = name.strip_prefix("./").unwrap_or(&name).trim_end_matches('/');
-        if folder && matches!(name, "" | ".") {
+        if member.folder && matches!(name, "" | ".") {
             return;
         }
         if special || !safe_name(name) {
             skipped += 1;
         } else {
-            members.push(Member { index, name: name.into(), folder, encrypted, size, crc });
+            members.push(Member { name: name.into(), ..member });
         }
     };
     let parts = parts(path)?;
     match detect(&parts, switches)? {
         Format::Zip => {
             for (index, entry) in open_zip(&parts, switches)?.1.entries.iter().enumerate() {
-                add(index, &entry.name, entry.folder, entry.special, entry.encrypted(), Some(entry.record.size), entry.record.crc);
+                add(&entry.name, entry.special, Member {
+                    index,
+                    folder: entry.folder,
+                    encrypted: entry.encrypted(),
+                    size: Some(entry.record.size),
+                    packed: Some(entry.record.packed),
+                    modified: seconds(entry.modified),
+                    crc: entry.record.crc,
+                    ..Member::default()
+                });
             }
         }
         Format::SevenZip => {
             let archive = open_seven(&mut Disc::open(&parts, switches)?, &parts, switches)?;
             for (index, file) in archive.files.iter().enumerate().filter(|(_, file)| !file.is_anti_item) {
-                add(index, &file.name, file.is_directory, seven_link(file), archive.is_file_encrypted(index), Some(file.size), file.crc as u32);
+                add(&file.name, seven_link(file), Member {
+                    index,
+                    folder: file.is_directory,
+                    encrypted: archive.is_file_encrypted(index),
+                    size: Some(file.size),
+                    packed: if file.has_stream { Some(file.compressed_size).filter(|&size| size > 0) } else { Some(0) },
+                    modified: seconds(seven_time(file)),
+                    crc: file.crc as u32,
+                    ..Member::default()
+                });
             }
         }
         Format::Rar => {
@@ -124,7 +147,16 @@ pub(super) fn members(path: &Path, switches: &Switches) -> Result<(Vec<Member>, 
             for (index, member) in rar_members(&volumes).enumerate() {
                 let folder = member.meta.is_directory;
                 let size = if folder { Some(0) } else { known_size(&member) };
-                add(index, &names.read(&member.meta.name), folder, member.meta.is_redirection, member.meta.is_encrypted, size, 0);
+                add(&names.read(&member.meta.name), member.meta.is_redirection, Member {
+                    index,
+                    folder,
+                    encrypted: member.meta.is_encrypted,
+                    size,
+                    // The rest of a split file is in the next part.
+                    packed: (!member.meta.is_split_after).then_some(member.meta.packed_size),
+                    modified: member.meta.modification_time().and_then(|time| u64::try_from(time.unix_seconds()).ok()),
+                    ..Member::default()
+                });
             }
         }
         format => {
@@ -134,17 +166,28 @@ pub(super) fn members(path: &Path, switches: &Switches) -> Result<(Vec<Member>, 
                 anyhow::ensure!(!switches.stopped(), "Canceled");
                 let name = if stream.single() { Some(single_name(path)) } else { entry.name };
                 let special = entry.special || entry.copy_of.is_some();
-                add(index, &name.unwrap_or_default(), entry.folder, special, entry.encrypted, entry.size, 0);
+                add(&name.unwrap_or_default(), special, Member {
+                    index,
+                    folder: entry.folder,
+                    encrypted: entry.encrypted,
+                    size: entry.size,
+                    modified: entry.modified.and_then(|(time, _)| u64::try_from(time).ok()),
+                    ..Member::default()
+                });
                 index += 1;
             }
             if index == 0 && stream.empty() && stream.packed() {
-                add(0, &single_name(path), false, false, false, Some(0), 0);
+                add(&single_name(path), false, Member { size: Some(0), ..Member::default() });
                 index = 1;
             }
             anyhow::ensure!(index > 0, "There are no files in this archive, or its format is not supported");
         }
     }
     Ok((members, skipped))
+}
+
+fn seconds(time: Option<SystemTime>) -> Option<u64> {
+    time.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_secs())
 }
 
 /// Writes the data of one entry. Its checksum was right when this returns.
@@ -265,7 +308,7 @@ fn zip(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
     let (archive, directory) = open_zip(parts, output.switches())?;
     // Folders first, so every worker finds them.
     let mut files = Vec::new();
-    for (index, entry) in directory.entries.iter().enumerate() {
+    for (index, entry) in directory.entries.iter().enumerate().filter(|(_, entry)| output.wants(&entry.name)) {
         if entry.special {
             output.problem(&entry.name, LINK);
         } else if entry.folder {
@@ -355,6 +398,10 @@ fn seven_link(entry: &sevenz_rust2::ArchiveEntry) -> bool {
     attributes & 0x400 != 0 || !matches!(mode, 0 | 0o040000 | 0o100000)
 }
 
+fn seven_time(entry: &sevenz_rust2::ArchiveEntry) -> Option<SystemTime> {
+    entry.has_last_modified_date.then(|| from_filetime(entry.last_modified_date.into())).flatten()
+}
+
 fn seven_fit(parts: &[PathBuf], switches: &Switches) -> Result<Fit> {
     use sevenz_rust2::Error;
     let mut disc = Disc::open(parts, switches)?;
@@ -412,20 +459,19 @@ fn seven_fit(parts: &[PathBuf], switches: &Switches) -> Result<Fit> {
 }
 
 fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
-    use sevenz_rust2::{ArchiveEntry, BlockDecoder};
+    use sevenz_rust2::BlockDecoder;
     let switches = output.switches();
     let mut disc = Disc::open(parts, switches)?;
     let archive = open_seven(&mut disc, parts, switches)?;
     let limit = memory_kb();
     let mut buffer = vec![0; CHUNK];
-    let modified = |entry: &ArchiveEntry| entry.has_last_modified_date.then(|| from_filetime(entry.last_modified_date.into())).flatten();
     for entry in archive.files.iter().filter(|entry| !entry.has_stream && !entry.is_anti_item) {
         if entry.is_directory {
             output.folder(&entry.name)?;
         } else if seven_link(entry) {
             output.problem(&entry.name, LINK);
         } else {
-            output.pour(&entry.name, Some(0), modified(entry), &mut io::empty(), &mut buffer)?;
+            output.pour(&entry.name, Some(0), seven_time(entry), &mut io::empty(), &mut buffer)?;
         }
     }
     let password = switches.secret.seven();
@@ -433,7 +479,13 @@ fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
         let mut handled = 0;
         let decoder = BlockDecoder::new_with_memory_limit(1, limit, block, &archive, &password, &mut disc);
         let count = decoder.entry_count();
+        let first = archive.stream_map.block_first_file_index[block];
+        // Files after the last chosen one need not be read.
+        let Some(last) = archive.files[first..first + count].iter().rposition(|entry| entry.has_stream && output.wants(&entry.name)) else { continue };
         let result = decoder.for_each_entries(&mut |entry, data| {
+            if handled > last {
+                return Ok(false);
+            }
             handled += 1;
             if !entry.has_stream {
                 return Ok(true);
@@ -444,7 +496,7 @@ fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
                 drain(data, output, &mut buffer)?;
                 true
             } else {
-                output.pour(&entry.name, Some(entry.size), modified(entry), data, &mut buffer)?
+                output.pour(&entry.name, Some(entry.size), seven_time(entry), data, &mut buffer)?
             };
             if whole { Ok(true) } else { Err(sevenz_rust2::Error::Other(AFTER.into())) }
         });
@@ -456,7 +508,6 @@ fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
             sevenz_rust2::Error::Other(text) if text == AFTER => AFTER.to_owned(),
             error => seven_error(error, switches).to_string(),
         };
-        let first = archive.stream_map.block_first_file_index[block];
         for entry in archive.files[first..first + count].iter().skip(handled).filter(|entry| entry.has_stream) {
             output.problem(&entry.name, reason.as_str());
         }
@@ -713,7 +764,29 @@ fn rar(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
         let target = output.file(&name, size, modified)?;
         Ok(Box::new(Checked { target, trouble: trouble.clone() }))
     };
-    let result = if let [archive] = volumes.as_slice() {
+    let result = if let ([archive], true) = (volumes.as_slice(), output.switches().only.is_some()) {
+        // Only what was chosen is read, as far as the archive allows it.
+        let mut left = expected.iter().filter(|(_, name)| output.wants(name)).count();
+        let mut folders = rar_members(&volumes).filter(|member| member.meta.is_directory).count();
+        let decide = |member: &rars::ArchiveMember| {
+            use rars::ExtractionDecision::{Extract, Skip, Stop};
+            let name = names.read(&member.meta.name);
+            if member.meta.is_directory {
+                folders = folders.saturating_sub(1);
+                output.folder(&name)?;
+                return Ok(Skip);
+            }
+            if member.meta.is_redirection || !output.wants(&name) {
+                return Ok(if left == 0 && folders == 0 { Stop } else { Skip });
+            }
+            left = left.saturating_sub(1);
+            seen.lock().unwrap().insert(member.meta.name.clone());
+            let modified = member.meta.modification_time().and_then(|time| from_unix(time.unix_seconds(), time.nanoseconds()));
+            let target = output.file(&name, known_size(member), modified)?;
+            Ok(Extract(Box::new(Checked { target, trouble: trouble.clone() })))
+        };
+        archive.extract_with_control_and_errors(options.with_solid_skip_budget(u64::MAX), decide, failed).map(drop)
+    } else if let [archive] = volumes.as_slice() {
         archive.extract_to_with_options(options, open)
     } else {
         rars::extract_volumes_to_with_options(&volumes, options, open)
@@ -783,6 +856,8 @@ fn windows(path: &Path, parts: &[PathBuf], format: Format, output: &Arc<Output>)
             output.problem(&name, LINK);
         } else if entry.folder {
             output.folder(&name)?;
+        } else if !output.wants(&name) {
+            continue;
         } else if entry.encrypted {
             output.problem(&name, LOCKED);
         } else {

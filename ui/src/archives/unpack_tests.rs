@@ -191,6 +191,16 @@ fn reasons(outcome: &Outcome) -> Vec<String> {
 }
 
 #[test]
+fn chosen_names_land_side_by_side() {
+    let pick = Pick::new(["docs/a.txt".into(), "old/A.txt".into(), "docs/sub".into()]);
+    assert_eq!(pick.place("docs/a.txt").as_deref(), Some("a.txt"));
+    assert_eq!(pick.place("old/A.txt").as_deref(), Some("A (2).txt"));
+    assert_eq!(pick.place("docs/sub/deep/x").as_deref(), Some("sub/deep/x"));
+    assert_eq!(pick.place("docs/sub").as_deref(), Some("sub"));
+    assert_eq!((pick.place("docs/subway"), pick.place("docs")), (None, None));
+}
+
+#[test]
 fn every_format_unpacks_names_folders_and_dates() {
     let long = noise(2_800_000);
     for kind in KINDS {
@@ -718,6 +728,25 @@ fn open_every_way(archive: &Path, source: &Tree) -> usize {
             }
         }
         Err(error) => check(&format!("list {error:#}"), false),
+    }
+    // One chosen file, as the Workspace extracts it.
+    if let Some((name, data)) = expected.iter().next_back() {
+        let to = tempfile::tempdir().unwrap();
+        let only = Switches { only: Some(Arc::new(Pick::new([name.clone()]))), ..right.clone() };
+        let result = forecast(archive, None, &only).and_then(|plan| unpack(archive, to.path(), Shape::Here, plan.needed, &only));
+        match result {
+            Ok(outcome) => {
+                check(&format!("chosen {:?}", reasons(&outcome)), outcome.problems.is_empty() && outcome.failure.is_none());
+                if let Some(unpacked) = &outcome.unpacked {
+                    unpacked.place(Conflict::KeepBoth, &TransferControl::new(&only.cancel), &mut Placed::default()).unwrap();
+                }
+                let mut arrived = tree(to.path());
+                arrived.retain(|name, _| !name.starts_with(".velocity"));
+                let last = name.rsplit('/').next().unwrap().to_owned();
+                check(&format!("only {last}: {:?}", arrived.keys()), arrived == [(last, data.clone())].into());
+            }
+            Err(error) => check(&format!("chosen {error:#}"), false),
+        }
     }
     // Everything at once.
     let to = tempfile::tempdir().unwrap();

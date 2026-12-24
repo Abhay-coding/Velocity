@@ -31,7 +31,11 @@ pub(crate) fn valid_filename(name: &str) -> bool {
 }
 mod engines;
 mod system_reader;
+pub(crate) mod tree;
 pub(crate) mod unpack;
+/// Files that were taken out of an archive wait in folders with this name.
+const HOLD: &str = "velocity-open-";
+
 use member_index::{Hit, Index, Projects};
 use browse::{Archive, Member};
 use edit::Change;

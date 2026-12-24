@@ -3,7 +3,7 @@
 //! Everything goes into a hidden folder next to its final place. A file only gets there under a safe
 //! name, and nothing leaves the hidden folder before the archive was read to its end.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File, FileTimes, OpenOptions},
     io::{self, Read, Write},
@@ -54,6 +54,42 @@ pub(crate) struct Switches {
     pub until: Option<Instant>,
     /// A new archive is read again, which counts as checking.
     pub checking: bool,
+    /// None takes the whole archive.
+    pub only: Option<Arc<Pick>>,
+}
+
+/// Chosen files and folders of an archive, and the name each one gets on disk.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Pick(HashMap<String, String>);
+
+impl Pick {
+    /// Names are paths in the archive, with `/`. The folders above them stay in the archive.
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        let mut used = HashSet::new();
+        let mut places = HashMap::new();
+        for name in names {
+            let last = name.rsplit('/').next().unwrap_or_default().to_owned();
+            // Files from different folders can have the same name.
+            let free = (2..).map(|number| numbered(OsStr::new(&last), number, false).to_string_lossy().into_owned());
+            let place = std::iter::once(last.clone()).chain(free).find(|place| used.insert(place.to_lowercase()));
+            places.insert(name, place.unwrap_or_default());
+        }
+        Self(places)
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    /// Where a file goes, or None when neither it nor a folder above it was chosen.
+    pub(super) fn place(&self, name: &str) -> Option<String> {
+        let ends = name.match_indices('/').map(|(at, _)| at).chain(Some(name.len()));
+        ends.into_iter().find_map(|end| self.0.get(&name[..end]).map(|place| format!("{place}{}", &name[end..])))
+    }
 }
 
 impl Switches {
@@ -171,6 +207,8 @@ pub(super) struct Output {
     written: AtomicU64,
     consumed: AtomicU64,
     folders: Mutex<HashSet<String>>,
+    /// Something that was chosen is in the archive.
+    found: AtomicBool,
     problems: Mutex<Vec<Problem>>,
     /// The drive failed, so nothing else can work.
     fault: Mutex<Option<io::Error>>,
@@ -190,6 +228,7 @@ impl Output {
             written: AtomicU64::new(0),
             consumed: AtomicU64::new(0),
             folders: Mutex::default(),
+            found: AtomicBool::new(false),
             problems: Mutex::default(),
             fault: Mutex::default(),
             faulted: AtomicBool::new(false),
@@ -224,7 +263,22 @@ impl Output {
         copy
     }
 
+    /// False for files that were not chosen.
+    pub fn wants(&self, name: &str) -> bool {
+        self.switches.only.is_none() || self.chosen(&super::edit::tidy(name)).is_some()
+    }
+
+    fn chosen(&self, name: &str) -> Option<String> {
+        let Some(only) = &self.switches.only else { return Some(name.into()) };
+        let place = only.place(name)?;
+        self.found.store(true, Ordering::Release);
+        Some(place)
+    }
+
     pub fn problem(&self, name: &str, reason: impl Into<String>) {
+        if !self.wants(name) {
+            return;
+        }
         self.problems.lock().unwrap().push(Problem {
             source: self.archive.join(name.trim_end_matches(['/', '\\'])),
             folder: self.place.clone(),
@@ -247,7 +301,7 @@ impl Output {
         }
         self.go()?;
         match clean(name) {
-            Ok(name) => match self.make(&name) {
+            Ok(name) => match self.chosen(&name).map_or(Ok(()), |place| self.make(&place)) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     self.problem(&name, "The archive has a file with the same name");
                     Ok(())
@@ -299,11 +353,12 @@ impl Output {
                 return Ok(None);
             }
         };
+        let Some(chosen) = self.chosen(&clean) else { return Ok(None) };
         let short = clean.rsplit('/').next().unwrap_or_default();
         short.clone_into(&mut self.switches.progress.current.lock().unwrap());
         let mut target = Target { output: self.clone(), file: None, path: PathBuf::new(), size, written: 0, modified, done: false };
         let Some(root) = &self.root else { return Ok(Some(target)) };
-        if let Some((folder, _)) = clean.rsplit_once('/') {
+        if let Some((folder, _)) = chosen.rsplit_once('/') {
             match self.make(folder) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     self.problem(&clean, "The archive has a file with the name of its folder");
@@ -312,7 +367,7 @@ impl Output {
                 made => made?,
             }
         }
-        target.path = root.join(&clean);
+        target.path = root.join(&chosen);
         match OpenOptions::new().write(true).create_new(true).open(&target.path) {
             Ok(file) => target.file = Some(file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists || target.path.is_dir() => {
@@ -366,8 +421,15 @@ impl Output {
     /// Archives keep equal files once and name the others. Those become copies.
     pub fn copy(self: &Arc<Self>, name: &str, original: &str, modified: Option<SystemTime>) -> io::Result<()> {
         let Some(root) = &self.root else { return Ok(()) };
+        if !self.wants(name) {
+            return Ok(());
+        }
+        if !self.wants(original) {
+            self.problem(name, format!("It is a copy of {original}. Choose both"));
+            return Ok(());
+        }
         // No link can exist below the root, so a clean name stays inside.
-        let source = clean(original).ok().and_then(|original| File::open(root.join(original)).ok());
+        let source = clean(original).ok().and_then(|original| File::open(root.join(self.chosen(&original)?)).ok());
         let Some(mut source) = source.filter(|file| file.metadata().is_ok_and(|data| data.is_file())) else {
             self.problem(name, "It is a copy of a file that is missing");
             return Ok(());
@@ -481,6 +543,13 @@ fn mark_of(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// Files from the internet stay marked as such, so Windows can warn about them.
+pub(super) fn mark(archive: &Path, file: &Path) {
+    if let Some(mark) = read_mark(archive) {
+        let _ = fs::write(mark_of(file), mark);
+    }
+}
+
 fn read_mark(archive: &Path) -> Option<Vec<u8>> {
     let mut mark = Vec::new();
     File::open(mark_of(archive)).ok()?.take(4096).read_to_end(&mut mark).ok()?;
@@ -536,6 +605,9 @@ fn run(output: &Arc<Output>, measured: Option<u64>) -> Result<()> {
     }
     if result.is_err() || !output.problems.lock().unwrap().is_empty() {
         output.archive.metadata().context("The archive is no longer there. Its drive may be disconnected")?;
+    }
+    if result.is_ok() && output.switches.only.is_some() && !output.found.load(Ordering::Acquire) {
+        anyhow::bail!("The chosen files are no longer in this archive");
     }
     result
 }

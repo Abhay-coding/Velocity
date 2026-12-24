@@ -29,7 +29,7 @@ const UNAVAILABLE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_RECALL_ON_OPEN;
 const MAX_PREVIEW: u64 = 4 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Member {
     pub index: usize,
     pub name: String,
@@ -37,6 +37,10 @@ pub(super) struct Member {
     pub encrypted: bool,
     /// None when only unpacking can tell.
     pub size: Option<u64>,
+    /// None when the archive packs several files together.
+    pub packed: Option<u64>,
+    /// Seconds since 1970.
+    pub modified: Option<u64>,
     pub crc: u32,
 }
 
@@ -47,6 +51,20 @@ impl Archive {
     /// The archive is one file and has not changed.
     pub fn is(&self, stamp: Stamp) -> bool {
         matches!(self.volumes.as_slice(), [(_, known)] if *known == stamp)
+    }
+
+    /// Nothing has written to the archive since it was read.
+    pub fn current(&self) -> bool {
+        volumes(&self.path).is_ok_and(|volumes| volumes == self.volumes)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.volumes.iter().map(|(_, stamp)| stamp.0).sum()
+    }
+
+    #[cfg(test)]
+    pub fn fake(members: Vec<Member>) -> Self {
+        Self { members, ..Self::default() }
     }
 }
 
@@ -64,7 +82,7 @@ impl Stamp {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Archive {
     pub path: PathBuf,
     pub members: Vec<Member>,
@@ -127,10 +145,12 @@ struct Bounded<T: Write> {
     output: T,
     written: Arc<AtomicU64>,
     limit: u64,
+    /// The archive names no size, so the limit is ours.
+    open: bool,
     switches: Switches,
 }
 
-const TOO_LONG: &str = "It is too large for a preview. Extract it to open it";
+pub(super) const TOO_LONG: &str = "It is too large for a preview. Extract it to open it";
 
 impl<T: Write> Write for Bounded<T> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -139,7 +159,7 @@ impl<T: Write> Write for Bounded<T> {
         }
         let written = self.written.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
         if written > self.limit {
-            return Err(io::Error::other(if self.limit == MAX_PREVIEW { TOO_LONG } else { "Damaged. It holds more than the archive says" }));
+            return Err(io::Error::other(if self.open { TOO_LONG } else { "Damaged. It holds more than the archive says" }));
         }
         self.output.write_all(bytes)?;
         Ok(bytes.len())
@@ -153,13 +173,10 @@ impl<T: Write> Write for Bounded<T> {
 fn copy_member(archive: &Archive, member: &Member, switches: &Switches, limit: u64, output: impl Write + 'static) -> Result<()> {
     anyhow::ensure!(!member.folder && safe_name(&member.name), "Choose a file");
     anyhow::ensure!(!member.encrypted || !switches.secret.is_empty(), super::unpack::LOCKED);
-    anyhow::ensure!(
-        volumes(&archive.path).is_ok_and(|volumes| volumes == archive.volumes),
-        "The archive changed. Refresh and select the file again"
-    );
+    anyhow::ensure!(archive.current(), "The archive changed. Refresh and select the file again");
     let written = Arc::new(AtomicU64::new(0));
     let limit = limit.min(member.size.unwrap_or(u64::MAX));
-    let output = Bounded { output, written: written.clone(), limit, switches: switches.clone() };
+    let output = Bounded { output, written: written.clone(), limit, open: member.size.is_none(), switches: switches.clone() };
     let result = guarded(|| engines::member(&archive.path, member, switches, Box::new(output)));
     anyhow::ensure!(!switches.cancel.load(Ordering::Acquire), "Canceled");
     result?;
@@ -189,6 +206,18 @@ pub(super) fn preview(archive: &Archive, member: &Member, switches: &Switches) -
     copy_member(archive, member, &switches, MAX_PREVIEW, bytes.clone())?;
     let bytes = std::mem::take(&mut *bytes.0.lock().unwrap());
     Ok(crate::preview::archive_member(&member.name, &bytes, &switches.cancel))
+}
+
+/// Unpacks one file into a new, empty folder.
+pub(super) fn take(archive: &Archive, member: &Member, switches: &Switches, folder: &Path, most: u64) -> Result<PathBuf> {
+    let path = folder.join(member.name.rsplit('/').next().unwrap_or_default());
+    let file = File::create_new(&path)?;
+    copy_member(archive, member, switches, most, file.try_clone()?)?;
+    super::unpack::mark(&archive.path, &path);
+    if let Some(time) = member.modified {
+        let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(time));
+    }
+    Ok(path)
 }
 
 /// Hold each ancestor open without delete sharing until the result is published.
