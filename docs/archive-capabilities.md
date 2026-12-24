@@ -17,7 +17,7 @@
 
 ## Extract whole archives
 
-Right-click one or more archives in the workspace or in the search results and choose **Extract**. **Archive options** holds the other ways: **Extract here**, **Extract to a new folder**, **Extract to…** and **Test archive**. The archive window has **Extract all** and **Test**.
+Right-click one or more archives in the workspace or in the search results and choose **Extract**. **Archive options** holds the other ways: **Extract here**, **Extract to a new folder**, **Extract to…** and **Test archive**. An open archive has **Extract all**, **Extract to…** and **Test** at the top.
 
 - **Extract** puts a single top-level item straight beside the archive. Several items get a folder named after the archive.
 - Files are prepared in a hidden folder on the same drive and appear when the archive is finished. Cancel removes that folder.
@@ -52,7 +52,7 @@ What happens then:
 
 ## Change a ZIP
 
-Open a ZIP and drop files on the window, paste them with <kbd>Ctrl+V</kbd> or choose **Add file…**. They go into the folder that is shown. <kbd>F2</kbd> renames the selected item and <kbd>Delete</kbd> removes it. If a name is taken, choose **Replace** or **Keep both**.
+Open a ZIP and drop files on the list, paste them with <kbd>Ctrl+V</kbd> or choose **Add file…**. They go into the folder that is shown. <kbd>F2</kbd> renames the selected item and <kbd>Delete</kbd> removes it. If a name is taken, choose **Replace** or **Keep both**.
 
 Unchanged files are copied as they are, without packing them again. The new ZIP is checked before it takes the place of the old one. Before the first change, the original goes into a **Velocity ZIP backup** folder beside it. Split ZIP sets and other formats cannot be changed.
 
@@ -89,9 +89,22 @@ Highest memory use while creating archives, on the same PC with a mix of text, h
 
 A run of 7z Balanced on the large set was stopped after four minutes and had reached 285 MB. 7-Zip and the `tar` command of Windows opened the archives made in these tests. 7z is the slowest format to create: Smallest needed 12 minutes for the small set.
 
-## Browse and preview
+## Browse an archive like a folder
 
-Archives of any size open. Previews read up to 4 MB of a text file or image. Nested archives appear as files. Links, special entries, absolute paths, traversal segments, Windows device names and alternate data streams are skipped. **Extract file** prepares the file in the chosen folder and shows it only when it is complete and its checksum matches.
+Double-click an archive. It opens in the same tab, with the usual breadcrumbs, back and up buttons, filter, views and split view.
+
+- The line at the top shows the number of files, the full size, the packed size, the space saved and whether the archive is encrypted.
+- **Packed** and **Saved** are extra columns. Click any column to sort.
+- Select files or folders and choose **Extract selected** to put them beside the archive, or **Extract to…** for another folder.
+- <kbd>Ctrl+C</kbd> copies them, so you can paste them in Velocity, File Explorer or another app. You can also drag them to the other pane, the Desktop or File Explorer. They are unpacked when you release the mouse button, and <kbd>Esc</kbd> stops it.
+- <kbd>Space</kbd> previews a file with the same viewers as in folders, up to 2 GB.
+- <kbd>Enter</kbd> or a double-click opens a file in its own app. After you save a change to a file from a ZIP, Velocity asks whether to put it back. An edited copy that never went back stays in a `velocity-open-` folder in `%TEMP%`. Files from other formats open as read-only copies.
+- An archive inside an archive opens the same way. Files in an inner archive can be read and extracted, and not changed.
+- A locked archive asks for its password in the tab. If only the contents are locked, the list is visible first.
+
+One folder shows up to 100,000 items. Links, special entries, absolute paths, traversal segments, Windows device names and alternate data streams are left out, and the line at the top says how many.
+
+On 24 December 2026 a ZIP with 100,000 files in one folder opened in 1.0 to 1.9 seconds in a test build without optimizations. Drawing the list while jumping through it took 96 to 104 ms a frame, against 86 to 100 ms for a ZIP with 60 files in the same build.
 
 ## Search in ZIP files
 

@@ -17,7 +17,7 @@ Open a folder in Workspace and choose **File operations**. The active pane suppl
 
 File undo and redo apply to receipts created during the current session. Velocity checks each file identity and its modification metadata before changing it. Copy undo parks a file beside its destination until redo is discarded or Velocity closes. Folder transfers and Recycle Bin operations can be recovered through the workspace or Windows Recycle Bin as applicable. A failed cross-volume move after publication leaves a verified destination copy and reports that path.
 
-When browsing an archive opened from a split workspace, **Extract to workspace** shows the destination path and checks the directory identity again before publishing the file. Extraction appears in Workspace undo history. A ZIP edit preserves the original in a sibling backup folder. Review the reported backup path before removing it.
+An archive opens in a workspace tab. With split view, copy its files and paste them in the other pane, or drag them there. Extraction appears in Workspace undo history. A ZIP edit preserves the original in a sibling backup folder. Review the reported backup path before removing it.
 
 Press **Ctrl+K** to find **Open Shelf**, **Add to Shelf**, or **Downloads reminders**. The Downloads pilot watches only the Windows Downloads folder after opt-in, checks file identities across scans, and excludes common browser temporary suffixes. **Unsure** schedules four days. A custom date is interpreted as 9 AM local time. Pending and due items stay in the inbox and are never eligible for automatic file removal in this pilot.
 

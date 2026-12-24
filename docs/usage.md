@@ -80,9 +80,9 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 
 Right-click an archive and choose **Extract** to unpack all of it. One item goes straight beside the archive, and several get their own folder. **Archive options** can extract into this folder, a new folder or a folder you choose, and can test an archive without writing files. **Transfers** shows the progress, pauses, cancels and asks when a name is taken. Undo takes the files back.
 
-Open an archive from Search or the workspace to browse its folder tree. Use the breadcrumbs to go back, type to filter the current folder, and press <kbd>Space</kbd> to preview a selected text file or image. **Extract file** copies the selected member to a folder you choose, using its filename. Velocity leaves existing files and the source archive in place.
+Double-click an archive to open it like a folder, in the same tab. Select files to extract, copy or drag them out, and press <kbd>Space</kbd> to preview one. When you edit a file from a ZIP and save it, Velocity asks whether to put it back into the archive. [More about archives](archive-capabilities.md#browse-an-archive-like-a-folder)
 
-Choose **Search archives → Add project folder** (**Archives** in a narrow window) to opt a folder into ZIP member search. Results show the archive and member together, such as `release.zip › docs/setup.md`. Open a result to select that member in its archive. Searches and **Refresh** check for added, changed, or deleted ZIPs. Velocity saves the project opt-in locally and keeps member names in memory for the session. **Remove project** turns the search off for that folder.
+Choose **Search archives → Add project folder** (**Archives** in a narrow window) to opt a folder into ZIP member search. Results show the archive and member together, such as `release.zip › docs/setup.md`. Open a result to see that member in its archive, in a workspace tab. Searches and **Refresh** check for added, changed, or deleted ZIPs. Velocity saves the project opt-in locally and keeps member names in memory for the session. **Remove project** turns the search off for that folder.
 
 [Archive format capabilities and limits](archive-capabilities.md)
 
@@ -108,7 +108,7 @@ The same commands work from a script. `--archive` takes `extract`, `extract-to-f
 
 Right-click files or folders and choose **Compress to ZIP** to get a ZIP beside them. **Compress with options…** adds 7z and tar.zst, three levels of compression, a password and splitting into parts. **Transfers** shows the progress, and Undo takes the archive away again. [What Velocity can create](archive-capabilities.md#create-archives)
 
-To add files to a ZIP, open it and drop them on the window. **F2** renames and **Delete** removes the selected item. Velocity keeps a backup of the original beside it.
+To add files to a ZIP, open it and drop them on the list. **F2** renames and **Delete** removes the selected item. Velocity keeps a backup of the original beside it.
 
 To convert a file, right-click it or press **Shift+F10**, then choose **Convert & compress**. Velocity creates a separate file in the source folder. Existing names get a numbered suffix. The status bar reports the result and elapsed time. Use **Cancel** on the status bar or in File operations to stop a job before publication.
 
