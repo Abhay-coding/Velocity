@@ -17,8 +17,16 @@ windows-core = "0.58"
 arboard = { version = "3.7.0", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 zip = { version = "9.9.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz"] }
-sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd"] }
 rars = { version = "0.13.6", default-features = false, features = ["encryption"] }
+zeroize = "1.9"
+crc32fast = "1.5"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+aes = "0.9"
+hmac = "0.13"
+sha1 = "0.11"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+getrandom = "0.4"
 tempfile = "3.27"
 quick-xml = "0.41"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -43,7 +51,6 @@ embed-resource = "3.0.12"
 slint-build = { workspace = true }
 
 [dev-dependencies]
-# Only the tests write 7z and RAR files.
+# Only the tests write RAR files.
 rars = { version = "0.13.6", default-features = false, features = ["write"] }
-sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["compress"] }
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }

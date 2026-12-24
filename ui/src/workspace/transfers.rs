@@ -11,7 +11,7 @@ use std::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
-    archives::unpack::Shape,
+    archives::{unpack::Shape, Secret},
     file_jobs::{self, Conflict, Receipt, TransferControl},
     FileDesk, TransferRow, WorkspaceWindow,
 };
@@ -20,7 +20,7 @@ use super::{
     clipboard,
     file_commands::arrive,
     for_each_detached,
-    queue::{Finished, Job, Kind, Phase, Queue, Request},
+    queue::{Finished, Job, Kind, Phase, Queue, Request, Task},
     Browser,
 };
 
@@ -146,6 +146,10 @@ fn row(job: &Job) -> TransferRow {
             let size = crate::format_bytes(job.huge().unwrap_or_default());
             format!("This archive unpacks to {size} or more, over 100 times its own size. Some archives are made to fill a drive.")
         }
+        _ if job.locked().is_some() => match job.locked().unwrap_or_default() {
+            (archive, false) => format!("{archive} needs a password"),
+            (archive, true) => format!("That password is not right for {archive}. Try again"),
+        },
         Phase::Waiting => "Waiting for its turn".to_owned(),
         Phase::Counting => "Counting files…".to_owned(),
         Phase::Asking => {
@@ -162,6 +166,9 @@ fn row(job: &Job) -> TransferRow {
                 parts.push(format!("{}/s", crate::format_bytes(job.speed as u64)));
                 parts.extend(job.seconds_left().map(time_left));
             }
+            if job.kind.packs() && job.bytes > 0 && job.copied() >= job.bytes {
+                parts[0] = "Checking the archive".into();
+            }
             let current = job.progress.current.lock().unwrap();
             if !current.is_empty() {
                 parts.push(current.clone());
@@ -170,7 +177,7 @@ fn row(job: &Job) -> TransferRow {
         }
         _ => job.message.clone(),
     };
-    if paused && job.huge().is_none() {
+    if paused && !job.asks() {
         detail = format!("Paused · {detail}");
     }
     const SHOWN: usize = 5;
@@ -192,6 +199,7 @@ fn row(job: &Job) -> TransferRow {
         detail: detail.into(),
         state: match job.phase {
             _ if job.huge().is_some() => 8,
+            _ if job.locked().is_some() => 9,
             Phase::Asking => 4,
             Phase::Done => 5,
             Phase::Problems => 6,
@@ -205,6 +213,8 @@ fn row(job: &Job) -> TransferRow {
         problems: problems.join("\n").into(),
         retry: job.can_retry(),
         reveal: job.folder.is_some(),
+        originals: job.has_originals(),
+        warned: job.locked().is_some_and(|(_, wrong)| wrong),
     }
 }
 
@@ -221,6 +231,7 @@ fn paint_queue(ui: &WorkspaceWindow, state: &State) {
                 format!("{} · {detail}", job.title)
             }
             _ if busy.iter().any(|job| job.huge().is_some()) => "An archive needs your answer".into(),
+            _ if busy.iter().any(|job| job.locked().is_some()) => "An archive needs its password".into(),
             _ if asking > 0 => "Some names are already in use".into(),
             _ => format!("{} transfers", busy.len()),
         };
@@ -254,33 +265,38 @@ impl Browser {
             jobs.history.lock().unwrap().record(vec![receipt]);
         });
         let this = self.clone();
-        crate::archives::unpack_with(move |archive, test| {
+        crate::archives::unpack_with(move |archive, test, secret| {
             let (Some(ui), Some(folder)) = (this.primary.upgrade(), archive.parent().map(PathBuf::from)) else { return };
             crate::show_window(ui.clone_strong());
             if this.active_folder().as_ref() != Some(&folder) || !ui.get_browsing() {
                 this.open_tab(&ui, folder, ui.get_dark());
             }
             let kind = if test { Kind::Test } else { Kind::Extract(Shape::Smart) };
-            this.unpack(&ui, vec![archive], kind);
+            this.unpack(&ui, vec![archive], kind, secret);
             ui.global::<FileDesk>().set_transfers_open(true);
+        });
+        let this = self.clone();
+        crate::archives::change_with(move |archive, change, secret, hold| {
+            let Some(ui) = this.primary.upgrade() else { return };
+            let folder = archive.parent().map(PathBuf::from);
+            this.enqueue(&ui, Request { secret, hold, task: Some(Task::Change(change)), ..Request::new(Kind::Change, vec![archive], folder) });
         });
     }
 
     /// Extracts archives beside themselves, or tests them.
-    pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind) {
+    pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind, secret: Secret) {
         // Results of a search can lie in different folders. Then every archive keeps to its own.
         let mut places = archives.iter().map(|path| path.parent());
         let first = places.next().flatten().map(PathBuf::from);
         let folder = first.filter(|first| kind != Kind::Test && places.all(|place| place == Some(first.as_path())));
-        self.enqueue(ui, Request { kind, paths: archives, folder, policy: None, verify: false, cut: None, hold: None });
+        self.enqueue(ui, Request { secret, ..Request::new(kind, archives, folder) });
     }
 
     pub(super) fn unpack_elsewhere(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>) {
         match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to extract")) {
             Ok(Some(folder)) => {
                 let kind = Kind::Extract(Shape::Smart);
-                let folder = Some(folder);
-                self.enqueue(ui, Request { kind, paths: archives, folder, policy: None, verify: false, cut: None, hold: None });
+                self.enqueue(ui, Request::new(kind, archives, Some(folder)));
             }
             Ok(None) => {}
             Err(error) => ui.set_action_notice(error.to_string().into()),
@@ -341,6 +357,9 @@ impl Browser {
             let (weak, primary, jobs) = (weak.clone(), primary.clone(), jobs.clone());
             let _ = slint::invoke_from_event_loop(move || {
                 jobs.queue.settle(end.id);
+                if let Some(archive) = &end.changed {
+                    crate::archives::changed(archive, &end.message);
+                }
                 let origin = weak.upgrade();
                 let mut show = |ui: &WorkspaceWindow| {
                     // Reloading would close a name that is being typed. That edit reloads when it ends.
@@ -381,6 +400,11 @@ impl Browser {
             5 => queue.decide(id, Conflict::Replace),
             6 => queue.clear_finished(),
             8 => queue.accept(id),
+            9 => {
+                if let Some(request) = queue.originals(id) {
+                    self.enqueue(ui, request);
+                }
+            }
             7 => {
                 if let Some(folder) = queue.folder(id) {
                     ui.global::<FileDesk>().set_transfers_open(false);
@@ -400,6 +424,11 @@ impl Browser {
             if let Some(ui) = weak.upgrade() {
                 this.transfer_action(&ui, id, action);
             }
+        });
+        let this = self.clone();
+        desk.on_transfer_unlock(move |id, password| {
+            this.services.transfers.queue.unlock(id, Secret::new(&password));
+            this.watch_transfers();
         });
         let (weak, this) = (ui.as_weak(), self.clone());
         let warned: Cell<Option<Instant>> = Cell::default();
@@ -498,41 +527,6 @@ impl Browser {
         });
         let weak = ui.as_weak();
         let this = self.clone();
-        ui.on_create_archive(move |format| {
-            if let Some(ui) = weak.upgrade() {
-                this.create_archive(&ui, format);
-            }
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
-        ui.on_append_zip(move |password| {
-            let Some(ui) = weak.upgrade() else { return };
-            let sources = this.selected_files();
-            if sources.is_empty() {
-                ui.set_action_notice("Select the files to add first".into());
-                return;
-            }
-            match crate::folder_setup::choose_existing_file(
-                ui.window(),
-                windows::core::w!("Choose the ZIP archive to update"),
-            ) {
-                Ok(Some(archive)) => {
-                    let password = password.to_string();
-                    this.single_job(&ui, "Verifying ZIP changes…", move |cancel| {
-                        let backup =
-                            crate::archives::append_zip(&archive, &sources, &password, cancel)?;
-                        Ok((
-                            format!("ZIP updated · Original saved to {}", backup.display()),
-                            None,
-                        ))
-                    });
-                }
-                Ok(None) => {}
-                Err(error) => ui.set_action_notice(error.to_string().into()),
-            }
-        });
-        let weak = ui.as_weak();
-        let this = self.clone();
         ui.on_duplicate_selection(move || {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(folder) = this.active_folder() {
@@ -609,7 +603,7 @@ impl Browser {
             if paths.is_empty() {
                 return;
             }
-            let request = Request { kind: Kind::Recycle, paths, folder: None, policy: None, verify: false, cut: None, hold: None };
+            let request = Request::new(Kind::Recycle, paths, None);
             this.enqueue(&ui, request);
         });
         let weak = ui.as_weak();
@@ -701,37 +695,6 @@ impl Browser {
         });
     }
 
-    fn create_archive(&self, ui: &WorkspaceWindow, format: i32) {
-        let paths = self.selected_files();
-        if paths.is_empty() {
-            ui.set_action_notice("Select files to archive".into());
-            return;
-        }
-        let folder = self.state.lock().unwrap().active().and_then(|tab| {
-            tab.active()
-                .view()
-                .location
-                .path()
-                .map(std::path::Path::to_owned)
-        });
-        let Some(folder) = folder else {
-            ui.set_action_notice("Open a folder to create an archive".into());
-            return;
-        };
-        let jobs = self.services.transfers.clone();
-        let Some(cancel) = jobs.begin(ui) else { return };
-        ui.set_action_notice("Creating and verifying the archive…".into());
-        let weak = ui.as_weak();
-        self.services.runtime.spawn_blocking(move || {
-            let message = crate::archives::create_archive(&paths, &folder, format, &cancel)
-                .map_or_else(
-                    |error| format!("Archive creation failed · {error:#}"),
-                    |path| format!("Created {}", path.display()),
-                );
-            jobs.finish(&weak, message);
-        });
-    }
-
     pub(super) fn selected_files(&self) -> Vec<PathBuf> {
         let state = self.state.lock().unwrap();
         let Some(tab) = state.active() else {
@@ -806,7 +769,7 @@ impl Browser {
             return;
         }
         let verify = ui.get_verify_copy();
-        self.enqueue(ui, Request { kind, paths, folder: Some(folder), policy, verify, cut, hold: None });
+        self.enqueue(ui, Request { policy, verify, cut, ..Request::new(kind, paths, Some(folder)) });
     }
 
     fn reverse_transfer(&self, ui: &WorkspaceWindow, redo: bool) {

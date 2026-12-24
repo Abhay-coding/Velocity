@@ -1,0 +1,122 @@
+import { Button, Theme } from "theme.slint";
+import { Field, Label, PasswordField } from "field.slint";
+import { Sheet } from "batch.slint";
+
+export global PackDialog {
+    in-out property <bool> open;
+    in property <string> title;
+    in-out property <string> name;
+    in property <string> place;
+    // 0 ZIP, 1 7z, 2 tar.zst
+    in-out property <int> format;
+    // 0 fast, 1 balanced, 2 smallest
+    in-out property <int> effort: 1;
+    in-out property <string> password;
+    in-out property <string> repeat;
+    in-out property <bool> shown;
+    in-out property <bool> hide-names;
+    // 0 one file, 1 to 4 fixed sizes, 5 the size in the field
+    in-out property <int> split;
+    in-out property <string> split-size: "50";
+    in-out property <string> problem;
+    // Opens the dialog for the selected files.
+    callback start();
+    callback choose-place();
+    callback create() -> bool;
+    callback dismissed();
+    out property <string> hint:
+        format == 2 ? "Quick and small. Opens in Velocity, Windows 11 and new versions of 7-Zip. It cannot have a password or parts." :
+        split > 0 ? "Keep all parts in one folder. They open in Velocity and 7-Zip." :
+        format == 1 ? (password != "" ? "Opens in Velocity, 7-Zip and WinRAR." : "Makes the smallest files. Opens in Velocity, 7-Zip, WinRAR and Windows 11.") :
+        password != "" ? "Opens in Velocity, 7-Zip and WinRAR. Windows itself cannot open a ZIP with this protection." :
+        "Opens on every computer, without any extra program.";
+}
+
+component Choices inherits HorizontalLayout {
+    in property <[string]> options;
+    in property <string> name;
+    in-out property <int> chosen;
+    spacing: 4px; alignment: start;
+    accessible-role: groupbox; accessible-label: name;
+    for option[index] in options: Button {
+        text: option; accessible-name: name + ": " + option; filter: true; active: chosen == index;
+        clicked => { chosen = index; PackDialog.problem = ""; }
+    }
+}
+
+export component PackSheet inherits Sheet {
+    callback closed();
+    function finish() { PackDialog.open = false; PackDialog.dismissed(); closed(); }
+    function create() { if PackDialog.create() { PackDialog.open = false; closed(); } }
+    property <bool> tar: PackDialog.format == 2;
+    title: PackDialog.title;
+    wanted-width: 560px; wanted-height: 474px;
+    close => { finish(); }
+    VerticalLayout {
+        vertical-stretch: 1; spacing: 5px; alignment: start;
+        Label { text: "Name"; }
+        HorizontalLayout {
+            spacing: 6px;
+            Field {
+                horizontal-stretch: 1; text <=> PackDialog.name; name: "Archive name"; hint: "Archive name";
+                init => { self.focus-field(); }
+                edited => { PackDialog.problem = ""; }
+                accepted => { create(); }
+            }
+            Choices { name: "Format"; options: ["ZIP", "7z", "tar.zst"]; chosen <=> PackDialog.format; }
+        }
+        Text { text: PackDialog.hint; color: Theme.muted; font-size: 11px * Theme.text-scale; wrap: word-wrap; min-height: 15px * Theme.text-scale; accessible-live-region: polite; }
+        Rectangle { height: 3px; }
+        Label { text: "Save in"; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: PackDialog.place; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+            Button { text: "Change…"; accessible-name: "Change the folder"; clicked => { PackDialog.choose-place(); } }
+        }
+        Rectangle { height: 3px; }
+        Label { text: "Compression"; }
+        Choices { name: "Compression"; options: ["Fast", "Balanced", "Smallest"]; chosen <=> PackDialog.effort; }
+        Rectangle { height: 3px; }
+        if !tar: Label { text: "Password, if you want one"; }
+        if !tar: HorizontalLayout {
+            spacing: 6px;
+            PasswordField {
+                horizontal-stretch: 1; text <=> PackDialog.password; shown <=> PackDialog.shown; eye: false; hint: "Password"; name: "Password for the new archive";
+                edited => { PackDialog.problem = ""; }
+                accepted => { create(); }
+            }
+            PasswordField {
+                horizontal-stretch: 1; text <=> PackDialog.repeat; shown <=> PackDialog.shown; hint: "Repeat it"; name: "Repeat the password";
+                edited => { PackDialog.problem = ""; }
+                accepted => { create(); }
+            }
+        }
+        if !tar && PackDialog.format == 1: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: (PackDialog.hide-names ? "✓ " : "") + "Hide the file names too"; accessible-name: "Hide the file names too"; filter: true;
+                active: PackDialog.hide-names; enabled: PackDialog.password != "";
+                clicked => { PackDialog.hide-names = !PackDialog.hide-names; }
+            }
+        }
+        if !tar: Rectangle { height: 3px; }
+        if !tar: Label { text: "Split into parts"; }
+        if !tar: HorizontalLayout {
+            spacing: 6px; alignment: start;
+            Choices { name: "Size of one part"; options: ["No", "25 MB", "100 MB", "1 GB", "4 GB", "Other"]; chosen <=> PackDialog.split; }
+            if PackDialog.split == 5: Field { width: 74px * Theme.text-scale; text <=> PackDialog.split-size; name: "Size of one part in MB"; edited => { PackDialog.problem = ""; } accepted => { create(); } }
+            if PackDialog.split == 5: Text { text: "MB"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            property <bool> differ: !tar && PackDialog.repeat != "" && PackDialog.password != PackDialog.repeat;
+            text: PackDialog.problem != "" ? PackDialog.problem : differ ? "The two passwords are different" : "The archive is checked before it appears.";
+            color: PackDialog.problem != "" ? Theme.danger : Theme.muted;
+            font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+        }
+        Button { text: "Cancel"; clicked => { finish(); } }
+        Button { text: "Compress"; primary: true; enabled: PackDialog.name != ""; clicked => { create(); } }
+    }
+}

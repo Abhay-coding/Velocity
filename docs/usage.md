@@ -88,11 +88,14 @@ Choose **Search archives → Add project folder** (**Archives** in a narrow wind
 
 ### Convert and compress
 
-In a folder, right-click a file or press **Shift+F10**, then choose **Convert & compress**. Velocity creates a separate file in the source folder. Existing names get a numbered suffix. The status bar reports the result and elapsed time. Use **Cancel** on the status bar or in File operations to stop a job before publication.
+Right-click files or folders and choose **Compress to ZIP** to get a ZIP beside them. **Compress with options…** adds 7z and tar.zst, three levels of compression, a password and splitting into parts. **Transfers** shows the progress, and Undo takes the archive away again. [What Velocity can create](archive-capabilities.md#create-archives)
+
+To add files to a ZIP, open it and drop them on the window. **F2** renames and **Delete** removes the selected item. Velocity keeps a backup of the original beside it.
+
+To convert a file, right-click it or press **Shift+F10**, then choose **Convert & compress**. Velocity creates a separate file in the source folder. Existing names get a numbered suffix. The status bar reports the result and elapsed time. Use **Cancel** on the status bar or in File operations to stop a job before publication.
 
 | Selection | Available copies |
 | --- | --- |
-| One or more regular files | Verified ZIP in the first selected file’s folder, up to 250 files and 128 MiB total |
 | JPEG, PNG, BMP or WebP | JPEG, PNG, lossless WebP or a single-image PDF. The menu omits the current format. |
 | Photo | **Smaller JPEG** uses quality 76 and saves only if the result is smaller. JPEG and PDF flatten transparency onto white. |
 | Local PDF | First page as PNG |
@@ -158,7 +161,7 @@ The bar above the files has the same actions, followed by Sort, View, Split and 
 
 In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
 
-Use **File operations** in Workspace to transfer files, review a batch rename, create archives, or inspect disk usage. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
+Use **File operations** in Workspace to transfer files, review a batch rename, compress files, or inspect disk usage. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
 
 [Phase 8 file tools and validation](phase-8-file-tools.md)
 

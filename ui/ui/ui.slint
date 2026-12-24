@@ -23,6 +23,8 @@ export { BarDesk, BarItem } from "toolbar.slint";
 import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
 export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
+import { PackDialog, PackSheet } from "pack.slint";
+export { PackDialog } from "pack.slint";
 import { MenuButton, RenameField, WorkspaceMenu, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -444,14 +446,12 @@ export component SearchBar inherits VelocityWindow {
     in property <bool> can-redo-transfer <=> shell.can-redo-transfer;
     in-out property <bool> transfer-panel <=> shell.transfer-panel;
     in-out property <bool> keep-both <=> shell.keep-both;
-    in-out property <int> archive-format <=> shell.archive-format;
     in-out property <bool> confirm-recycle <=> shell.confirm-recycle;
     in property <string> delete-prompt <=> shell.delete-prompt;
     in-out property <bool> renaming <=> shell.renaming;
     in-out property <string> rename-text <=> shell.rename-text;
     in property <int> rename-stem <=> shell.rename-stem;
     public function reveal-row(slot: int, index: int) { shell.reveal-row(slot, index); }
-    in-out property <bool> edit-zip <=> shell.edit-zip;
     in-out property <bool> organize-panel <=> shell.organize-panel;
     in-out property <bool> more-file-tools <=> shell.more-file-tools;
     in-out property <int> organizer-field <=> shell.organizer-field;
@@ -486,8 +486,6 @@ export component SearchBar inherits VelocityWindow {
     callback paste-files <=> shell.paste-files;
     callback inspect-file <=> shell.inspect-file;
     callback show-disk-usage <=> shell.show-disk-usage;
-    callback create-archive <=> shell.create-archive;
-    callback append-zip <=> shell.append-zip;
     callback plan-organize <=> shell.plan-organize;
     callback apply-rename <=> shell.apply-rename;
     callback duplicate-selection <=> shell.duplicate-selection;
@@ -2547,6 +2545,10 @@ export component SearchBar inherits VelocityWindow {
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }
     if TagDesk.open: TagSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
+    }
+    if PackDialog.open: PackSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
     }

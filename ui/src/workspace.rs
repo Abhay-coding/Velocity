@@ -31,6 +31,7 @@ use crate::{
 
 mod batch_dialog;
 mod clipboard;
+mod compress;
 mod context_menu;
 mod convert;
 mod dock;
@@ -47,6 +48,8 @@ mod queue;
 mod recycle_bin;
 mod rename_batch;
 mod search_menu;
+pub(crate) use clipboard::get as copied_files;
+pub(crate) use drag::{accept_files, Drag};
 pub(crate) use places::home_folder;
 mod resume;
 mod sessions;
@@ -178,6 +181,7 @@ impl Browser {
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
         browser.wire_dialogs(ui);
+        browser.wire_packing(ui);
         browser.wire_drag(ui);
         browser.wire_questions(ui);
         browser.wire_places(ui);
@@ -1204,7 +1208,7 @@ impl Browser {
             });
             return;
         }
-        if crate::archives::supports(&path) {
+        if crate::archives::opens(&path) {
             crate::archives::open_from_workspace(path, ui.get_dark(), destination);
             return;
         }

@@ -239,16 +239,19 @@ pub(crate) struct Progress {
     pub files: AtomicU64,
     pub current: Mutex<String>,
     pub question: Mutex<Question>,
+    /// The answer to a question about a password. An empty one leaves locked files out.
+    pub answer: Mutex<Option<crate::archives::Secret>>,
 }
 
 /// Something a running job needs to know before it goes on.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Question {
     #[default]
     None,
     /// An archive unpacks to this many bytes or more, which is far more than its own size.
     Huge(u64),
     Accepted,
+    Password { archive: String, wrong: bool },
 }
 
 /// Something that could not be transferred, and where it was meant to go.

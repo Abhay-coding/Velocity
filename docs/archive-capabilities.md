@@ -1,23 +1,23 @@
 # Archive capabilities
 
-| Format | Browse folders and filter members | Passwords | Space preview and extract one file | Edit archive |
-| --- | --- | --- | --- | --- |
-| ZIP | Yes, with direct access to the central directory. Exact duplicate names use the Windows reader when available. | WinZip AES and legacy ZIP passwords for member data | Text and supported images. Stored and Deflate members use the ZIP reader. Duplicate-name members use their directory entry order. | Create and add files with validation and a backup |
-| 7z | With the Windows archive reader | Depends on the Windows reader. Encrypted headers can prevent listing. | Text and supported images from readable files | Create |
-| RAR and RAR5 | With the Windows archive reader. Consecutive `partNN.rar` and `.rar` plus `.rNN` volumes are opened in order. | Depends on the Windows reader. Encrypted headers can prevent listing. | Text and supported images from readable files | Read-only |
-| tar, tar.gz, tar.bz2, tar.xz and tar.zst | With the Windows archive reader and its compression filters | No password support | Text and supported images from readable files | Create tar.zst |
-| ISO | With the Windows archive reader | No password support | Text and supported images from readable files | Read-only |
+| Format | Open, preview, test and extract | Passwords | Create |
+| --- | --- | --- | --- |
+| ZIP, ZIP64, `.zipx` | Stored, Deflate, Deflate64, BZip2, LZMA, PPMd and XZ members | AES and the older ZIP method | Yes, with AES-256. Files can also be added, renamed and deleted. |
+| 7z | LZMA, LZMA2, PPMd, BZip2, Deflate and the usual program filters | Yes, including hidden file names | Yes, with AES-256 and hidden names if wanted |
+| RAR and RAR5 | Yes | Yes, including hidden file names | No |
+| tar, tar.gz, tar.bz2, tar.xz, tar.zst | Yes | The format has none | tar.zst |
+| `.gz`, `.bz2`, `.xz`, `.zst` single files | Yes. `notes.txt.gz` unpacks to `notes.txt`. | The format has none | No |
+| ISO and CAB | With the Windows archive reader | No | No |
+
+- `.jar`, `.apk`, `.cbz`, `.cbr` and similar files open as the archives they are. A double-click still belongs to the app that is set for them.
+- The content decides, not the name. A RAR file called `photos.zip` opens.
+- Split sets open from any part: `.7z.001`, `.zip.001`, `.z01` with `.zip`, `.partNN.rar` and `.r00`. When a part is missing, Velocity names it.
+- File names from older Chinese, Japanese, Korean and Russian ZIP files are read in their own alphabet.
+- Velocity asks for a password once. It stays in memory while the archive is open and is wiped afterwards. It is never saved, written to a log or given to another program. A wrong password is reported as a wrong password.
 
 ## Extract whole archives
 
 Right-click one or more archives in the workspace or in the search results and choose **Extract**. **Archive options** holds the other ways: **Extract here**, **Extract to a new folder**, **Extract to…** and **Test archive**. The archive window has **Extract all** and **Test**.
-
-| Format | Extract everything and test | Reader |
-| --- | --- | --- |
-| ZIP, including ZIP64 | Stored, Deflate, Deflate64, BZip2, LZMA, PPMd and XZ members | `zip` |
-| 7z | LZMA, LZMA2, PPMd, BZip2, Deflate, and the usual program filters | `sevenz-rust2` |
-| RAR and RAR5, including split sets | Yes. Any part of the set can be chosen. | `rars` |
-| tar, tar.gz, tar.bz2, tar.xz, tar.zst and ISO | With the Windows archive reader | Windows |
 
 - **Extract** puts a single top-level item straight beside the archive. Several items get a folder named after the archive.
 - Files are prepared in a hidden folder on the same drive and appear when the archive is finished. Cancel removes that folder.
@@ -27,11 +27,34 @@ Right-click one or more archives in the workspace or in the search results and c
 - File dates, empty folders and the mark for files from the internet are kept.
 - Links, absolute paths, `..`, Windows device names and alternate data streams are refused. The other files are still extracted, and Transfers lists what was left out and why.
 - Damaged files are left out and listed. When an archive is cut off, the files before the cut are extracted.
-- Files that need a password are left out with **Needs a password**. Archives with hidden file names cannot be opened. Split `.7z.001` and `.zip.001` sets are not supported.
 - Disc images that hold their files only as UDF, such as Windows setup discs, are refused with a message. Open those in File Explorer.
 - **Test archive** reads everything and compares the checksums without writing a file.
 
-The size limits below are for browsing, previews and **Extract file**. Whole archives have no fixed size limit.
+Whole archives have no fixed size limit.
+
+## Create archives
+
+Right-click files or folders and choose **Compress to ZIP** for one click, or **Compress with options…** for these choices:
+
+- **Format:** ZIP, 7z or tar.zst.
+- **Compression:** Fast, Balanced or Smallest.
+- **Password**, typed twice, with a button to show it. ZIP and 7z use AES-256. 7z can hide the file names too. ZIP cannot, so the names stay readable.
+- **Split into parts** of 25 MB, 100 MB, 1 GB, 4 GB or your own size, up to 999 parts.
+
+What happens then:
+
+- The archive grows in a hidden folder and is read again from start to end. It appears only when everything matches.
+- An existing file is never replaced. The new archive gets a number instead.
+- JPG, MP4 and other files that are packed already are stored as they are in ZIP and 7z.
+- Files that cannot be read are left out and listed in Transfers.
+- Pause, cancel and undo work as for other transfers.
+- **Recycle originals** appears in Transfers after the check has passed. Velocity compares the files once more and moves nothing if one of them has changed.
+
+## Change a ZIP
+
+Open a ZIP and drop files on the window, paste them with <kbd>Ctrl+V</kbd> or choose **Add file…**. They go into the folder that is shown. <kbd>F2</kbd> renames the selected item and <kbd>Delete</kbd> removes it. If a name is taken, choose **Replace** or **Keep both**.
+
+Unchanged files are copied as they are, without packing them again. The new ZIP is checked before it takes the place of the old one. Before the first change, the original goes into a **Velocity ZIP backup** folder beside it. Split ZIP sets and other formats cannot be changed.
 
 ### Measured results
 
@@ -56,11 +79,21 @@ Measured on 24 December 2026 on one Windows 11 PC with 20 threads, 16 GB of memo
 
 Archives packed with a larger dictionary need about that much memory.
 
+Highest memory use while creating archives, on the same PC with a mix of text, half-packed data and JPG files. The large set has 100,000 files and 10 GB, the small one 10,000 files and 1 GB.
+
+| Format | Fast | Balanced | Smallest |
+| --- | --- | --- | --- |
+| ZIP | 109 MB, large set | 108 MB, large set | 39 MB, small set |
+| 7z | 179 MB, large set | 259 MB, small set | 205 MB, small set |
+| tar.zst | 192 MB, small set | 249 MB, large set | 215 MB, small set |
+
+A run of 7z Balanced on the large set was stopped after four minutes and had reached 285 MB. 7-Zip and the `tar` command of Windows opened the archives made in these tests. 7z is the slowest format to create: Smallest needed 12 minutes for the small set.
+
 ## Browse and preview
 
-Velocity loads member names when you open an archive or search an opted-in project. The Windows reader is optional and availability varies by Windows build and archive codec. If it is unavailable, ZIP browsing and project ZIP member search still work. Nested archives appear as files. Preview and extraction skip links, special entries, absolute paths, traversal segments, Windows device names, and alternate data streams. Extraction rejects linked or unavailable destination folders, stages a single file in the chosen folder, and publishes it only after validation. The selected member's basename is used as the output filename.
+Archives of any size open. Previews read up to 4 MB of a text file or image. Nested archives appear as files. Links, special entries, absolute paths, traversal segments, Windows device names and alternate data streams are skipped. **Extract file** prepares the file in the chosen folder and shows it only when it is complete and its checksum matches.
 
-Browsing limits input to 512 MiB, the directory to 50,000 entries, and paths to 32 levels. The Windows reader additionally limits declared expanded data while it scans the directory. Preview reads up to 4 MiB with a three-second worker deadline. Extraction reads up to 128 MiB with a 30-second worker deadline. The workers check cancellation and deadlines between reads and before publishing a file. Disk or codec calls already in progress can take longer to return.
+## Search in ZIP files
 
 The opt-in index checks up to 512 ZIPs and 75,000 filesystem entries per project scan, retains up to 12 MiB of member data in memory, and shows the first 250 matches. It opens ZIP directories to index names and does not index member contents. The archive search footer shows how much member data the scan retained. A single cached fixture named `docs/setup.md` retained 61 bytes of member data, excluding allocator, archive path, and map overhead.
 

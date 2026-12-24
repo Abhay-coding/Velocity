@@ -142,7 +142,7 @@ async fn verify_extract(
                     return false;
                 }
                 ui.set_selected(0);
-                ui.invoke_extract_to_workspace(0, "".into());
+                ui.invoke_extract_to_workspace(0);
                 true
             })
             .await?;

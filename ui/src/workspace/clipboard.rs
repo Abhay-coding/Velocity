@@ -109,7 +109,7 @@ pub(super) fn has_files() -> bool {
 }
 
 /// The files on the clipboard, with a token when they were cut. An error means that another app is using it.
-pub(super) fn get() -> io::Result<Option<(Vec<PathBuf>, Option<u32>)>> {
+pub(crate) fn get() -> io::Result<Option<(Vec<PathBuf>, Option<u32>)>> {
     // Windows and other apps read a new list right after it was copied. A long one keeps them busy for a while.
     let deadline = Instant::now() + Duration::from_millis(700);
     loop {

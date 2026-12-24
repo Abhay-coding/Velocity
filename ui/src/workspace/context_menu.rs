@@ -2,7 +2,7 @@ use super::{
     clipboard, convert, paint_marks, paint_pane, Action, Browser, Target, WorkspaceWindow,
 };
 use super::queue::Kind;
-use crate::{archives::unpack::Shape, ExplorerCommand, FileCommand};
+use crate::{archives::{unpack::Shape, Secret}, ExplorerCommand, FileCommand};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
@@ -13,6 +13,8 @@ pub(super) enum Choice {
     Extract(Shape),
     ExtractTo,
     TestArchive,
+    Compress,
+    CompressWith,
     File(FileCommand),
     /// 0 restore, 1 delete permanently, 2 empty the Recycle Bin.
     Bin(i32),
@@ -142,9 +144,11 @@ impl Browser {
                         Ok((convert::run(&files, format, cancel)?, None))
                     });
                 }
-                Choice::Extract(shape) => browser.unpack(&ui, files, Kind::Extract(shape)),
+                Choice::Extract(shape) => browser.unpack(&ui, files, Kind::Extract(shape), Secret::default()),
                 Choice::ExtractTo => browser.unpack_elsewhere(&ui, files),
-                Choice::TestArchive => browser.unpack(&ui, files, Kind::Test),
+                Choice::TestArchive => browser.unpack(&ui, files, Kind::Test, Secret::default()),
+                Choice::Compress => browser.compress(&ui, files),
+                Choice::CompressWith => browser.open_packing(&ui, files),
                 Choice::Open => ui.invoke_open_row(ui.get_selected_row()),
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::File(command) => ui.invoke_file_command(command),
@@ -232,9 +236,9 @@ impl Browser {
             (Choice::Command(Action::Tags), "Tags…", "tag", local, false),
             (
                 Choice::Options,
-                "Convert & compress",
-                "convert",
-                editable && !folder,
+                if folder { "Compress" } else { "Convert & compress" },
+                if folder { "archive" } else { "convert" },
+                local,
                 false,
             ),
             (
@@ -249,11 +253,15 @@ impl Browser {
             let label = favorite_label(path);
             rows.insert(11, (Choice::Command(Action::Favorite), label, "favorite", true, false));
         }
-        let archives = local && !folder && files.iter().all(|file| crate::archives::supports(file));
+        // One file without a known name is recognised by its content. A network file could take too long.
+        let archives = local
+            && !folder
+            && (files.iter().all(|file| crate::archives::supports(file))
+                || matches!(files, [file] if !file.as_os_str().to_string_lossy().starts_with(r"\\") && crate::archives::recognises(file)));
         if archives {
             rows.insert(5, (Choice::Extract(Shape::Smart), "Extract", "extract", true, false));
             if let Some(row) = rows.iter_mut().find(|row| matches!(row.0, Choice::Options)) {
-                (row.1, row.2, row.3) = ("Archive options", "archive", true);
+                (row.1, row.2) = ("Archive options", "archive");
             }
         }
         let submenu = rows.iter().position(|row| matches!(row.0, Choice::Options)).unwrap_or(0) as i32;
@@ -264,6 +272,12 @@ impl Browser {
                 (Choice::Extract(Shape::Folder), "Extract to a new folder", "new-folder", true, false),
                 (Choice::ExtractTo, "Extract to…", "reveal", true, false),
                 (Choice::TestArchive, "Test archive", "check", true, false),
+            ]);
+        }
+        if local {
+            rows.extend([
+                (Choice::Compress, "Compress to ZIP", "archive", true, archives),
+                (Choice::CompressWith, "Compress with options…", "options", true, false),
             ]);
         }
         if editable && !folder {

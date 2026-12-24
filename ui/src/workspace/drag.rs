@@ -270,35 +270,105 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 
+fn drop_helper() -> Option<IDropTargetHelper> {
+    unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok()
+}
+
+fn register(window: &slint::Window, target: impl FnOnce(isize) -> IDropTarget) {
+    let Some(hwnd) = crate::window_placement::window_handle(window).map(|hwnd| hwnd as isize) else {
+        return;
+    };
+    if REGISTERED.with_borrow(|known| known.contains_key(&hwnd)) {
+        return;
+    }
+    let target = target(hwnd);
+    let window = HWND(hwnd as _);
+    let registered = unsafe {
+        // The window library registers a simpler handler first.
+        let _ = RevokeDragDrop(window);
+        RegisterDragDrop(window, &target)
+    };
+    match registered {
+        Ok(()) => REGISTERED.with_borrow_mut(|known| {
+            known.insert(hwnd, target);
+        }),
+        Err(error) => tracing::warn!(%error, "Could not accept dropped files"),
+    }
+}
+
+/// A window that takes copies of files anywhere in it.
+#[implement(IDropTarget)]
+struct Whole {
+    hwnd: isize,
+    helper: Option<IDropTargetHelper>,
+    react: Box<dyn Fn(Drag) -> bool>,
+}
+
+pub(crate) enum Drag {
+    /// Files are above the window. The answer tells whether it can take them.
+    Over,
+    Left,
+    /// The folder keeps files of other apps that would be gone soon.
+    Dropped(std::io::Result<(Option<tempfile::TempDir>, Vec<PathBuf>)>),
+}
+
+impl IDropTarget_Impl for Whole_Impl {
+    fn DragEnter(&self, data: Option<&IDataObject>, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
+        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        unsafe { *effect = chosen };
+        if let (Some(helper), Some(data)) = (&self.helper, data) {
+            let _ = unsafe { helper.DragEnter(HWND(self.hwnd as _), data, &Target_Impl::point(point), chosen) };
+        }
+        Ok(())
+    }
+
+    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
+        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        unsafe { *effect = chosen };
+        if let Some(helper) = &self.helper {
+            let _ = unsafe { helper.DragOver(&Target_Impl::point(point), chosen) };
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows_core::Result<()> {
+        if let Some(helper) = &self.helper {
+            let _ = unsafe { helper.DragLeave() };
+        }
+        (self.react)(Drag::Left);
+        Ok(())
+    }
+
+    fn Drop(&self, data: Option<&IDataObject>, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
+        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        unsafe { *effect = chosen };
+        if let (Some(helper), Some(data)) = (&self.helper, data) {
+            let _ = unsafe { helper.Drop(data, &Target_Impl::point(point), chosen) };
+        }
+        (self.react)(Drag::Left);
+        let own = LEAVING.lock().unwrap().clone();
+        let passing = own.is_none();
+        let paths = own.unwrap_or_else(|| data.map(dropped_files).unwrap_or_default());
+        if chosen == DROPEFFECT_COPY && !paths.is_empty() {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd as _) };
+            let files = if passing && temporary(&paths) { keep(&paths).map(|(hold, paths)| (Some(hold), paths)) } else { Ok((None, paths)) };
+            (self.react)(Drag::Dropped(files));
+        }
+        Ok(())
+    }
+}
+
+/// Lets a window take files. It may be called again for the same window.
+pub(crate) fn accept_files(window: &slint::Window, react: impl Fn(Drag) -> bool + 'static) {
+    register(window, |hwnd| Whole { hwnd, helper: drop_helper(), react: Box::new(react) }.into());
+}
+
 impl Browser {
     /// Takes over file drops for a window once it exists.
     pub(crate) fn accept_drops(&self, ui: &WorkspaceWindow) {
-        let Some(hwnd) = crate::window_placement::window_handle(ui.window()).map(|hwnd| hwnd as isize) else {
-            return;
-        };
-        if REGISTERED.with_borrow(|known| known.contains_key(&hwnd)) {
-            return;
-        }
-        let target: IDropTarget = Target {
-            hwnd,
-            browser: self.clone(),
-            ui: ui.as_weak(),
-            helper: unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok(),
-            over: RefCell::default(),
-        }
-        .into();
-        let window = HWND(hwnd as _);
-        let registered = unsafe {
-            // The window library registers a simpler handler first.
-            let _ = RevokeDragDrop(window);
-            RegisterDragDrop(window, &target)
-        };
-        match registered {
-            Ok(()) => REGISTERED.with_borrow_mut(|known| {
-                known.insert(hwnd, target);
-            }),
-            Err(error) => tracing::warn!(%error, "Could not accept dropped files"),
-        }
+        register(ui.window(), |hwnd| {
+            Target { hwnd, browser: self.clone(), ui: ui.as_weak(), helper: drop_helper(), over: RefCell::default() }.into()
+        });
     }
 
     pub(super) fn wire_drag(&self, ui: &WorkspaceWindow) {
@@ -410,7 +480,7 @@ impl Browser {
             Spot::Folder(folder) => (Kind::Copy, Some(folder)),
         };
         let verify = ui.get_verify_copy();
-        self.enqueue(ui, Request { kind, paths, folder, policy: None, verify, cut: None, hold });
+        self.enqueue(ui, Request { verify, hold, ..Request::new(kind, paths, folder) });
     }
 }
 
@@ -601,6 +671,19 @@ pub(crate) mod rehearse {
 
     pub(crate) fn leave(ui: &WorkspaceWindow) {
         with(ui, 1., 1., |target, _| unsafe { target.DragLeave() }.unwrap());
+    }
+
+    /// Files of another app fall into the middle of any window that takes them.
+    pub(crate) fn drop_on(window: &slint::Window, paths: &[PathBuf], look: impl FnOnce()) {
+        let data = data_object(paths).unwrap();
+        let hwnd = crate::window_placement::window_handle(window).unwrap() as isize;
+        let target = REGISTERED.with_borrow(|known| known[&hwnd].clone());
+        let (at, keys) = (POINTL { x: 0, y: 0 }, MODIFIERKEYS_FLAGS(0));
+        let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        unsafe { target.DragEnter(&data, keys, at, &mut effect) }.unwrap();
+        assert!(effect == DROPEFFECT_COPY);
+        look();
+        unsafe { target.Drop(&data, keys, at, &mut effect) }.unwrap();
     }
 
     pub(crate) fn recycle(paths: Vec<PathBuf>) {

@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PlaceDesk, SearchBar, TagDesk};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, TagDesk};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -816,6 +816,168 @@ impl Tour<'_> {
         ensure(on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers_open()).await?, "The transfers stayed closed")
     }
 
+    async fn compressing(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Packing");
+        let trip = folder.join("velocity-tour trip");
+        std::fs::create_dir_all(trip.join("Hotel"))?;
+        std::fs::write(trip.join("Beach.txt"), "sand and water, ".repeat(9000))?;
+        std::fs::write(trip.join("Hotel/Booking.txt"), "one room, two beds, ".repeat(4000))?;
+        std::fs::write(folder.join("Letter.txt"), "Dear reader")?;
+        std::fs::write(folder.join("Budget.csv"), "food,12\ntravel,80\n".repeat(500))?;
+        self.go(folder.clone()).await?;
+
+        // One click, for a folder.
+        self.choose("velocity-tour trip", "Compress to ZIP", "pack-menu").await?;
+        self.job("the new ZIP", 5, "Created velocity-tour trip.zip · 2 files").await?;
+        ensure(folder.join("velocity-tour trip.zip").exists(), "There is no ZIP")?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().set_transfers_open(true)).await?;
+        self.shot("pack-done").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().set_transfers_open(false)).await?;
+
+        // The dialog, with a mistake first.
+        self.choose("velocity-tour trip", "Compress with options…", "").await?;
+        ui_wait(self.ui, "the dialog", |ui| ui.global::<PackDialog>().get_open()).await?;
+        self.shot("pack-dialog").await?;
+        on_ui(self.ui, |ui| {
+            let dialog = ui.global::<PackDialog>();
+            dialog.set_name("Trip locked.7z".into());
+            dialog.set_format(1);
+            dialog.set_effort(2);
+            dialog.set_hide_names(true);
+            dialog.set_split(5);
+            dialog.set_password("Sun flower 7".into());
+            dialog.set_repeat("Sun flower 8".into());
+            press(&ui, slint::platform::Key::Return);
+        })
+        .await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<PackDialog>().get_open()).await?, "It started with two passwords")?;
+        self.shot("pack-dialog-problem").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<PackDialog>().set_problem("".into());
+            ui.global::<PackDialog>().set_repeat("Sun flower 7".into());
+            ui.set_dark(false);
+        })
+        .await?;
+        self.shot("pack-dialog-light").await?;
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.global::<PackDialog>().set_split(0);
+            press(&ui, slint::platform::Key::Return);
+        })
+        .await?;
+        self.job("the locked archive", 5, "Created Trip locked.7z").await?;
+        let closed = on_ui(self.ui, |ui| !ui.global::<PackDialog>().get_open() && ui.global::<PackDialog>().get_password().is_empty()).await?;
+        ensure(closed && folder.join("Trip locked.7z").exists(), "The dialog kept its password")?;
+
+        // Undo takes the archive away again. The originals of the first one go to the Recycle Bin.
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        until("the undo", || !folder.join("Trip locked.7z").exists()).await?;
+        let id = on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers().iter().find(|job| job.title.contains("trip.zip")).map(|job| (job.id, job.originals))).await?;
+        let (id, offered) = id.ok_or_else(|| failure("The first job is gone"))?;
+        ensure(offered, "The originals were not offered")?;
+        on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_transfer_action(id, 9)).await?;
+        self.job("the originals in the Recycle Bin", 5, "1 sent to the Windows Recycle Bin").await?;
+        ensure(!trip.exists() && folder.join("velocity-tour trip.zip").exists(), "The wrong files left")?;
+        on_ui(self.ui, |ui| ui.invoke_enter_address("shell:RecycleBinFolder".into())).await?;
+        ui_wait(self.ui, "the Recycle Bin", |ui| ui.get_first().bin && !ui.get_first().loading).await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_filter("velocity-tour trip".into(), false)).await?;
+        ui_wait(self.ui, "the deleted folder", |ui| !ui.get_first().loading && ui.get_first().rows.row_count() == 1).await?;
+        self.pick("velocity-tour trip").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_bin_action(1)).await?;
+        ui_wait(self.ui, "the question", |ui| !ui.global::<FileDesk>().get_question().is_empty()).await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_answer(true)).await?;
+        ui_wait(self.ui, "the deletion", |ui| !ui.get_first().loading && ui.get_first().rows.row_count() == 0).await?;
+        self.go(folder.clone()).await?;
+
+        // Changes inside the open ZIP.
+        let window = on_ui(self.ui, |ui| {
+            let window = crate::archives::acceptance_window();
+            window.upgrade().unwrap().set_dark(true);
+            ui.invoke_open_row(ui.get_first().rows.iter().position(|row| row.name == "velocity-tour trip.zip").unwrap() as i32);
+            window
+        })
+        .await?;
+        let names = |wanted: &'static [&'static str]| {
+            let window = window.clone();
+            async move {
+                let started = Instant::now();
+                loop {
+                    let (busy, found, status) = on_ui(&window, |ui| {
+                        (ui.get_busy(), ui.get_rows().iter().map(|row| row.name.to_string()).collect::<Vec<_>>(), ui.get_status().to_string())
+                    })
+                    .await?;
+                    if !busy && found == wanted {
+                        return Ok::<_, velocity_core::VelocityError>(status);
+                    }
+                    ensure(started.elapsed() < Duration::from_secs(12), &format!("The archive shows {found:?} · {status}"))?;
+                    sleep(Duration::from_millis(30)).await;
+                }
+            }
+        };
+        let picture = |name: &str| {
+            let (path, window) = (self.shots.join(format!("{name}.png")), window.clone());
+            async move {
+                sleep(Duration::from_millis(400)).await;
+                on_ui(&window, move |ui| {
+                    if let Ok(picture) = ui.window().take_snapshot() {
+                        let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
+                    }
+                })
+                .await
+            }
+        };
+        names(&["velocity-tour trip"]).await?;
+        on_ui(&window, |ui| ui.invoke_enter_row(0)).await?;
+        names(&["Hotel", "Beach.txt"]).await?;
+        sleep(Duration::from_millis(200)).await;
+        on_ui(&window, |ui| {
+            ui.set_selected(1);
+            ui.invoke_change_row(1, false);
+        })
+        .await?;
+        picture("zip-rename").await?;
+        on_ui(&window, |ui| ui.invoke_answer("a/b".into())).await?;
+        ensure(on_ui(&window, |ui| ui.get_question() == 1 && !ui.get_question_problem().is_empty()).await?, "A bad name was taken")?;
+        on_ui(&window, |ui| ui.invoke_answer("Beach day.txt".into())).await?;
+        let status = names(&["Hotel", "Beach day.txt"]).await?;
+        ensure(status.starts_with("Renamed Beach.txt to Beach day.txt"), &status)?;
+
+        let files = [folder.join("Letter.txt"), folder.join("Budget.csv")];
+        let (dropped, path) = (files.to_vec(), self.shots.join("zip-drop.png"));
+        on_ui(&window, move |ui| {
+            rehearse::drop_on(ui.window(), &dropped, || {
+                if let Ok(picture) = ui.window().take_snapshot() {
+                    let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
+                }
+            });
+        })
+        .await?;
+        let status = names(&["Hotel", "Beach day.txt", "Budget.csv", "Letter.txt"]).await?;
+        ensure(status.starts_with("Added 2 files"), &status)?;
+        let again = vec![files[0].clone()];
+        on_ui(&window, move |ui| rehearse::drop_on(ui.window(), &again, || {})).await?;
+        ensure(on_ui(&window, |ui| ui.get_question()).await? == 3, "A taken name was not asked about")?;
+        picture("zip-name-taken").await?;
+        on_ui(&window, |ui| ui.invoke_answer("".into())).await?;
+        names(&["Hotel", "Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
+        on_ui(&window, |ui| {
+            ui.set_selected(0);
+            ui.invoke_change_row(0, true);
+        })
+        .await?;
+        picture("zip-delete").await?;
+        on_ui(&window, |ui| ui.invoke_answer("".into())).await?;
+        let status = names(&["Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
+        ensure(status.starts_with("Deleted 1 file"), &status)?;
+        on_ui(&window, |ui| ui.set_dark(false)).await?;
+        picture("zip-changed-light").await?;
+        on_ui(&window, |ui| ui.set_dark(true)).await?;
+        let backups = std::fs::read_dir(&folder)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("Velocity ZIP backup")).count();
+        ensure(backups == 1, "The first version was not kept once")?;
+        let left = std::fs::read_dir(&folder)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".velocity-zip")).count();
+        ensure(left == 0, "A hidden folder stayed")
+    }
+
     async fn leave_session(&self) -> VelocityResult<()> {
         for name in ["Photos", "Studio", "Library"] {
             let folder = self.root.join(name);
@@ -876,6 +1038,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(favorites);
     stage!(toolbar);
     stage!(archives);
+    stage!(compressing);
     stage!(hard_places);
     stage!(large_folder);
     if only.contains("leave_session") {

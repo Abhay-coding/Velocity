@@ -11,9 +11,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::zip_reader::{self, Archive, Member};
+use super::{
+    browse::{self, Archive, Member},
+    unpack::Switches,
+};
 
 const MAX_ARCHIVES: usize = 512;
+/// Larger files are left to the archive window, so that a search stays quick.
+const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+const MAX_ENTRIES: usize = 50_000;
 const MAX_CACHE: usize = 12 * 1024 * 1024;
 const MAX_RESULTS: usize = 250;
 
@@ -51,15 +57,16 @@ impl Index {
         &mut self,
         root: &Path,
         query: &str,
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> anyhow::Result<(Vec<Hit>, String)> {
         let metadata = root.symlink_metadata()?;
         anyhow::ensure!(
-            metadata.is_dir() && zip_reader::available(&metadata),
+            metadata.is_dir() && browse::available(&metadata),
             "Project folder unavailable"
         );
         let mut pending = vec![(root.to_owned(), 0)];
         let deadline = Instant::now() + Duration::from_secs(8);
+        let switches = Switches { cancel: cancel.clone(), until: Some(deadline), ..Switches::default() };
         let mut next = HashMap::new();
         let mut skipped = 0;
         let mut entries = 0;
@@ -96,28 +103,28 @@ impl Index {
                     if depth < 24
                         && path
                             .symlink_metadata()
-                            .is_ok_and(|m| zip_reader::available(&m))
+                            .is_ok_and(|m| browse::available(&m))
                     {
                         pending.push((path, depth + 1));
                     }
                     continue;
                 }
-                if !kind.is_file() || !zip_reader::is_zip(&path) {
+                if !kind.is_file() || !browse::is_zip(&path) {
                     continue;
                 }
                 seen += 1;
-                let Some(stamp) = zip_reader::stamp(&path) else {
+                let Some(stamp) = browse::stamp(&path).filter(|stamp| stamp.size() <= MAX_ARCHIVE) else {
                     skipped += 1;
                     continue;
                 };
                 let archive = match self
                     .archives
                     .get(&path)
-                    .filter(|archive| archive.stamp == stamp)
+                    .filter(|archive| archive.is(stamp))
                 {
                     Some(archive) => archive.clone(),
-                    None => match zip_reader::list(path.clone(), cancel) {
-                        Ok(archive) if !archive.duplicates => Arc::new(archive),
+                    None => match browse::list(path.clone(), &switches) {
+                        Ok(archive) if archive.members.len() <= MAX_ENTRIES => Arc::new(archive),
                         _ => {
                             skipped += 1;
                             continue;

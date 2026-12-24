@@ -13,12 +13,17 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 
-use super::{engines, zip_reader::safe_part};
+use super::{
+    browse::safe_part,
+    disc,
+    engines::{self, Fit},
+    Secret,
+};
 use crate::file_jobs::{self, Conflict, Problem, Progress, Question, Receipt, TransferControl};
 
 /// Archives that unpack to more than this many times their size are questioned.
@@ -44,6 +49,30 @@ pub(crate) struct Switches {
     pub cancel: Arc<AtomicBool>,
     pub pause: Arc<AtomicBool>,
     pub progress: Arc<Progress>,
+    pub secret: Secret,
+    /// Nobody waits longer than this.
+    pub until: Option<Instant>,
+    /// A new archive is read again, which counts as checking.
+    pub checking: bool,
+}
+
+impl Switches {
+    pub(super) fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Acquire) || self.until.is_some_and(|until| Instant::now() > until)
+    }
+
+    /// Waits while paused. True when nothing more should be done.
+    pub(super) fn halted(&self) -> bool {
+        while self.pause.load(Ordering::Acquire) && !self.stopped() {
+            std::thread::sleep(Duration::from_millis(35));
+        }
+        self.stopped()
+    }
+
+    fn count(&self, bytes: u64) {
+        let counter = if self.checking { &self.progress.checked } else { &self.progress.copied };
+        counter.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 /// What can be said about an archive before it is unpacked.
@@ -80,7 +109,7 @@ pub(crate) fn forecast(archive: &Path, folder: Option<(&Path, Shape)>, switches:
         _ => 0,
     };
     Ok(Forecast {
-        work: listing.bytes.unwrap_or_else(|| engines::parts(archive).map_or(0, |parts| size_of(&parts))),
+        work: listing.bytes.unwrap_or_else(|| disc::parts(archive).map_or(0, |parts| size_of(&parts))),
         needed: listing.bytes,
         taken,
     })
@@ -93,7 +122,8 @@ pub(super) fn size_of(files: &[PathBuf]) -> u64 {
 /// The name of an archive without its extensions, for the folder that gets its files.
 pub(crate) fn stem(archive: &Path) -> String {
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
-    let mut stem = name.rsplit_once('.').map_or(&*name, |(stem, _)| stem);
+    let mut stem = disc::numbered(&name).map_or(&*name, |(stem, _)| stem);
+    stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
     if let Some((first, last)) = stem.rsplit_once('.') {
         let last = last.to_ascii_lowercase();
         let part = last.strip_prefix("part").is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit()));
@@ -153,7 +183,7 @@ impl Output {
             mark: root.as_ref().and_then(|_| read_mark(archive)),
             root,
             place: place.into(),
-            packed: engines::parts(archive).map_or(0, |parts| size_of(&parts)),
+            packed: disc::parts(archive).map_or(0, |parts| size_of(&parts)),
             archive: archive.into(),
             switches: switches.clone(),
             measured,
@@ -207,12 +237,12 @@ impl Output {
     pub fn consumed(&self, bytes: u64) {
         if !self.measured {
             let before = self.consumed.swap(bytes, Ordering::Relaxed);
-            self.switches.progress.copied.fetch_add(bytes.saturating_sub(before), Ordering::Relaxed);
+            self.switches.count(bytes.saturating_sub(before));
         }
     }
 
     pub fn folder(&self, name: &str) -> io::Result<()> {
-        if name.trim_end_matches(['/', '\\']).trim_start_matches("./").is_empty() || name == "." {
+        if matches!(name.trim_end_matches(['/', '\\']).trim_start_matches("./"), "" | ".") {
             return Ok(());
         }
         self.go()?;
@@ -359,7 +389,7 @@ impl Output {
     fn count(&self, bytes: u64) -> io::Result<()> {
         let before = self.written.fetch_add(bytes, Ordering::Relaxed);
         if self.measured {
-            self.switches.progress.copied.fetch_add(bytes, Ordering::Relaxed);
+            self.switches.count(bytes);
         } else {
             self.weigh(before + bytes)?;
         }
@@ -492,7 +522,7 @@ pub(crate) struct Outcome {
 }
 
 /// Damaged data can break a reader in ways it did not expect. That must not break the job.
-fn guarded<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(super) fn guarded<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err(anyhow::anyhow!("This archive is damaged and cannot be read")))
 }
 
@@ -543,7 +573,7 @@ pub(crate) fn test(archive: &Path, measured: Option<u64>, switches: &Switches) -
     Outcome { unpacked: None, problems, failure }
 }
 
-fn hide(folder: &Path) {
+pub(super) fn hide(folder: &Path) {
     use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
     let name: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
@@ -689,7 +719,55 @@ fn numbered(name: &OsStr, number: usize, folder: bool) -> OsString {
     next
 }
 
+/// Whether the archive opens with the password that is set.
+pub(super) fn fits(archive: &Path, switches: &Switches) -> Result<bool> {
+    guarded(|| engines::fit(archive, switches)).map(|fit| fit == Fit::Open)
+}
+
+/// Finds the password of an archive among the known ones, or asks for it. An empty one means that
+/// nothing is locked, or that the locked files are to be left out.
+pub(crate) fn unlock(archive: &Path, known: &mut Vec<Secret>, switches: &Switches) -> Result<Secret> {
+    let fits = |secret: &Secret| fits(archive, &Switches { secret: secret.clone(), ..switches.clone() });
+    if fits(&Secret::default())? {
+        return Ok(Secret::default());
+    }
+    for secret in known.iter() {
+        if fits(secret)? {
+            return Ok(secret.clone());
+        }
+    }
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let mut wrong = false;
+    loop {
+        let secret = switches.progress.ask_password(&name, wrong, switches)?;
+        if secret.is_empty() {
+            return Ok(secret);
+        }
+        if fits(&secret)? {
+            known.push(secret.clone());
+            return Ok(secret);
+        }
+        wrong = true;
+    }
+}
+
 impl Progress {
+    fn ask_password(&self, archive: &str, wrong: bool, switches: &Switches) -> Result<Secret> {
+        self.answer.lock().unwrap().take();
+        *self.question.lock().unwrap() = Question::Password { archive: archive.into(), wrong };
+        switches.pause.store(true, Ordering::Release);
+        while matches!(*self.question.lock().unwrap(), Question::Password { .. }) {
+            if switches.cancel.load(Ordering::Acquire) {
+                *self.question.lock().unwrap() = Question::None;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+        let answer = self.answer.lock().unwrap().take();
+        ensure!(!switches.cancel.load(Ordering::Acquire), "Canceled");
+        Ok(answer.unwrap_or_default())
+    }
+
     /// Holds a job until someone agrees to go on. Asks only once.
     fn ask(&self, bytes: u64, pause: &AtomicBool) {
         let mut question = self.question.lock().unwrap();
@@ -702,7 +780,7 @@ impl Progress {
 
 /// The first part of a split archive, or the archive itself.
 pub(crate) fn lead(path: &Path) -> PathBuf {
-    engines::parts(path).ok().and_then(|parts| parts.into_iter().next()).unwrap_or_else(|| path.into())
+    disc::parts(path).ok().and_then(|parts| parts.into_iter().next()).unwrap_or_else(|| path.into())
 }
 
 /// True for errors that trying again cannot solve.

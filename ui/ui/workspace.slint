@@ -6,6 +6,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
 import { BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
+import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
 
@@ -660,13 +661,11 @@ export component WorkspaceShell inherits Rectangle {
     in property <bool> can-redo-transfer;
     in-out property <bool> transfer-panel;
     in-out property <bool> keep-both;
-    in-out property <int> archive-format;
     in-out property <bool> confirm-recycle;
     in property <string> delete-prompt: "Move the selected files to the Recycle Bin?";
     in-out property <bool> renaming;
     in-out property <string> rename-text;
     in property <int> rename-stem;
-    in-out property <bool> edit-zip;
     in-out property <bool> organize-panel;
     in-out property <bool> more-file-tools;
     in-out property <int> organizer-field: 1;
@@ -741,8 +740,6 @@ export component WorkspaceShell inherits Rectangle {
     callback paste-files(bool);
     callback inspect-file(int);
     callback show-disk-usage();
-    callback create-archive(int);
-    callback append-zip(string);
     callback plan-organize(int, string);
     callback apply-rename(bool);
     callback duplicate-selection();
@@ -1280,9 +1277,7 @@ export component WorkspaceShell inherits Rectangle {
             }
             if transfer-panel: HorizontalLayout {
                 spacing: 5px;
-                Button { text: archive-format == 0 ? "ZIP" : archive-format == 1 ? "7z" : "tar.zst"; accessible-name: "Archive format: " + self.text; quiet: true; compact: true; clicked => { archive-format = archive-format == 2 ? 0 : archive-format + 1; } }
-                Button { text: "Create archive"; compact: true; enabled: !FileDesk.job-running; clicked => { create-archive(archive-format); } }
-                Button { text: "Edit ZIP"; compact: true; quiet: true; enabled: !FileDesk.job-running; clicked => { edit-zip = !edit-zip; } }
+                Button { text: "Compress…"; accessible-name: "Compress the selected files"; compact: true; clicked => { PackDialog.start(); } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "More file tools"; compact: true; quiet: true; active: more-file-tools; clicked => { more-file-tools = !more-file-tools; } }
             }
@@ -1317,17 +1312,6 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Review moves"; compact: true; primary: true; enabled: !FileDesk.job-running && rule-value.text != ""; clicked => { plan-organize(organizer-field, rule-value.text); } }
                 Button { text: "Close"; compact: true; quiet: true; clicked => { organize-panel = false; } }
             }
-            if transfer-panel && edit-zip: HorizontalLayout {
-                spacing: 5px;
-                Text { text: "Add selected files to a ZIP"; color: Theme.ink; vertical-alignment: center; }
-                Rectangle {
-                    border-width: 1px; border-color: Theme.line; border-radius: 4px; horizontal-stretch: 1; min-height: 30px;
-                    Text { x: 7px; height: parent.height; text: "ZIP password if protected"; vertical-alignment: center; color: Theme.muted; visible: secret.text == "" && !secret.has-focus; }
-                    secret := TextInput { x: 7px; width: parent.width - 14px; height: parent.height; input-type: InputType.password; color: Theme.ink; single-line: true; vertical-alignment: center; accessible-role: text-input; accessible-label: "ZIP password if protected"; }
-                }
-                Button { text: "Choose ZIP…"; primary: true; compact: true; clicked => { append-zip(secret.text); secret.text = ""; edit-zip = false; } }
-                Button { text: "Cancel"; quiet: true; compact: true; clicked => { edit-zip = false; } }
-            }
             if rename-plan.length > 0: VerticalLayout {
                 spacing: 3px;
                 ListView {
@@ -1359,7 +1343,7 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
                     transfer-panel = !transfer-panel; confirm-recycle = false;
-                    edit-zip = false; organize-panel = false; more-file-tools = false; refresh-transfer-state();
+                    organize-panel = false; more-file-tools = false; refresh-transfer-state();
                 } }
             }
         }

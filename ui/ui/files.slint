@@ -1,11 +1,12 @@
 import { ListView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
+import { PasswordField } from "field.slint";
 
-// state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled
-export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool }
+// state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled, 8 is huge, 9 needs a password
+export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool, warned: bool, originals: bool }
 
-// action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder, 8 extract although it is huge
+// action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder, 8 extract although it is huge, 9 recycle what was compressed
 export global FileDesk {
     in property <bool> job-running;
     in property <[TransferRow]> transfers;
@@ -15,6 +16,8 @@ export global FileDesk {
     in property <float> transfer-portion;
     in-out property <bool> transfers-open;
     callback transfer-action(int, int);
+    // An empty password leaves the locked files out.
+    callback transfer-unlock(int, string);
 
     // Drag and drop. kind: 0 nothing, 1 a row, 2 the folder of a pane, 3 a tab, 4 a place
     in property <bool> dropping;
@@ -74,6 +77,20 @@ export component TransferStrip inherits Rectangle {
     }
 }
 
+component PasswordPrompt inherits VerticalLayout {
+    in property <int> job;
+    spacing: 6px;
+    function send() { if entry.text != "" { FileDesk.transfer-unlock(job, entry.text); entry.text = ""; entry.focus-field(); } }
+    init => { entry.focus-field(); }
+    entry := PasswordField { hint: "Archive password"; accepted => { send(); } }
+    HorizontalLayout {
+        spacing: 5px; alignment: start;
+        Button { text: "Unlock"; primary: true; compact: true; enabled: entry.text != ""; clicked => { send(); } }
+        Button { text: "Skip locked files"; compact: true; clicked => { FileDesk.transfer-unlock(job, ""); } }
+        Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job, 1); } }
+    }
+}
+
 export component TransferPanel inherits Rectangle {
     callback close();
     background: Theme.chrome; border-radius: 12px; border-width: 1px; border-color: Theme.line; clip: true;
@@ -102,7 +119,7 @@ export component TransferPanel inherits Rectangle {
                 height: body.preferred-height + 8px;
                 Rectangle {
                     height: parent.height - 6px; y: 0px; border-radius: 9px; background: Theme.surface;
-                    border-width: 1px; border-color: job.state == 4 || job.state == 8 ? Theme.accent : Theme.rim;
+                    border-width: 1px; border-color: job.state == 4 || job.state >= 8 ? Theme.accent : Theme.rim;
                 }
                 body := VerticalLayout {
                     x: 0px; y: 0px; width: parent.width;
@@ -115,10 +132,11 @@ export component TransferPanel inherits Rectangle {
                     if job.state < 4: Meter { portion: job.portion; tint: job.state == 3 ? Theme.muted : Theme.accent; }
                     Text {
                         text: job.detail; font-size: 12px * Theme.text-scale; wrap: word-wrap;
-                        color: job.state == 6 ? Theme.danger : Theme.muted;
+                        color: job.state == 6 || (job.state == 9 && job.warned) ? Theme.danger : Theme.muted;
                     }
                     if job.problems != "": Text { text: job.problems; color: Theme.ink; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
-                    HorizontalLayout {
+                    if job.state == 9: PasswordPrompt { job: job.id; }
+                    if job.state != 9: HorizontalLayout {
                         spacing: 5px; alignment: start;
                         if job.state < 4: Button { text: job.state == 3 ? "Resume" : "Pause"; compact: true; clicked => { FileDesk.transfer-action(job.id, 0); } }
                         if job.state == 4: Button { text: "Keep both"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 4); } }
@@ -127,6 +145,7 @@ export component TransferPanel inherits Rectangle {
                         if job.retry: Button { text: "Try again"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
                         if job.state == 8: Button { text: "Extract anyway"; compact: true; clicked => { FileDesk.transfer-action(job.id, 8); } }
                         if job.state <= 4 || job.state == 8: Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
+                        if job.state == 5 && job.originals: Button { text: "Recycle originals"; accessible-name: "Move the compressed files to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 9); } }
                         if job.state > 4 && job.state < 8 && job.reveal: Button { text: "Show folder"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
                     }
                 }

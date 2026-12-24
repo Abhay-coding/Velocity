@@ -38,6 +38,8 @@ struct Copies {
 pub(super) struct Dialogs {
     renaming: Arc<Mutex<Renaming>>,
     copies: Arc<Mutex<Copies>>,
+    /// What the compress dialog is open for, and where the archive goes.
+    pub(super) packing: Arc<Mutex<(Vec<PathBuf>, PathBuf)>>,
 }
 
 static TURN: AtomicU64 = AtomicU64::new(1);

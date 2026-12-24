@@ -171,7 +171,7 @@ impl SearchMenu {
             }
             Choice::Extract(shape) => {
                 self.notify(ui, "");
-                self.browser.unpack(ui, files, Kind::Extract(shape));
+                self.browser.unpack(ui, files, Kind::Extract(shape), Default::default());
             }
             Choice::ExtractTo => {
                 self.notify(ui, "");
@@ -179,7 +179,15 @@ impl SearchMenu {
             }
             Choice::TestArchive => {
                 self.notify(ui, "");
-                self.browser.unpack(ui, files, Kind::Test);
+                self.browser.unpack(ui, files, Kind::Test, Default::default());
+            }
+            Choice::Compress => {
+                self.notify(ui, "");
+                self.browser.compress(ui, files);
+            }
+            Choice::CompressWith => {
+                self.notify(ui, "");
+                self.browser.open_packing(ui, files);
             }
             Choice::Properties => {
                 self.notify(ui, "");

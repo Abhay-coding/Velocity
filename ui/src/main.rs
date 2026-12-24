@@ -88,6 +88,10 @@ fn file_icon_category(path: &Path) -> &'static str {
     }
 }
 
+fn plural(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
 fn format_bytes(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
     let mut size = bytes as f64;
@@ -1421,7 +1425,7 @@ fn main() -> VelocityResult<()> {
                     folder_browser.open_tab(&ui, path, ui.get_dark());
                     return;
                 }
-                if !parent && !directory && archives::supports(&path) {
+                if !parent && !directory && archives::opens(&path) {
                     archives::open(path, ui.get_dark());
                     return;
                 }

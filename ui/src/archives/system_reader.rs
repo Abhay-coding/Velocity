@@ -1,67 +1,48 @@
+//! Windows brings a reader for many archive formats. It is loaded only when one of them is opened.
 use std::{
-    ffi::{c_char, c_void, CStr, CString},
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::{Path, PathBuf},
+    cell::RefCell,
+    ffi::{c_char, c_void, CStr},
+    fs::File,
+    io::{self, Read, Write},
+    os::windows::ffi::OsStrExt,
+    path::PathBuf,
     ptr::{null, null_mut, NonNull},
-    sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    rc::Rc,
 };
 
 use anyhow::{anyhow, bail, Context, Result};
 use windows::core::w;
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
-    Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
     System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
 };
 
-use super::zip_reader::{
-    available, check_job, safe_name, stamp, Archive, Member, Stamp, MAX_ARCHIVE, MAX_ENTRIES,
-};
+use super::formats::Format;
+use crate::file_jobs;
 
 type Ptr = *mut c_void;
 type ReaderFn = unsafe extern "C" fn(Ptr) -> i32;
 type LinkFn = unsafe extern "C" fn(Ptr) -> *const u16;
 
-#[derive(Clone, Copy)]
-pub(super) enum Format {
-    SevenZip,
-    Rar,
-    Tar,
-    Iso,
-    Zip,
-}
-
-pub(super) fn format(path: &Path) -> Option<Format> {
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    let ext = name.rsplit_once('.')?.1;
-    match ext {
-        "7z" => Some(Format::SevenZip),
-        "zip" => Some(Format::Zip),
-        "rar" => Some(Format::Rar),
-        "iso" => Some(Format::Iso),
-        "tar" | "tgz" | "tbz" | "tbz2" | "txz" | "tzst" => Some(Format::Tar),
-        "gz" | "bz2" | "xz" | "zst" if name.contains(".tar.") => Some(Format::Tar),
-        _ if ext.len() == 3
-            && ext.starts_with('r')
-            && ext[1..].bytes().all(|ch| ch.is_ascii_digit()) =>
-        {
-            Some(Format::Rar)
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn supports(path: &Path) -> bool {
-    format(path).is_some()
-}
-
 struct Dll(HMODULE);
 impl Drop for Dll {
     fn drop(&mut self) {
         unsafe { FreeLibrary(self.0) };
+    }
+}
+
+impl Dll {
+    fn load() -> Result<Self> {
+        // Resolve the OS-supplied implementation only from System32.
+        let dll = Self(unsafe { LoadLibraryExW(w!("archiveint.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) });
+        anyhow::ensure!(!dll.0.is_null(), "This Windows build does not provide the archive reader");
+        Ok(dll)
+    }
+
+    /// The name ends with a zero.
+    fn find(&self, name: &'static str) -> Result<unsafe extern "system" fn() -> isize> {
+        unsafe { GetProcAddress(self.0, name.as_ptr()) }
+            .ok_or_else(|| anyhow!("This Windows build does not provide {}", name.trim_end_matches('\0')))
     }
 }
 
@@ -72,11 +53,13 @@ struct Api {
     create: unsafe extern "C" fn() -> Ptr,
     free: ReaderFn,
     tar: ReaderFn,
-    zip: ReaderFn,
     iso: ReaderFn,
-    seven_zip: ReaderFn,
-    rar: ReaderFn,
-    rar5: ReaderFn,
+    cabinet: ReaderFn,
+    /// Takes any data as one file. It only wins when nothing else fits.
+    raw: ReaderFn,
+    empty: ReaderFn,
+    format: ReaderFn,
+    filters_used: ReaderFn,
     filters: ReaderFn,
     open: unsafe extern "C" fn(Ptr, *const *const u16, usize) -> i32,
     next: unsafe extern "C" fn(Ptr, *mut Ptr) -> i32,
@@ -94,7 +77,6 @@ struct Api {
     modified_known: ReaderFn,
     consumed: unsafe extern "C" fn(Ptr, i32) -> i64,
     encrypted: ReaderFn,
-    password: unsafe extern "C" fn(Ptr, *const c_char) -> i32,
     read: unsafe extern "C" fn(Ptr, Ptr, usize) -> isize,
 }
 
@@ -123,37 +105,23 @@ impl Api {
     }
 
     fn load() -> Result<Self> {
-        // Resolve the OS-supplied implementation only from System32.
-        let dll = Dll(unsafe {
-            LoadLibraryExW(
-                w!("archiveint.dll").as_ptr(),
-                null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        });
-        anyhow::ensure!(
-            !dll.0.is_null(),
-            "This Windows build does not provide the archive reader"
-        );
+        let dll = Dll::load()?;
         macro_rules! symbol {
-            ($name:ident) => {{
-                let name = concat!(stringify!($name), "\0");
-                let address = unsafe { GetProcAddress(dll.0, name.as_ptr()) }.ok_or_else(|| {
-                    anyhow!("This Windows build does not provide {}", stringify!($name))
-                })?;
+            ($name:ident) => {
                 // Each symbol is bound to its libarchive C header declaration above.
-                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(address) }
-            }};
+                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(dll.find(concat!(stringify!($name), "\0"))?) }
+            };
         }
         Ok(Self {
             create: symbol!(archive_read_new),
             free: symbol!(archive_read_free),
-            zip: symbol!(archive_read_support_format_zip),
             tar: symbol!(archive_read_support_format_tar),
             iso: symbol!(archive_read_support_format_iso9660),
-            seven_zip: symbol!(archive_read_support_format_7zip),
-            rar: symbol!(archive_read_support_format_rar),
-            rar5: symbol!(archive_read_support_format_rar5),
+            cabinet: symbol!(archive_read_support_format_cab),
+            raw: symbol!(archive_read_support_format_raw),
+            empty: symbol!(archive_read_support_format_empty),
+            format: symbol!(archive_format),
+            filters_used: symbol!(archive_filter_count),
             filters: symbol!(archive_read_support_filter_all),
             open: symbol!(archive_read_open_filenames_w),
             next: symbol!(archive_read_next_header),
@@ -171,7 +139,6 @@ impl Api {
             modified_known: symbol!(archive_entry_mtime_is_set),
             consumed: symbol!(archive_filter_bytes),
             encrypted: symbol!(archive_entry_is_encrypted),
-            password: symbol!(archive_read_add_passphrase),
             read: symbol!(archive_read_data),
             _dll: dll,
         })
@@ -182,7 +149,6 @@ struct Reader {
     api: Api,
     reader: NonNull<c_void>,
     _files: Vec<File>,
-    volumes: Vec<(PathBuf, Stamp)>,
     _paths: Vec<Vec<u16>>,
     _names: Vec<*const u16>,
 }
@@ -194,83 +160,26 @@ impl Drop for Reader {
 }
 
 impl Reader {
-    fn open(path: &Path, password: &str) -> Result<Self> {
-        Self::open_limited(path, password, MAX_ARCHIVE)
-    }
-
-    fn open_limited(path: &Path, password: &str, limit: u64) -> Result<Self> {
-        let format = format(path).context("Unsupported archive format")?;
-        let volumes = if matches!(format, Format::Rar) {
-            rar_volumes(path)?
-        } else {
-            vec![path.to_owned()]
-        };
-        let mut files = Vec::new();
-        let mut validated = Vec::new();
-        let mut total = 0u64;
-        for volume in &volumes {
-            let file = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(volume)?;
-            let metadata = file.metadata()?;
-            anyhow::ensure!(
-                metadata.is_file() && available(&metadata),
-                "Archive volume is unavailable or is a link"
-            );
-            total = total.saturating_add(metadata.len());
-            anyhow::ensure!(
-                total <= limit,
-                "Archive volumes exceed the 512 MiB browsing limit"
-            );
-            files.push(file);
-            validated.push((
-                volume.to_owned(),
-                stamp(volume).context("Archive volume is unavailable")?,
-            ));
-        }
+    fn open(parts: &[PathBuf], format: Option<Format>) -> Result<Self> {
+        // Nobody can change the parts while these are open.
+        let files = parts.iter().map(|part| file_jobs::source_file(part)).collect::<Result<Vec<_>>>()?;
         let api = Api::load()?;
-        let reader =
-            NonNull::new(unsafe { (api.create)() }).context("Could not create archive reader")?;
-        let paths = volumes
-            .iter()
-            .map(|path| {
-                path.as_os_str()
-                    .encode_wide()
-                    .chain(Some(0))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let names = paths
-            .iter()
-            .map(|path| path.as_ptr())
-            .chain(Some(null()))
-            .collect::<Vec<_>>();
-        let stream = Self {
-            api,
-            reader,
-            _files: files,
-            volumes: validated,
-            _paths: paths,
-            _names: names,
-        };
+        let reader = NonNull::new(unsafe { (api.create)() }).context("Could not create archive reader")?;
+        let paths: Vec<Vec<u16>> = parts.iter().map(|path| path.as_os_str().encode_wide().chain(Some(0)).collect()).collect();
+        let names = paths.iter().map(|path| path.as_ptr()).chain(Some(null())).collect();
+        let stream = Self { api, reader, _files: files, _paths: paths, _names: names };
         let raw = reader.as_ptr();
         unsafe {
             stream.check((stream.api.filters)(raw))?;
             match format {
-                Format::Zip => stream.check((stream.api.zip)(raw))?,
-                Format::Tar => stream.check((stream.api.tar)(raw))?,
-                Format::Iso => stream.check((stream.api.iso)(raw))?,
-                Format::SevenZip => stream.check((stream.api.seven_zip)(raw))?,
-                Format::Rar => {
-                    stream.check((stream.api.rar)(raw))?;
-                    stream.check((stream.api.rar5)(raw))?;
+                None => stream.check((stream.api.raw)(raw))?,
+                Some(Format::Iso) => stream.check((stream.api.iso)(raw))?,
+                Some(Format::Cabinet) => stream.check((stream.api.cabinet)(raw))?,
+                _ => {
+                    stream.check((stream.api.tar)(raw))?;
+                    stream.check((stream.api.raw)(raw))?;
+                    stream.check((stream.api.empty)(raw))?;
                 }
-            }
-            if !password.is_empty() {
-                let password = CString::new(password)?;
-                stream.check((stream.api.password)(raw, password.as_ptr()))?;
             }
             stream.check((stream.api.open)(raw, stream._names.as_ptr(), 64 * 1024))?;
         }
@@ -303,32 +212,6 @@ impl Reader {
         anyhow::ensure!(!row.is_null(), "Archive reader returned an empty header");
         Ok(Some(row))
     }
-
-    fn next(&mut self, index: usize) -> Result<Option<Option<Member>>> {
-        let Some(row) = self.next_row()? else { return Ok(None) };
-        let Some(name) = Api::text(row, self.api.raw_pathname, self.api.pathname) else {
-            return Ok(Some(None));
-        };
-        let name = name.replace('\\', "/");
-        let name = name.strip_prefix("./").unwrap_or(&name);
-        let name = name.strip_suffix('/').unwrap_or(name);
-        let kind = unsafe { (self.api.kind)(row) };
-        let linked =
-            unsafe { !(self.api.symlink)(row).is_null() || !(self.api.hardlink)(row).is_null() };
-        if name.len() >= 4096 || linked || !matches!(kind, 0o040000 | 0o100000) || !safe_name(name) {
-            return Ok(Some(None));
-        }
-        Ok(Some(Some(Member {
-            index,
-            name: name.to_owned(),
-            folder: kind == 0o040000,
-            encrypted: unsafe { (self.api.encrypted)(row) } > 0,
-            size: unsafe { (self.api.size)(row) }
-                .try_into()
-                .context("Invalid member size")?,
-            crc: 0,
-        })))
-    }
 }
 
 impl Read for Reader {
@@ -345,64 +228,6 @@ impl Read for Reader {
         }
         Err(io::Error::other(self.check(size as i32).unwrap_err()))
     }
-}
-
-use std::io;
-
-pub(super) fn rar_volumes(path: &Path) -> Result<Vec<PathBuf>> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("Invalid RAR filename")?;
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.rsplit_once('.').unwrap().0;
-    let new = stem
-        .rsplit_once(".part")
-        .filter(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
-    let parent = path.parent().context("RAR has no containing folder")?;
-    let mut volumes = Vec::new();
-    for entry in fs::read_dir(parent)?.take(75_000) {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        let number = if let Some((base, _)) = new {
-            name.strip_suffix(".rar")
-                .and_then(|name| name.rsplit_once(".part"))
-                .filter(|(prefix, _)| *prefix == base)
-                .and_then(|(_, number)| number.parse::<u16>().ok())
-        } else {
-            let Some((base, extension)) = name.rsplit_once('.') else {
-                continue;
-            };
-            if base != stem {
-                continue;
-            }
-            if extension == "rar" {
-                Some(1)
-            } else {
-                extension
-                    .strip_prefix('r')
-                    .filter(|digits| digits.len() == 2)
-                    .and_then(|digits| digits.parse::<u16>().ok())
-                    .map(|index| index + 2)
-            }
-        };
-        if let Some(number) = number {
-            volumes.push((number, entry.path()));
-        }
-    }
-    volumes.sort_unstable_by_key(|volume| volume.0);
-    anyhow::ensure!(
-        !volumes.is_empty() && volumes.len() <= 128,
-        "RAR volume set is unavailable or too large"
-    );
-    for (position, (number, _)) in volumes.iter().enumerate() {
-        anyhow::ensure!(
-            *number as usize == position + 1,
-            "Missing or ambiguous RAR volume {}",
-            position + 1
-        );
-    }
-    Ok(volumes.into_iter().map(|(_, path)| path).collect())
 }
 
 /// Reads every entry of an archive in order, without the limits of a preview.
@@ -422,12 +247,40 @@ pub(super) struct Entry {
 }
 
 impl Stream {
-    pub(super) fn open(path: &Path) -> Result<Self> {
-        Reader::open_limited(path, "", u64::MAX).map(Self)
+    pub(super) fn open(parts: &[PathBuf], format: Format) -> Result<Self> {
+        Reader::open(parts, Some(format)).map(Self)
+    }
+
+    /// Only takes the compression away, whatever is inside.
+    pub(super) fn raw(parts: &[PathBuf]) -> Result<Self> {
+        let mut reader = Reader::open(parts, None)?;
+        reader.next_row()?.context("The archive is empty")?;
+        Ok(Self(reader))
+    }
+
+    fn format(&self) -> i32 {
+        const FAMILY: i32 = 0xFF_0000;
+        unsafe { (self.0.api.format)(self.0.reader.as_ptr()) & FAMILY }
+    }
+
+    /// The data is one packed file without a name. Only true after the first entry was read.
+    pub(super) fn single(&self) -> bool {
+        self.format() == 0x9_0000
+    }
+
+    pub(super) fn empty(&self) -> bool {
+        self.format() == 0x6_0000
+    }
+
+    /// Something had to be unpacked to get here.
+    pub(super) fn packed(&self) -> bool {
+        unsafe { (self.0.api.filters_used)(self.0.reader.as_ptr()) > 1 }
     }
 
     pub(super) fn entry(&mut self) -> Result<Option<Entry>> {
         let Some(row) = self.0.next_row()? else { return Ok(None) };
+        // The reader takes a damaged tar file as one unknown file.
+        anyhow::ensure!(!self.single() || self.packed(), "This is not an archive, or it is damaged");
         let api = &self.0.api;
         let copy_of = Api::text(row, api.raw_hardlink, api.hardlink);
         unsafe {
@@ -457,170 +310,131 @@ impl Read for Stream {
     }
 }
 
-pub(super) fn list(path: PathBuf, cancel: &AtomicBool) -> Result<Archive> {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let stamp = stamp(&path).context("Archive is unavailable")?;
-    let mut reader = Reader::open(&path, "")?;
-    let mut members = Vec::new();
-    let mut skipped = 0;
-    let mut expanded = 0u64;
-    for index in 0..=MAX_ENTRIES {
-        check_job(cancel, deadline)?;
-        let Some(member) = reader
-            .next(index)
-            .context("Could not list archive. Check encryption and any missing volumes")?
-        else {
-            return Ok(Archive {
-                path,
-                stamp,
-                members,
-                skipped,
-                duplicates: false,
-                system: true,
-                volumes: reader.volumes.clone(),
-            });
+type WriteFn = unsafe extern "C" fn(Ptr, Ptr, *const c_void, usize) -> isize;
+
+struct Target<'a> {
+    output: &'a mut dyn Write,
+    /// What went wrong with the output. The library only says that something did.
+    fault: Rc<RefCell<Option<io::Error>>>,
+}
+
+unsafe extern "C" fn pass_on(_: Ptr, target: Ptr, data: *const c_void, length: usize) -> isize {
+    // The packer owns the target and outlives every call.
+    let target = unsafe { &mut *target.cast::<Target>() };
+    let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
+    match target.output.write_all(data) {
+        Ok(()) => length as isize,
+        Err(error) => {
+            target.fault.borrow_mut().get_or_insert(error);
+            -1
+        }
+    }
+}
+
+/// Compresses anything with Zstandard. It gets data only, because names are not safe with this library.
+pub(super) struct Packer<'a> {
+    writer: Ptr,
+    free: ReaderFn,
+    close: ReaderFn,
+    fail: ReaderFn,
+    data: unsafe extern "C" fn(Ptr, *const c_void, usize) -> isize,
+    error: unsafe extern "C" fn(Ptr) -> *const c_char,
+    _target: Box<Target<'a>>,
+    _dll: Dll,
+}
+
+impl Drop for Packer<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            (self.fail)(self.writer);
+            (self.free)(self.writer);
+        }
+    }
+}
+
+impl<'a> Packer<'a> {
+    pub(super) fn new(output: &'a mut dyn Write, level: u32, threads: usize, fault: Rc<RefCell<Option<io::Error>>>) -> Result<Self> {
+        let dll = Dll::load()?;
+        macro_rules! symbol {
+            ($name:ident as $kind:ty) => {
+                // Bound to the declaration in the C header of libarchive.
+                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $kind>(dll.find(concat!(stringify!($name), "\0"))?) }
+            };
+        }
+        let create = symbol!(archive_write_new as unsafe extern "C" fn() -> Ptr);
+        let format = symbol!(archive_write_set_format_raw as ReaderFn);
+        let filter = symbol!(archive_write_add_filter_zstd as ReaderFn);
+        let option = symbol!(archive_write_set_filter_option as unsafe extern "C" fn(Ptr, *const c_char, *const c_char, *const c_char) -> i32);
+        let last_block = symbol!(archive_write_set_bytes_in_last_block as unsafe extern "C" fn(Ptr, i32) -> i32);
+        let open = symbol!(archive_write_open as unsafe extern "C" fn(Ptr, Ptr, Option<ReaderFn>, WriteFn, Option<ReaderFn>) -> i32);
+        let header = symbol!(archive_write_header as unsafe extern "C" fn(Ptr, Ptr) -> i32);
+        let new_entry = symbol!(archive_entry_new as unsafe extern "C" fn() -> Ptr);
+        let free_entry = symbol!(archive_entry_free as unsafe extern "C" fn(Ptr));
+        let set_kind = symbol!(archive_entry_set_filetype as unsafe extern "C" fn(Ptr, u32));
+        let mut target = Box::new(Target { output, fault });
+        let place = std::ptr::from_mut(&mut *target).cast();
+        let packer = Self {
+            free: symbol!(archive_write_free as ReaderFn),
+            close: symbol!(archive_write_close as ReaderFn),
+            fail: symbol!(archive_write_fail as ReaderFn),
+            data: symbol!(archive_write_data as unsafe extern "C" fn(Ptr, *const c_void, usize) -> isize),
+            error: symbol!(archive_error_string as unsafe extern "C" fn(Ptr) -> *const c_char),
+            writer: unsafe { create() },
+            _target: target,
+            _dll: dll,
         };
-        if let Some(member) = member {
-            expanded = expanded.saturating_add(member.size);
-            anyhow::ensure!(
-                expanded <= 1024 * 1024 * 1024,
-                "Archive exceeds the 1 GiB expanded listing limit"
-            );
-            members.push(member);
-        } else {
-            skipped += 1;
+        anyhow::ensure!(!packer.writer.is_null(), "Windows could not start the packer");
+        unsafe {
+            packer.check(format(packer.writer))?;
+            packer.check(filter(packer.writer)).context("This version of Windows cannot make TAR.ZST files. Choose ZIP or 7z")?;
+            for (name, value) in [(c"compression-level", level.to_string()), (c"threads", threads.to_string())] {
+                let value = std::ffi::CString::new(value)?;
+                // Older versions use one thread and know no such option.
+                let done = packer.check(option(packer.writer, null(), name.as_ptr(), value.as_ptr()));
+                if name == c"compression-level" {
+                    done?;
+                }
+            }
+            packer.check(last_block(packer.writer, 1))?;
+            packer.check(open(packer.writer, place, None, pass_on, None))?;
+            let entry = new_entry();
+            anyhow::ensure!(!entry.is_null(), "Windows could not start the packer");
+            set_kind(entry, 0o100000);
+            let started = packer.check(header(packer.writer, entry));
+            free_entry(entry);
+            started?;
         }
+        Ok(packer)
     }
-    bail!("Archive exceeds the 50,000-member browsing limit")
+
+    fn check(&self, status: i32) -> Result<()> {
+        // A warning leaves everything usable.
+        if status >= -20 {
+            return Ok(());
+        }
+        let text = unsafe { (self.error)(self.writer) };
+        if text.is_null() {
+            bail!("The packer stopped");
+        }
+        bail!("{}", unsafe { CStr::from_ptr(text) }.to_string_lossy())
+    }
+
+    pub(super) fn finish(self) -> Result<()> {
+        self.check(unsafe { (self.close)(self.writer) })
+    }
 }
 
-pub(super) fn copy_member(
-    archive: &Archive,
-    member: &Member,
-    password: &str,
-    cancel: &AtomicBool,
-    deadline: Instant,
-    maximum: u64,
-    mut output: impl Write,
-) -> Result<u64> {
-    anyhow::ensure!(
-        stamp(&archive.path) == Some(archive.stamp),
-        "Archive changed. Refresh and select the member again"
-    );
-    let mut reader = Reader::open(&archive.path, password)?;
-    anyhow::ensure!(
-        reader.volumes == archive.volumes,
-        "An archive volume changed. Refresh and select the member again"
-    );
-    let mut skipped = 0u64;
-    for index in 0..=member.index {
-        check_job(cancel, deadline)?;
-        let current = reader
-            .next(index)
-            .context("Could not read archive volume")?
-            .context("Member is no longer available")?;
-        if index < member.index {
-            skipped = skipped.saturating_add(current.map_or(0, |member| member.size));
-            anyhow::ensure!(
-                skipped <= 256 * 1024 * 1024,
-                "Too much expanded data before this member"
-            );
-        } else {
-            anyhow::ensure!(
-                current.as_ref() == Some(member),
-                "Archive changed. Refresh and select the member again"
-            );
+impl Write for Packer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let size = unsafe { (self.data)(self.writer, bytes.as_ptr().cast(), bytes.len()) };
+        if size < 0 {
+            self.check(size as i32).map_err(io::Error::other)?;
+            return Err(io::Error::other("The packer stopped"));
         }
-    }
-    super::zip_reader::copy_bounded(reader, &mut output, member.size, maximum, cancel, deadline)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::process::Command;
-
-    #[test]
-    fn rejects_missing_rar_volumes_before_reading() {
-        let temp = tempfile::tempdir().unwrap();
-        let first = temp.path().join("example.part01.rar");
-        fs::write(&first, b"volume 1").unwrap();
-        fs::write(temp.path().join("example.part03.rar"), b"volume 3").unwrap();
-        let error = list(first, &AtomicBool::new(false)).err().unwrap();
-        assert!(error.to_string().contains("volume 2"), "{error:#}");
+        Ok(size as usize)
     }
 
-    #[test]
-    #[ignore = "requires the multipart libarchive test fixture in VELOCITY_RAR_FIXTURE"]
-    fn reads_a_member_that_spans_rar_volumes() {
-        let fixture = PathBuf::from(std::env::var_os("VELOCITY_RAR_FIXTURE").unwrap());
-        let cancel = AtomicBool::new(false);
-        let archive = list(fixture, &cancel).unwrap();
-        let member = archive
-            .members
-            .iter()
-            .find(|member| !member.folder)
-            .unwrap();
-        let output = tempfile::tempdir().unwrap();
-        let path = super::super::zip_reader::extract(&archive, member, "", output.path(), &cancel)
-            .unwrap();
-        assert!(member.size > 0);
-        assert_eq!(fs::metadata(path).unwrap().len(), member.size);
-        println!(
-            "Read {} across multiple volumes ({} bytes)",
-            member.name, member.size
-        );
-    }
-
-    #[test]
-    fn reads_and_extracts_supported_system_formats() {
-        // The OS reader is optional on older Windows builds.
-        if Api::load().is_err() {
-            return;
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        fs::create_dir(&source).unwrap();
-        fs::write(source.join("notes.txt"), b"archive document").unwrap();
-        for (name, options) in [
-            ("project.tar", vec!["--format=ustar", "-cf"]),
-            ("project.tar.gz", vec!["--format=ustar", "-czf"]),
-            ("project.tar.bz2", vec!["--format=ustar", "-cjf"]),
-            ("project.tar.xz", vec!["--format=ustar", "-cJf"]),
-            ("project.tar.zst", vec!["--format=ustar", "--zstd", "-cf"]),
-            ("project.7z", vec!["--format=7zip", "-cf"]),
-            ("project.iso", vec!["--format=iso9660", "-cf"]),
-        ] {
-            let archive = temp.path().join(name);
-            let tar =
-                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-            let result = Command::new(&tar)
-                .args(options)
-                .arg(&archive)
-                .arg("-C")
-                .arg(&source)
-                .arg("notes.txt")
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{name}: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            let cancel = AtomicBool::new(false);
-            let listing =
-                list(archive, &cancel).unwrap_or_else(|error| panic!("{name}: {error:#}"));
-            let member = listing
-                .members
-                .iter()
-                .find(|member| member.name.eq_ignore_ascii_case("notes.txt"))
-                .unwrap();
-            let destination = temp.path().join(format!("out-{name}"));
-            fs::create_dir(&destination).unwrap();
-            let output =
-                super::super::zip_reader::extract(&listing, member, "", &destination, &cancel)
-                    .unwrap();
-            assert_eq!(fs::read(output).unwrap(), b"archive document");
-        }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }

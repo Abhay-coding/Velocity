@@ -13,7 +13,6 @@ use zip::{write::SimpleFileOptions, ZipWriter};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Format {
-    Zip,
     Compact,
     Jpeg,
     Png,
@@ -25,7 +24,7 @@ pub(super) enum Format {
 
 impl Format {
     pub(super) fn options(files: &[PathBuf]) -> Vec<(Self, &'static str)> {
-        let mut choices = vec![(Self::Zip, "Compress to ZIP")];
+        let mut choices = Vec::new();
         let [file] = files else { return choices };
         let ext = file
             .extension()
@@ -59,14 +58,6 @@ pub(super) fn run(paths: &[PathBuf], format: Format, cancel: &AtomicBool) -> Res
     let source = paths.first().context("Select a file")?;
     let dir = source.parent().context("Missing source folder")?;
     ensure!(!cancel.load(Ordering::Acquire), "Cancelled");
-    if format == Format::Zip {
-        let archive = crate::archives::create_archive(paths, dir, 0, cancel)?;
-        return Ok(format!(
-            "Created {} · {} ms",
-            archive.display(),
-            start.elapsed().as_millis()
-        ));
-    }
     ensure!(
         paths.len() == 1 && Format::options(paths).iter().any(|(f, _)| *f == format),
         "Unsupported conversion"
@@ -78,7 +69,6 @@ pub(super) fn run(paths: &[PathBuf], format: Format, cancel: &AtomicBool) -> Res
     let mut stage = tempfile::NamedTempFile::new_in(dir)?;
     let output = stage.as_file_mut();
     let ext = match format {
-        Format::Zip => unreachable!(),
         Format::Word => {
             ensure!(size <= 2 * 1024 * 1024, "Text exceeds 2 MiB");
             let mut text = String::new();
@@ -273,7 +263,6 @@ mod tests {
             Format::Webp,
             Format::Pdf,
             Format::Jpeg,
-            Format::Zip,
         ] {
             println!("{}", run(std::slice::from_ref(&photo), format, &cancel)?);
         }

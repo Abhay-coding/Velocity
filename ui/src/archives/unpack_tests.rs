@@ -511,13 +511,6 @@ fn a_folder_of_real_archives_unpacks_right() {
 }
 
 #[test]
-fn names_from_old_archives_are_readable() {
-    assert_eq!(engines::old_name("Überblick 雪.txt".as_bytes()), "Überblick 雪.txt");
-    let old = engines::old_name(b"caf\x82.txt");
-    assert!(old.starts_with("caf") && old.ends_with(".txt") && old.chars().count() == 8, "{old}");
-}
-
-#[test]
 fn a_full_drive_stops_everything_and_harms_no_file() {
     let data = noise(1 << 20);
     let names: Vec<_> = (0..8).map(|number| format!("Film {number}.bin")).collect();
@@ -634,4 +627,115 @@ fn a_large_archive_needs_little_memory_and_stops_at_once() {
     assert!(outcome.problems.is_empty() && outcome.failure.is_none());
     println!("{name}: {} GB in {:.1} s, {} MB of memory at most", plan.needed.unwrap() >> 30, started.elapsed().as_secs_f64(), peak_memory());
     assert!(peak_memory() < 300);
+}
+
+/// Goes through a folder that `m4/kinds.sh` fills with 7-Zip, WinRAR and Python. "locked" in a name means that the
+/// password is needed, "hidden" that the names need it too. The folder "source" has the files.
+#[test]
+#[ignore = "needs a folder of archives made by other programs. VELOCITY_ARCHIVE_KINDS names it"]
+fn archives_of_other_programs_open_in_every_way() {
+    let set = PathBuf::from(std::env::var_os("VELOCITY_ARCHIVE_KINDS").unwrap());
+    let only = std::env::var("VELOCITY_ARCHIVE_ONLY").unwrap_or_default();
+    let source = tree(&set.join("source"));
+    let mut names: Vec<_> = fs::read_dir(set.join("kinds")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    names.sort();
+    let bad = std::sync::atomic::AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some(archive) = names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    if archive.to_string_lossy().contains(&only) {
+                        bad.fetch_add(open_every_way(archive, &source), std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    for archive in fs::read_dir(set.join("broken")).unwrap().map(|entry| entry.unwrap().path()) {
+        let error = forecast(&archive, None, &Switches::default()).and_then(|_| engines::list(&archive, &Switches::default())).err().map(|error| format!("{error:#}"));
+        println!("{} · {error:?}", archive.file_name().unwrap().to_string_lossy());
+        assert!(error.is_some_and(|error| error.contains("missing")), "{}", archive.display());
+    }
+    assert_eq!(bad.into_inner(), 0);
+}
+
+type Tree = BTreeMap<String, Vec<u8>>;
+
+fn tree(root: &Path) -> Tree {
+    let mut files = BTreeMap::new();
+    let mut open = vec![root.to_owned()];
+    while let Some(folder) = open.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_dir() {
+                open.push(entry.path());
+            } else {
+                files.insert(entry.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    files
+}
+
+fn open_every_way(archive: &Path, source: &Tree) -> usize {
+    let name = archive.file_name().unwrap().to_string_lossy().into_owned();
+    if !super::super::recognises(archive) || disc::parts(archive).is_ok_and(|parts| parts[0] != *archive && !name.ends_with(".zip")) {
+        return 0;
+    }
+    let expected = match name.split_once("only-") {
+        Some((_, rest)) => {
+            let to = |file: &String| if name.ends_with(".cab") { file.clone() } else { super::super::formats::single_name(archive) };
+            source.iter().filter(|(file, _)| rest.starts_with(file.as_str())).map(|(name, data)| (to(name), data.clone())).collect()
+        }
+        None => source.clone(),
+    };
+    let (locked, hidden) = (name.contains("locked"), name.contains("hidden"));
+    let with = |text: &str| Switches { secret: Secret::new(text), ..Switches::default() };
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, good: bool| if !good { wrong.push(what.to_owned()) };
+    let password = if name.contains("ascii") { "Password 1" } else { "Pässwort 1" };
+    let right = with(if locked { password } else { "" });
+    let fit = |switches: &Switches| engines::fit(archive, switches).map_err(|error| format!("{error:#}"));
+    check(&format!("no password {:?}", fit(&with(""))), fit(&with("")) == Ok(if locked { Fit::Needed } else { Fit::Open }));
+    check(&format!("password {:?}", fit(&right)), fit(&right) == Ok(Fit::Open));
+    if locked {
+        for guess in ["wrong", "Passwort 1", "Pässwort 1 ", "a", "b", "c", "d"] {
+            check(&format!("{guess} {:?}", fit(&with(guess))), fit(&with(guess)) == Ok(Fit::Wrong));
+        }
+    }
+    // The archive window: the list, and every file by itself.
+    check("hidden names", !hidden || super::super::browse::list(archive.to_owned(), &with("")).is_err());
+    match super::super::browse::list(archive.to_owned(), &right) {
+        Ok(list) => {
+            let listed: Vec<_> = list.members.iter().filter(|member| !member.folder).collect();
+            check(&format!("list {:?}", listed.iter().map(|member| &member.name).collect::<Vec<_>>()), listed.len() == expected.len() && listed.iter().all(|member| expected.contains_key(&member.name)));
+            check("locks", listed.iter().all(|member| member.encrypted == (locked && expected.get(&member.name).is_none_or(|data| !data.is_empty())) || member.size == Some(0)));
+            for member in listed {
+                let to = tempfile::tempdir().unwrap();
+                let result = super::super::browse::extract(&list, member, &right, to.path());
+                let good = result.as_ref().is_ok_and(|path| Some(&fs::read(path).unwrap()) == expected.get(&member.name));
+                check(&format!("{} alone {:?}", member.name, result.err().map(|error| format!("{error:#}"))), good);
+            }
+        }
+        Err(error) => check(&format!("list {error:#}"), false),
+    }
+    // Everything at once.
+    let to = tempfile::tempdir().unwrap();
+    let result = forecast(archive, None, &right).and_then(|plan| unpack(archive, to.path(), Shape::Here, plan.needed, &right));
+    match result {
+        Ok(outcome) => {
+            check(&format!("{:?}", reasons(&outcome)), outcome.problems.is_empty() && outcome.failure.is_none());
+            if let Some(unpacked) = &outcome.unpacked {
+                unpacked.place(Conflict::KeepBoth, &TransferControl::new(&right.cancel), &mut Placed::default()).unwrap();
+            }
+            let mut arrived = tree(to.path());
+            arrived.retain(|name, _| !name.starts_with(".velocity"));
+            check(&format!("files {:?}", arrived.keys()), arrived == expected);
+        }
+        Err(error) => check(&format!("extract {error:#}"), false),
+    }
+    let tested = test(archive, None, &right);
+    check(&format!("test {:?}", reasons(&tested)), tested.problems.is_empty() && tested.failure.is_none());
+    println!("{} {name}{}", if wrong.is_empty() { "ok " } else { "BAD" }, wrong.iter().map(|text| format!("\n      {text}")).collect::<String>());
+    usize::from(!wrong.is_empty())
 }
