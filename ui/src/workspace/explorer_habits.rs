@@ -646,6 +646,22 @@ fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     let mut zipped = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
     assert_eq!(std::io::read_to_string(zipped.by_name("docs/letter.txt").unwrap()).unwrap(), "Dear reader, a longer letter");
 
+    // Closing Velocity before the answer keeps the edited copy, and one that is saved goes away.
+    let copy = opened().unwrap();
+    super::handed::close();
+    assert!(!copy.exists());
+    enter("letter.txt");
+    desk.until("the letter again", |_| opened().is_some_and(|path| path != copy));
+    let copy = opened().unwrap();
+    fs::write(&copy, "Only here").unwrap();
+    desk.until("the second offer", |ui| ui.global::<crate::FileDesk>().get_question().starts_with("letter.txt was changed"));
+    super::handed::close();
+    files.invoke_answer(false);
+    desk.turn();
+    assert_eq!(fs::read(&copy).unwrap(), b"Only here");
+    assert!(copy.with_file_name("velocity-edited").exists());
+    fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+
     // An archive in the archive can be read, but not changed.
     desk.ui.invoke_go_up();
     shows("the top", &["docs", "beach.txt", "inner.zip"]);

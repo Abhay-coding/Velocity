@@ -56,7 +56,22 @@ pub(crate) struct Opened {
 /// A file from an archive that exists as long as someone needs it.
 pub(crate) struct Held {
     pub path: PathBuf,
-    _folder: tempfile::TempDir,
+    hold: tempfile::TempDir,
+}
+
+const EDITED: &str = "velocity-edited";
+
+impl Held {
+    /// The copy has changes that are not in the archive. If it is left behind, no later start removes it.
+    pub fn treasure(&self) {
+        let _ = std::fs::write(self.path.with_file_name(EDITED), "");
+    }
+
+    /// Removes the copy now, even while a finished job still knows it.
+    pub fn discard(&self) {
+        let _ = std::fs::remove_file(self.path.with_file_name(EDITED));
+        let _ = std::fs::remove_dir_all(self.hold.path());
+    }
 }
 
 /// A folder of an archive.
@@ -335,7 +350,7 @@ impl Opened {
         ensure!(member.size.is_none_or(|size| size <= most), browse::TOO_LONG);
         let folder = tempfile::Builder::new().prefix(super::HOLD).tempdir()?;
         let path = browse::take(&self.archive, &member, switches, folder.path(), most)?;
-        let taken = Arc::new(Held { path, _folder: folder });
+        let taken = Arc::new(Held { path, hold: folder });
         let mut held = self.held.lock().unwrap();
         held.push((node, taken.clone()));
         if held.len() > HELD {
@@ -373,7 +388,7 @@ pub(crate) fn sweep() {
     for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
         let ours = entry.file_name().to_string_lossy().starts_with(super::HOLD);
         let aged = entry.metadata().ok().filter(|data| data.is_dir()).and_then(|data| data.modified().ok()).and_then(|time| time.elapsed().ok());
-        if ours && aged.is_some_and(|age| age > old) {
+        if ours && aged.is_some_and(|age| age > old) && !entry.path().join(EDITED).exists() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

@@ -10,7 +10,7 @@ use std::{
 use slint::ComponentHandle;
 
 use crate::{
-    archives::{edit::Change, tree::Held, unpack::Switches},
+    archives::{edit::Change, tree::{Held, Node}, unpack::Switches},
     FileDesk, WorkspaceWindow,
 };
 
@@ -29,10 +29,11 @@ pub(super) struct Handed {
     here: Here,
     item: PathBuf,
     held: Arc<Held>,
-    /// The file as it is in the archive, or as the user last answered about it.
+    /// The file as it was opened, or as it was when the user was last asked about it.
     known: Stamp,
     /// The file at the last look. It is finished once two looks see the same.
     last: Stamp,
+    edited: bool,
 }
 
 static HANDED: Mutex<Vec<Handed>> = Mutex::new(Vec::new());
@@ -50,6 +51,11 @@ fn seconds(stamp: Stamp) -> Option<(u64, u64)> {
     stamp.and_then(|(size, time)| Some((size, time.duration_since(UNIX_EPOCH).ok()?.as_secs())))
 }
 
+/// ZIP files keep times in steps of two seconds.
+fn agrees(stamp: Stamp, inside: &Node) -> bool {
+    seconds(stamp).is_some_and(|(size, time)| inside.size == Some(size) && inside.modified.is_some_and(|other| other.abs_diff(time) <= 2))
+}
+
 /// Unpacks a file and opens it. A copy that is still up to date is used again, so edits stay together.
 pub(super) fn take(here: &Here, item: &Path) -> io::Result<Handed> {
     let switches = Switches::default();
@@ -59,13 +65,12 @@ pub(super) fn take(here: &Here, item: &Path) -> io::Result<Handed> {
         let all = HANDED.lock().unwrap();
         all.iter().find(|old| old.item == item && old.held.path.is_file()).and_then(|old| {
             let edited = stamp(&old.held.path) != old.known;
-            // ZIP files keep times in steps of two seconds.
-            let same = seconds(old.known).is_some_and(|(size, time)| inside.size == Some(size) && inside.modified.is_some_and(|other| other.abs_diff(time) <= 2));
-            (edited || same).then(|| (old.held.clone(), old.known))
+            let same = agrees(old.known, inside);
+            (edited || same).then(|| (old.held.clone(), old.known, old.edited))
         })
     };
-    let (held, known) = match known {
-        Some(known) => known,
+    let (held, known, edited) = match known {
+        Some((held, known, edited)) => (held, known, edited),
         None => {
             let (spot, node, held) = archive::fetch(&here.path, item, &switches, u64::MAX)?;
             // From now on another app may write to this copy.
@@ -76,11 +81,11 @@ pub(super) fn take(here: &Here, item: &Path) -> io::Result<Handed> {
                 std::fs::set_permissions(&held.path, access)?;
             }
             let known = stamp(&held.path);
-            (held, known)
+            (held, known, false)
         }
     };
     open(&held.path)?;
-    Ok(Handed { here: here.clone(), item: item.to_owned(), held, known, last: known })
+    Ok(Handed { here: here.clone(), item: item.to_owned(), held, known, last: known, edited })
 }
 
 #[cfg(not(test))]
@@ -103,11 +108,16 @@ fn open(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the copies. One with changes that were never saved into the archive stays in the temporary folder.
+/// Removes the copies. One with changes that are not in the archive stays in the temporary folder.
 pub(super) fn close() {
     for old in HANDED.lock().unwrap().drain(..) {
-        if stamp(&old.held.path) != old.known {
+        let now = stamp(&old.held.path);
+        let saved = || archive::visit(&old.here.path, &old.item, &Switches::default()).is_ok_and(|(spot, node)| agrees(now, &spot.opened.nodes[node]));
+        if (old.edited || now != old.known) && now.is_some() && !saved() {
+            old.held.treasure();
             std::mem::forget(old.held);
+        } else {
+            old.held.discard();
         }
     }
 }
@@ -146,6 +156,8 @@ impl Browser {
                 return None;
             }
             handed.known = now;
+            handed.edited = true;
+            handed.held.treasure();
             Some((handed.here.clone(), handed.item.clone(), handed.held.clone()))
         });
         let Some((here, item, held)) = found else { return };

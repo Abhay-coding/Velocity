@@ -668,7 +668,7 @@ impl Browser {
         };
         ui.invoke_activate_pane(slot as i32);
         if out {
-            self.navigate(ui, |pane| up(pane));
+            self.navigate(ui, up);
         }
         ui.invoke_focus_list();
     }

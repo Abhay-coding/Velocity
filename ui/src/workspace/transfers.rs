@@ -315,6 +315,8 @@ impl Browser {
         self.services.transfers.queue.shut_down();
         super::archive::forget_copies();
         super::handed::close();
+        // Previewed files and passwords go too.
+        crate::archives::tree::keep_only(&Default::default());
     }
 
     pub(super) fn each_window(&self, mut update: impl FnMut(&WorkspaceWindow)) {
