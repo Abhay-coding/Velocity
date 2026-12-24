@@ -91,13 +91,13 @@ impl SearchState {
     }
 }
 
-/// How a file in an archive is listed, such as `photos.zip › `.
+/// How a file in an archive is listed, such as `photos.zip › `. The name of the file needs the room more.
 fn archive_label(archive: &Path) -> String {
     let name = archive.file_name().unwrap_or_default().to_string_lossy();
     let count = name.chars().count();
-    if count <= 36 { return format!("{name} › "); }
-    let end: String = name.chars().skip(count - 10).collect();
-    format!("{}…{end} › ", name.chars().take(24).collect::<String>())
+    if count <= 18 { return format!("{name} › "); }
+    let end: String = name.chars().skip(count - 7).collect();
+    format!("{}…{end} › ", name.chars().take(10).collect::<String>().trim_end())
 }
 
 fn file_icon_category(path: &Path) -> &'static str {
@@ -217,6 +217,7 @@ fn update_page(
             id: (offset + index) as i32,
             category: file_icon_category(&result.path).into(),
             name: (label + &result.name).into(),
+            archived: result.archive.is_some(),
             suggested,
             match_note: result.event.map(|event| {
                 let action = match event.kind {

@@ -90,7 +90,7 @@ impl Clone for Disc {
 impl Read for Disc {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         const NEAR: usize = 64 * 1024;
-        if self.switches.cancel.load(Ordering::Acquire) {
+        if self.switches.stopped() {
             return Err(io::Error::other("Canceled"));
         }
         let cached = |disc: &Self| disc.position.checked_sub(disc.near_at).filter(|&at| at < disc.near.len() as u64);

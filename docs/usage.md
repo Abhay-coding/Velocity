@@ -82,7 +82,7 @@ Right-click an archive and choose **Extract** to unpack all of it. One item goes
 
 Double-click an archive to open it like a folder, in the same tab. Select files to extract, copy or drag them out, and press <kbd>Space</kbd> to preview one. When you edit a file from a ZIP and save it, Velocity asks whether to put it back into the archive. [More about archives](archive-capabilities.md#browse-an-archive-like-a-folder)
 
-Choose **Search archives → Add project folder** (**Archives** in a narrow window) to opt a folder into ZIP member search. Results show the archive and member together, such as `release.zip › docs/setup.md`. Open a result to see that member in its archive, in a workspace tab. Searches and **Refresh** check for added, changed, or deleted ZIPs. Velocity saves the project opt-in locally and keeps member names in memory for the session. **Remove project** turns the search off for that folder.
+Choose **Search archives** (**Archives** in a narrow window) and pick a folder to find files inside its archives with the main search. They appear as `photos.zip › beach.jpg`, and you can open, preview, extract or copy them from the list. **Turn off** deletes the saved names. [What it covers](archive-capabilities.md#search-inside-archives)
 
 [Archive format capabilities and limits](archive-capabilities.md)
 

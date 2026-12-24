@@ -80,6 +80,7 @@ Velocity can follow the Windows theme and accent color. It also supports high co
 | Find a phrase | Search inside text and Markdown, and read text in screenshots with Windows OCR |
 | Clear out copies | Verify duplicates and tell hard links from separate copies |
 | Open an archive | Browse ZIP, 7z, RAR, tar and more like a folder. Preview, extract or drag out only the files you need, also with a password or in parts ([supported formats](docs/archive-capabilities.md)) |
+| Find a file inside an archive | Turn on [archive search](docs/archive-capabilities.md#search-inside-archives) for a folder and see `photos.zip › beach.jpg` among the results |
 | Make an archive | [Compress files and folders](docs/archive-capabilities.md#create-archives) to ZIP, 7z or tar.zst, with a password or in parts, and add files to a ZIP |
 | Work from File Explorer | [Extract and compress from its right-click menu](docs/usage.md#use-the-file-explorer-menu), which you can turn on and off |
 | Send a smaller file | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text offline, always as a separate copy |

@@ -175,6 +175,7 @@ pub(super) fn members(path: &Path, switches: &Switches) -> Result<(Vec<Member>, 
                     ..Member::default()
                 });
                 index += 1;
+                stream.skip(|| switches.stopped())?;
             }
             if index == 0 && stream.empty() && stream.packed() {
                 add(&single_name(path), false, Member { size: Some(0), ..Member::default() });
@@ -226,7 +227,10 @@ pub(super) fn member(path: &Path, member: &Member, switches: &Switches, mut outp
         Format::Rar => rar_member(&parts, index, switches, output)?,
         format => {
             let mut stream = system_reader::Stream::open(&parts, format)?;
-            for _ in 0..=index {
+            for number in 0..=index {
+                if number > 0 {
+                    stream.skip(|| switches.stopped())?;
+                }
                 anyhow::ensure!(!switches.stopped(), "Canceled");
                 if stream.entry()?.is_none() {
                     // A packed file without content has no entry.
@@ -559,7 +563,7 @@ fn rar_names(volumes: &[rars::Archive]) -> Encoding {
 type Skip = fn(&rars::ArchiveMember, &rars::Error) -> rars::Result<rars::ExtractionErrorAction>;
 
 fn read_rar(parts: &[PathBuf], switches: &Switches, cut_off: bool) -> Result<Vec<rars::Archive>, (String, rars::Error)> {
-    let stop = rars::ReadCancellation::from(switches.cancel.clone());
+    let stop = rars::ReadCancellation::from(switches.stop_flag());
     // With a handler the reader also accepts archives that are cut off.
     let go_on: Skip = |_, _| Ok(rars::ExtractionErrorAction::Continue);
     let options = rars::ArchiveReadOptions::with_optional_password(switches.secret.bytes()).with_cancellation(&stop);
@@ -645,7 +649,7 @@ impl Write for Wanted {
 fn rar_member(parts: &[PathBuf], wanted: usize, switches: &Switches, output: Box<dyn Write>) -> Result<()> {
     use rars::ExtractionDecision;
     let volumes = open_rar(parts, switches)?;
-    let stop = rars::ReadCancellation::from(switches.cancel.clone());
+    let stop = rars::ReadCancellation::from(switches.stop_flag());
     let options = rars::ArchiveReadOptions::with_optional_password(switches.secret.bytes())
         .with_cancellation(&stop)
         .with_max_rar50_dictionary_bytes(spare_memory());
@@ -737,7 +741,7 @@ fn rar(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
     }
     let seen = Mutex::new(HashSet::new());
     let trouble = Arc::new(Mutex::new(None));
-    let stop = rars::ReadCancellation::from(output.switches().cancel.clone());
+    let stop = rars::ReadCancellation::from(output.switches().stop_flag());
     let failed = |member: &rars::ArchiveMember, error: &rars::Error| {
         if output.halted() {
             return Ok(ExtractionErrorAction::Abort);
@@ -857,7 +861,7 @@ fn windows(path: &Path, parts: &[PathBuf], format: Format, output: &Arc<Output>)
         } else if entry.folder {
             output.folder(&name)?;
         } else if !output.wants(&name) {
-            continue;
+            stream.skip(|| output.halted())?;
         } else if entry.encrypted {
             output.problem(&name, LOCKED);
         } else {

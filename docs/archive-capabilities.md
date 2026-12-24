@@ -106,8 +106,37 @@ One folder shows up to 100,000 items. Links, special entries, absolute paths, tr
 
 On 24 December 2026 a ZIP with 100,000 files in one folder opened in 1.0 to 1.9 seconds in a test build without optimizations. Drawing the list while jumping through it took 96 to 104 ms a frame, against 86 to 100 ms for a ZIP with 60 files in the same build.
 
-## Search in ZIP files
+### Already extracted?
 
-The opt-in index checks up to 512 ZIPs and 75,000 filesystem entries per project scan, retains up to 12 MiB of member data in memory, and shows the first 250 matches. It opens ZIP directories to index names and does not index member contents. The archive search footer shows how much member data the scan retained. A single cached fixture named `docs/setup.md` retained 61 bytes of member data, excluding allocator, archive path, and map overhead.
+When a folder beside the archive holds all its files with the same names and sizes, the line at the top says so, and **Open extracted folder** goes there. The contents are not compared. The check stops after 0.2 seconds, so for a very large archive or a slow drive it may say nothing.
+
+## Search inside archives
+
+Files in archives can appear in the main search, marked like `photos.zip › beach.jpg`. This is off until you choose **Search archives** and pick folders.
+
+- It covers ZIP, 7z, RAR, tar, compressed tar, ISO and CAB files. Archives under other names, such as `.jar` and `.cbz`, are left out. An archive that lies in another archive is listed as one file.
+- The filters for name, type, size, date and location work on these files.
+- Words inside documents are found too when **Text inside files** is on for the same folder. Documents are unpacked to a temporary folder for a moment and deleted at once. This has a time limit, and an archive that would grow enormously is left out.
+- Enter opens the file. The preview shows it. The right-click menu extracts it, copies it or shows it in its archive. To rename or delete it, open its archive first.
+- No password is used or asked for while names are read. Archives that hide their names are counted as not readable. Opening a locked file leads to its archive, which asks.
+- New, changed and deleted archives are noticed while Velocity runs. An archive that takes longer than a minute to list is left out.
+- The names are saved in `%LOCALAPPDATA%\Velocity\archives`, without encryption. **Turn off** deletes them and keeps your choice of folders.
+
+The names may use up to 64 MB of memory. Then the list stops growing and the panel says that it is full.
+
+Measured on one PC with 100,000 files and 1,000 ZIP files that hold 500,000 names:
+
+| | Result |
+| --- | --- |
+| Memory for the names | 26 MB. The most the test program used while it built the list was 98 MB |
+| First reading of the 1,000 archives | 30 seconds in the background |
+| Next start | 0.2 seconds |
+| Saved list | 25 MB on the drive |
+| Search with archives off | Same speed and memory as 0.8.1 |
+| Search with archives on | 0.6 to 9 ms for the same searches, over six times as many names. Without archives: 0.1 to 5 ms |
+
+The first search after a pause takes longer, up to about 16 ms with archives on and 7 ms without.
+
+**Find in files → Duplicates** also compares the files of a folder with the archives in it. A match has the same size and the same CRC-32 checksum. Formats without checksums, such as tar, are unpacked for a moment to compare them. Locked files are left out.
 
 Run the Windows interaction check with `pwsh -NoProfile -File tools/verify-desktop-controls.ps1 -Archives`. The archive tests can be run with `cargo test --locked -p velocity-ui --all-features archives::`.

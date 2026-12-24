@@ -303,7 +303,11 @@ pub(crate) fn checksums(archive: &Path, names: &[String], bytes: u64, switches: 
     let pick = Arc::new(unpack::Pick::new(names.iter().cloned()));
     let folder = tempfile::Builder::new().prefix(super::HOLD).tempdir()?;
     let switches = Switches { only: Some(pick.clone()), ..switches.clone() };
-    let unpacked = unpack::unpack(archive, folder.path(), unpack::Shape::Here, Some(bytes), &switches)?.unpacked.context("Nothing was unpacked")?;
+    let outcome = unpack::unpack(archive, folder.path(), unpack::Shape::Here, Some(bytes), &switches)?;
+    if let Some(error) = outcome.failure {
+        return Err(error);
+    }
+    let unpacked = outcome.unpacked.context("Nothing was unpacked")?;
     let mut found = HashMap::new();
     for (name, place) in pick.places() {
         let Ok(mut file) = fs::File::open(unpacked.root().join(place)) else { continue };

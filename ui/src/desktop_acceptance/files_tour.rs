@@ -753,7 +753,6 @@ impl Tour<'_> {
             ui.window().set_size(LogicalSize::new(1180., 760.));
             ui.set_dark(true);
             ui.invoke_show_filter("archives".into(), "Inside archives".into());
-            ui.invoke_toggle_command_preview();
         })
         .await?;
         on_ui(self.ui, |ui| ui.invoke_focus_search()).await?;
@@ -762,7 +761,11 @@ impl Tour<'_> {
             on_ui(self.ui, |ui| press(&ui, slint::platform::Key::DownArrow)).await?;
             sleep(Duration::from_millis(100)).await;
         }
+        let chosen = on_ui(self.ui, |ui| ui.get_detail().name.to_string()).await?;
+        ensure(chosen == "Summer tri…ete.zip › Harbour booking.txt", &chosen)?;
+        on_ui(self.ui, |ui| { ui.set_preview_enabled(true); ui.invoke_toggle_command_preview(); }).await?;
         ui_wait(self.ui, "the preview", |ui| ui.get_quick_ready() && ui.get_quick_preview().text.contains("Breakfast is included")).await?;
+        ensure(on_ui(self.ui, |ui| ui.get_detail().archived && ui.get_quick_open()).await?, "The preview is not shown")?;
         self.shot("found-preview").await?;
         on_ui(self.ui, |ui| ui.invoke_toggle_command_preview()).await?;
         on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Menu)).await?;

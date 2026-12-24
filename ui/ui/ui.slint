@@ -304,6 +304,7 @@ struct SearchResultItem {
     size: string,
     modified: string,
     is_directory: bool,
+    archived: bool,
     category: string,
 }
 
@@ -2233,7 +2234,7 @@ export component SearchBar inherits VelocityWindow {
                         if detail.modified != "Unknown": Text {
                             text: "Modified " + detail.modified; font-size: 13px * Theme.text-scale; color: Theme.muted; overflow: elide;
                         }
-                        if native-backend && detail.modified == "Unknown": Button {
+                        if native-backend && detail.modified == "Unknown" && !detail.archived: Button {
                             text: "Load metadata";
                             clicked => { details-requested(detail.id); input.focus-input(); }
                         }

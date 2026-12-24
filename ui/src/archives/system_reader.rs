@@ -298,6 +298,22 @@ impl Stream {
         }
     }
 
+    /// Passes over the data of this entry. The library does that too, but nobody can stop it,
+    /// and a small packed archive can hold an enormous file.
+    pub(super) fn skip(&mut self, mut stopped: impl FnMut() -> bool) -> Result<()> {
+        if !self.packed() {
+            return Ok(());
+        }
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            anyhow::ensure!(!stopped(), "Canceled");
+            // The next entry reports what is damaged.
+            if !matches!(self.0.read(&mut buffer), Ok(count) if count > 0) {
+                return Ok(());
+            }
+        }
+    }
+
     /// Bytes of the archive file that were read so far.
     pub(super) fn consumed(&self) -> u64 {
         unsafe { (self.0.api.consumed)(self.0.reader.as_ptr(), -1) }.max(0) as u64

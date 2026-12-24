@@ -50,7 +50,7 @@ pub(crate) struct Switches {
     pub pause: Arc<AtomicBool>,
     pub progress: Arc<Progress>,
     pub secret: Secret,
-    /// Nobody waits longer than this.
+    /// Nobody waits longer than this. Such work happens unseen, so it cannot ask anything.
     pub until: Option<Instant>,
     /// A new archive is read again, which counts as checking.
     pub checking: bool,
@@ -108,6 +108,26 @@ impl Switches {
             std::thread::sleep(Duration::from_millis(35));
         }
         self.stopped()
+    }
+
+    /// For readers that only know a flag. Work with a time limit gets one that is set in time.
+    pub(super) fn stop_flag(&self) -> Arc<AtomicBool> {
+        if self.until.is_none() {
+            return self.cancel.clone();
+        }
+        let flag = Arc::new(AtomicBool::new(self.stopped()));
+        let (switches, seen) = (self.clone(), Arc::downgrade(&flag));
+        std::thread::spawn(move || {
+            while let Some(flag) = seen.upgrade() {
+                if switches.stopped() {
+                    flag.store(true, Ordering::Release);
+                    break;
+                }
+                drop(flag);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        flag
     }
 
     fn count(&self, bytes: u64) {
@@ -242,15 +262,12 @@ impl Output {
 
     /// Waits while paused. True when nothing more should be done.
     pub fn halted(&self) -> bool {
-        while self.switches.pause.load(Ordering::Acquire) && !self.switches.cancel.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(35));
-        }
-        self.ended()
+        self.switches.halted() || self.ended()
     }
 
     /// The same without waiting.
     pub fn ended(&self) -> bool {
-        self.switches.cancel.load(Ordering::Acquire) || self.faulted.load(Ordering::Acquire)
+        self.switches.stopped() || self.faulted.load(Ordering::Acquire)
     }
 
     pub fn switches(&self) -> &Switches {
@@ -448,6 +465,9 @@ impl Output {
     pub fn weigh(&self, bytes: u64) -> io::Result<()> {
         // A test writes nothing, so its size does not matter.
         if self.root.is_some() && bytes >= HUGE_FROM && bytes / HUGE_RATIO >= self.packed.max(1) {
+            if self.switches.until.is_some() {
+                return Err(io::Error::other("Too large to unpack without asking"));
+            }
             self.switches.progress.ask(bytes, &self.switches.pause);
         }
         self.go()

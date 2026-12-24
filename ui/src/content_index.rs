@@ -869,7 +869,7 @@ mod tests {
 
     #[tokio::test]
     async fn finds_words_in_documents_that_are_in_archives() {
-        let (files, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let files = tempfile::tempdir().unwrap();
         let archive = files.path().join("papers.zip");
         let pack = |files: &[(&str, &str)]| {
             let mut out = zip::ZipWriter::new(fs::File::create(&archive).unwrap());

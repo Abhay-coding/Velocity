@@ -368,6 +368,45 @@ fn archives_that_grow_enormously_wait_for_a_yes() {
 }
 
 #[test]
+fn work_with_a_time_limit_ends_and_never_asks() {
+    let zeros = vec![0; 8 << 20];
+    for kind in ["zip", "7z", "rar"] {
+        let mut room = Room::new(kind, &pack(kind, &[File("zeros.bin", &zeros)]));
+        room.switches.until = Some(std::time::Instant::now() + Duration::from_secs(60));
+        let (outcome, _) = room.go(Shape::Here, Conflict::KeepBoth);
+        assert!(room.names().is_empty() && (outcome.failure.is_some() || !outcome.problems.is_empty()), "{kind}");
+        assert!(!room.switches.pause.load(Ordering::Acquire), "{kind}");
+    }
+    for kind in ["zip", "7z", "rar", "tar"] {
+        let mut room = Room::new(kind, &pack(kind, &[File("a.txt", b"a")]));
+        room.switches.until = Some(std::time::Instant::now());
+        assert!(unpack(&room.archive, &room.to, Shape::Here, Some(1), &room.switches).unwrap().failure.is_some(), "{kind}");
+        assert!(room.names().is_empty(), "{kind}");
+    }
+}
+
+#[test]
+fn passing_over_a_huge_packed_file_can_be_stopped() {
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(&pack("tar", &[File("zeros.bin", &vec![0; 8 << 20]), File("b.txt", b"b")])).unwrap();
+    let room = Room::new("tar.gz", &packed.finish().unwrap());
+    let open = || {
+        let mut stream = crate::archives::system_reader::Stream::open(std::slice::from_ref(&room.archive), crate::archives::formats::Format::Stream).unwrap();
+        stream.entry().unwrap().unwrap();
+        stream
+    };
+    let mut asked = 0;
+    let stopped = open().skip(|| {
+        asked += 1;
+        asked == 3
+    });
+    assert!(stopped.is_err() && asked == 3);
+    let mut stream = open();
+    stream.skip(|| false).unwrap();
+    assert_eq!(stream.entry().unwrap().unwrap().name.as_deref(), Some("b.txt"));
+}
+
+#[test]
 fn a_size_that_is_not_true_is_noticed() {
     let mut data = pack("zip", &[File("lie.bin", &[7; 5000]), File("fine.txt", b"fine")]);
     let real = 5000u32.to_le_bytes();

@@ -65,7 +65,7 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
     wait(search, "file in an archive among the results", |ui| {
         !ui.get_searching()
             && ui.get_archives_enabled()
-            && ui.get_search_results().iter().any(|row| row.name == "phase-eight-release.zip › setup.md" && !row.is_directory)
+            && ui.get_search_results().iter().any(|row| row.name == "phase-eigh…ase.zip › setup.md" && !row.is_directory)
     })
     .await?;
     println!("{}", on_ui(search, |ui| ui.get_archives_status().to_string()).await?);
@@ -86,7 +86,7 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
     })
     .await?;
     wait(search, "new name after the archive was replaced", |ui| {
-        ui.get_search_results().iter().any(|row| row.name == "phase-eight-release.zip › installation-guide.md")
+        ui.get_search_results().iter().any(|row| row.name == "phase-eigh…ase.zip › installation-guide.md")
     })
     .await?;
     on_ui(search, |ui| ui.invoke_restore_search("setup".into(), 0)).await?;

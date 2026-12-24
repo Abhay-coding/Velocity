@@ -2,7 +2,7 @@
 
 | Step | Available in Velocity | Outstanding checks and scope |
 | --- | --- | --- |
-| 8.1–8.2 | Browse archives and opt in to ZIP member search by project. | See the archive capability matrix for format-specific limits. |
+| 8.1–8.2 | Browse archives and find files inside them with the main search, in folders you choose. | See the archive capability matrix for format-specific limits. |
 | 8.3 | Copy and move between panes, copy and paste Windows file lists, pause and cancel transfers, verify copied bytes, skip or keep both on a collision, duplicate, rename, paste text into a new file, and send regular files to the Windows Recycle Bin. Supported file copy, move, rename, and extraction have identity-checked session undo and redo. | Disk-full, interrupted SMB, and cancellation midway through a folder transfer need dedicated fixtures. External drag-and-drop, Cut, image clipboard paste, replacement, bandwidth limits, reversible flattening, and in-app Recycle Bin restore remain unimplemented. |
 | 8.4 | Workspace attempts to pass neighboring-file context to the Windows default image handler. Search results spanning folders open the selected image individually. | Photos opened the selected Workspace image but stayed on it when Previous or Next was pressed. Explorer advanced to the adjacent image with the same fixtures. The Workspace handoff remains open. |
 | 8.5 | Preview styled source lines, Markdown, CSV and TSV, and bounded hex. PDF first pages and Office OpenXML excerpts run in a killable child process with a deadline. | Rich audio and video, message and font preview, full Office layouts, and timing measurements for each new format. |
