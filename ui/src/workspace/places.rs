@@ -280,11 +280,7 @@ pub(super) fn computer(request: &ReadRequest) -> io::Result<Listing> {
         entries.retain(|entry| entry.row.name.to_lowercase().contains(&query));
     }
     sort(&mut entries, request.descending, &request.layout);
-    Ok(Listing {
-        entries,
-        partial: false,
-        siblings: vec![],
-    })
+    Ok(Listing { entries, ..Listing::default() })
 }
 
 fn devices(request: &ReadRequest) -> windows::core::Result<Vec<Entry>> {
@@ -311,11 +307,7 @@ pub(super) fn namespace(request: &ReadRequest, address: &str) -> io::Result<List
     let query = request.view.query.to_lowercase();
     entries.retain(|item| item.row.name.to_lowercase().contains(&query));
     sort(&mut entries, request.descending, &request.layout);
-    Ok(Listing {
-        entries,
-        partial: false,
-        siblings: vec![],
-    })
+    Ok(Listing { entries, ..Listing::default() })
 }
 
 fn enumerate(

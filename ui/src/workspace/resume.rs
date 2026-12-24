@@ -61,6 +61,11 @@ impl Keeper {
         windows.push(Arc::downgrade(window));
     }
 
+    pub fn archives(&self) -> std::collections::HashSet<PathBuf> {
+        let windows: Vec<_> = self.windows.lock().unwrap().iter().filter_map(Weak::upgrade).collect();
+        windows.iter().flat_map(|window| window.lock().unwrap().archives().map(Path::to_owned).collect::<Vec<_>>()).collect()
+    }
+
     /// Tabs of the main window first, then those of other windows.
     fn gather(&self) -> Option<Snapshot> {
         let windows = self.windows.lock().unwrap();

@@ -202,7 +202,7 @@ pub fn listen(
             let Some(ui) = weak.upgrade() else { break };
             match wanted {
                 Show::Folder(path) => show_folder(&ui, &scope, path),
-                Show::Archive(path) => super::archives::open(path, ui.get_dark()),
+                Show::Archive(path) => super::archives::open(path, None),
             }
         }
     })

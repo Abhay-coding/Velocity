@@ -25,10 +25,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     commands::{self, Action, Commands, Context, Target},
-    open_path, shell_open, FileCommand, FolderView, OpenError, Theme, WorkspaceCrumb, WorkspacePane,
+    open_path, shell_open, ArchiveView, FileCommand, FolderView, OpenError, Theme, WorkspacePane,
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
+mod archive;
 mod batch_dialog;
 mod clipboard;
 mod compress;
@@ -41,6 +42,7 @@ mod duplicates;
 mod explorer_habits;
 mod favorites;
 mod file_commands;
+mod handed;
 mod model;
 mod photos;
 mod places;
@@ -49,8 +51,6 @@ mod queue;
 mod recycle_bin;
 mod rename_batch;
 mod search_menu;
-pub(crate) use clipboard::get as copied_files;
-pub(crate) use drag::{accept_files, Drag};
 pub(crate) use places::home_folder;
 mod resume;
 mod sessions;
@@ -111,7 +111,8 @@ pub(crate) struct Browser {
     keep: Rc<slint::Timer>,
 }
 
-type Answer = Box<dyn FnOnce(&Browser, &WorkspaceWindow)>;
+/// True is the button that the question is about, false the other one.
+type Answer = Box<dyn FnOnce(&Browser, &WorkspaceWindow, bool)>;
 
 impl Browser {
     pub(crate) fn new(
@@ -185,6 +186,7 @@ impl Browser {
         browser.wire_packing(ui);
         crate::explorer_menu::wire(ui);
         browser.wire_drag(ui);
+        browser.wire_archives(ui);
         browser.wire_questions(ui);
         browser.wire_places(ui);
         browser.wire_tags(ui);
@@ -223,7 +225,16 @@ impl Browser {
             let Some(ui) = weak.upgrade() else { return };
             ui.global::<crate::FileDesk>().set_question("".into());
             if let Some(action) = action.filter(|_| yes) {
-                action(&this, &ui);
+                action(&this, &ui, true);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_answer_other(move || {
+            let action = this.asking.borrow_mut().take();
+            let Some(ui) = weak.upgrade() else { return };
+            ui.global::<crate::FileDesk>().set_question("".into());
+            if let Some(action) = action {
+                action(&this, &ui, false);
             }
         });
         let (weak, this) = (ui.as_weak(), self.clone());
@@ -242,9 +253,25 @@ impl Browser {
 
     /// Asks before something that cannot be undone. Cancel has the focus.
     fn ask(&self, ui: &WorkspaceWindow, text: &str, button: &str, action: impl FnOnce(&Browser, &WorkspaceWindow) + 'static) {
-        *self.asking.borrow_mut() = Some(Box::new(action));
+        self.put_question(ui, text, button, "", false, Box::new(|this, ui, _| action(this, ui)));
+    }
+
+    /// Asks about something that can be done safely. The button that does it has the focus.
+    fn offer(&self, ui: &WorkspaceWindow, text: &str, button: &str, action: impl FnOnce(&Browser, &WorkspaceWindow) + 'static) {
+        self.put_question(ui, text, button, "", true, Box::new(|this, ui, _| action(this, ui)));
+    }
+
+    /// Offers two ways to go on. The action gets true for the first one.
+    fn ask_either(&self, ui: &WorkspaceWindow, text: &str, button: &str, other: &str, action: impl FnOnce(&Browser, &WorkspaceWindow, bool) + 'static) {
+        self.put_question(ui, text, button, other, true, Box::new(action));
+    }
+
+    fn put_question(&self, ui: &WorkspaceWindow, text: &str, button: &str, other: &str, mild: bool, action: Answer) {
+        *self.asking.borrow_mut() = Some(action);
         let desk = ui.global::<crate::FileDesk>();
         desk.set_question_button(button.into());
+        desk.set_question_other(other.into());
+        desk.set_question_mild(mild);
         desk.set_question(text.into());
     }
 
@@ -399,6 +426,7 @@ impl Browser {
             self.load(ui, request);
         }
         (0..2).for_each(|slot| self.measure_pane(ui, slot));
+        self.tidy_archives();
     }
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
@@ -408,11 +436,7 @@ impl Browser {
             let key = request.key;
             let listing = if request.view.location == Location::Indexed {
                 if request.view.query.trim().is_empty() {
-                    Ok(model::Listing {
-                        entries: vec![],
-                        partial: false,
-                        siblings: vec![],
-                    })
+                    Ok(model::Listing::default())
                 } else {
                     services
                         .index
@@ -585,6 +609,10 @@ impl Browser {
             this.navigate(&ui, Pane::forward);
         });
         handle!(on_go_up, |this, ui| {
+            if this.in_archive() {
+                this.navigate(&ui, archive::up);
+                return;
+            }
             this.navigate(&ui, |pane| {
                 let Some(parent) = pane
                     .view()
@@ -617,9 +645,21 @@ impl Browser {
                 }
             } else if let Some(path) = places::address_path(address) {
                 ui.invoke_close_address();
-                this.navigate(&ui, |pane| {
-                    pane.visit(path);
-                    true
+                if !archive::may_lead_inside(&path) {
+                    this.navigate(&ui, |pane| {
+                        pane.visit(path);
+                        true
+                    });
+                    return;
+                }
+                let found = this.services.runtime.spawn_blocking(move || archive::find(&path).unwrap_or(Location::Folder { path }));
+                let (weak, this) = (ui.as_weak(), this.clone());
+                let _ = slint::spawn_local(async move {
+                    let (Ok(location), Some(ui)) = (found.await, weak.upgrade()) else { return };
+                    this.navigate(&ui, |pane| {
+                        pane.visit_location(location);
+                        true
+                    });
                 });
             } else {
                 this.problem(&ui, "Enter an absolute folder path".into());
@@ -627,14 +667,11 @@ impl Browser {
         });
         handle!(on_enter_crumb, |this, ui, index| {
             this.navigate(&ui, |pane| {
-                let Some(path) = pane.view().location.path().and_then(|path| {
-                    crumbs(path)
-                        .get(index as usize)
-                        .map(|path| path.to_path_buf())
-                }) else {
+                let trail = archive::trail(&pane.view().location);
+                let Some((_, location)) = trail.into_iter().nth(index as usize) else {
                     return false;
                 };
-                pane.visit(path);
+                pane.visit_location(location);
                 true
             });
         });
@@ -671,17 +708,12 @@ impl Browser {
                         pane.set_scroll(0.);
                     }
                     1 => {
-                        let sort = match value {
-                            1 => SortBy::Modified,
-                            2 => SortBy::Size,
-                            3 => SortBy::Type,
-                            _ => SortBy::Name,
-                        };
+                        let sort = SortBy::from_number(value);
                         if pane.layout.sort == sort {
                             pane.descending = !pane.descending;
                         } else {
                             pane.layout.sort = sort;
-                            pane.descending = sort == SortBy::Modified;
+                            pane.descending = matches!(sort, SortBy::Modified | SortBy::Saved);
                         }
                     }
                     2 => pane.layout.grouped = value != 0,
@@ -700,7 +732,8 @@ impl Browser {
                 let Some(entry) = pane.siblings.get(index as usize) else {
                     return false;
                 };
-                pane.visit(entry.path.clone());
+                let location = archive::place_of(pane, &entry.path).unwrap_or_else(|| Location::folder(entry.path.clone()));
+                pane.visit_location(location);
                 true
             });
         });
@@ -910,7 +943,7 @@ impl Browser {
             files: tab.is_some_and(|tab| {
                 let pane = tab.active();
                 pane.selected()
-                    .is_some_and(|index| !pane.entries[index].shell)
+                    .is_some_and(|index| !pane.entries[index].shell || pane.archive.is_some())
                     || pane
                         .entries
                         .iter()
@@ -1007,6 +1040,7 @@ impl Browser {
                         None => {}
                     });
                 }
+                Action::AddToShelf | Action::Tags if self.in_archive() => self.keep_member(ui, action),
                 Action::Tags => self.edit_tags(ui, self.selected_files()),
                 Action::Favorite => {
                     if let Some(path) = self.favorite_target() {
@@ -1037,7 +1071,11 @@ impl Browser {
                 .selected()
                 .filter(|&index| !pane.entries[index].shell)
                 .map(|index| pane.entries[index].path.clone());
-            (pane.chosen(), cursor)
+            match pane.view().location.archive() {
+                Some(_) if action == Action::OpenContaining => return,
+                Some(_) => (pane.chosen_items(), pane.selected().map(|index| pane.entries[index].path.clone())),
+                None => (pane.chosen(), cursor),
+            }
         };
         if paths.is_empty() {
             return;
@@ -1180,14 +1218,14 @@ impl Browser {
                 entry.row.folder,
                 entry.shell,
                 pane.view().location.path().is_some() && !pane.view().recursive,
-                tab.split.then(|| tab.panes.get(1 - tab.active))
-                    .flatten()
-                    .and_then(|other| other.view().location.path().map(Path::to_owned)),
             ))
         });
-        let Some((key, path, folder, shell, folder_context, destination)) = target else {
+        let Some((key, path, folder, shell, folder_context)) = target else {
             return;
         };
+        if self.in_archive() {
+            return self.open_inside(ui, path, folder);
+        }
         if shell {
             if self.in_bin() {
                 ui.set_action_notice("Restore this item to open it".into());
@@ -1212,7 +1250,10 @@ impl Browser {
             return;
         }
         if crate::archives::opens(&path) {
-            crate::archives::open_from_workspace(path, ui.get_dark(), destination);
+            self.navigate(ui, |pane| {
+                pane.visit_location(Location::Archive { path, inside: String::new() });
+                true
+            });
             return;
         }
         if folder_context && crate::file_icon_category(&path) == "image" {
@@ -1331,6 +1372,10 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
             let name = tags::name(*id).unwrap_or_else(|| name.clone());
             (name.clone(), format!("Tag · {name}"))
         }
+        Location::Archive { path, inside } => (
+            inside.rsplit('/').next().filter(|name| !name.is_empty()).map_or_else(|| folder_name(path), str::to_owned),
+            archive::display(path, inside),
+        ),
         Location::Computer => ("This PC".into(), "This PC".into()),
         Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         Location::Indexed => (
@@ -1375,25 +1420,13 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     ui.set_split(tab.split);
     ui.set_can_back(pane.can_back());
     ui.set_can_forward(pane.can_forward());
-    ui.set_can_up(path.and_then(Path::parent).is_some_and(Path::is_absolute));
-    ui.set_crumbs(ModelRc::new(VecModel::from(
-        path.map(crumbs)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|path| WorkspaceCrumb {
-                name: path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-                    .into(),
-                address: display(path).into(),
-            })
-            .collect::<Vec<_>>(),
-    )));
+    let archive = pane.view().location.archive();
+    ui.set_can_up(archive.is_some() || path.and_then(Path::parent).is_some_and(Path::is_absolute));
+    ui.set_crumbs(archive::crumbs(&pane.view().location));
     let address = match &pane.view().location {
         Location::Namespace { name, .. } => name.clone(),
         Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()),
+        Location::Archive { path, inside } => archive::display(path, inside),
         _ => path.map(display).unwrap_or_default(),
     };
     ui.invoke_show_address(address.into());
@@ -1412,6 +1445,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         location if location.is_bin() => "Recycle Bin",
         Location::Namespace { .. } => "Windows collection",
         Location::Tag { .. } => "Tagged items",
+        Location::Archive { .. } if visit.recursive => "Archive folder and subfolders",
+        Location::Archive { .. } => "In the archive",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -1423,6 +1458,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             "Updating…"
         };
         format!("{scope} · {action}")
+    } else if pane.lock.is_some() && pane.entries.is_empty() {
+        "Locked archive".into()
     } else if visit.location == Location::Indexed && visit.query.is_empty() {
         "Enter a query to search indexed files".into()
     } else {
@@ -1445,8 +1482,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             ""
         };
         format!(
-            "{scope} · {count} {}{partial}{selection}",
-            if count == 1 { "item" } else { "items" }
+            "{scope} · {}{partial}{selection}",
+            crate::plural(count, "item")
         )
     };
     let revision = revision(pane);
@@ -1461,6 +1498,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let model = WorkspacePane {
         location: match &visit.location {
             Location::Namespace { name, .. } => name.as_str().into(),
+            Location::Archive { path, inside } => archive::display(path, inside).into(),
             _ => visit.location.path().map(display).unwrap_or_default().into(),
         },
         title: match &visit.location {
@@ -1474,6 +1512,20 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
         bin: visit.location.is_bin(),
+        archive: ArchiveView {
+            shown: visit.location.archive().is_some(),
+            ready: pane.archive.is_some(),
+            // The text only changes with the listing.
+            summary: match &pane.archive {
+                Some(_) if !rows_changed => previous.archive.summary,
+                Some(summary) => summary.text().into(),
+                None => "".into(),
+            },
+            editable: pane.archive.as_ref().is_some_and(|summary| summary.opened.editable),
+            chosen: pane.archive.as_ref().map_or(0, |_| visit.marks.count().max(usize::from(selected.is_some()))) as i32,
+            lock: pane.lock.as_ref().map_or(0, |lock| lock.stage as i32),
+            lock_text: pane.lock.as_ref().map_or("", |lock| lock.text()).into(),
+        },
         recursive: visit.recursive,
         loading: pane.loading(),
         descending: pane.descending,
@@ -1484,12 +1536,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             mode: pane.layout.mode.number(),
             tile: pane.layout.tile as i32,
             folder_sizes: pane.layout.folder_sizes,
-            sort: match pane.layout.sort {
-                SortBy::Name => 0,
-                SortBy::Modified => 1,
-                SortBy::Size => 2,
-                SortBy::Type => 3,
-            },
+            sort: pane.layout.sort.number(),
             grouped: pane.layout.grouped,
             date: pane.layout.date,
             size: pane.layout.size,

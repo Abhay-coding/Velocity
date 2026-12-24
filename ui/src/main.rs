@@ -90,7 +90,7 @@ fn file_icon_category(path: &Path) -> &'static str {
 }
 
 fn plural(count: usize, one: &str) -> String {
-    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+    format!("{} {one}{}", grouped(&count.to_string()), if count == 1 { "" } else { "s" })
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -601,7 +601,6 @@ fn main() -> VelocityResult<()> {
     let workspace_settings = workspace_settings.or_else(|| std::env::var_os("VELOCITY_WORKSPACE_FILE").map(PathBuf::from));
     ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
-    browser.record_archive_extractions();
     let indexed_workspace = browser.clone();
     let weak = ui.as_weak();
     let follow_windows = config.ui.theme == "system";
@@ -1435,7 +1434,7 @@ fn main() -> VelocityResult<()> {
                     return;
                 }
                 if !parent && !directory && archives::opens(&path) {
-                    archives::open(path, ui.get_dark());
+                    archives::open(path, None);
                     return;
                 }
                 let target = if parent {
@@ -1610,7 +1609,7 @@ fn main() -> VelocityResult<()> {
     browser.resume(&ui, !opened_folder);
     window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     if let Some(archive) = opened_archive {
-        archives::open(archive, ui.get_dark());
+        archives::open(archive, None);
     }
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance

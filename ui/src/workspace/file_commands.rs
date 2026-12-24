@@ -85,6 +85,9 @@ impl Browser {
             ui.set_action_notice("A file operation is still running".into());
             return;
         }
+        if self.archive_command(ui, command) {
+            return;
+        }
         match command {
             FileCommand::Copy => ui.invoke_copy_files(),
             FileCommand::Cut => self.place_on_clipboard(ui, true),
@@ -197,7 +200,7 @@ impl Browser {
     }
 
     fn begin_rename(&self, ui: &WorkspaceWindow) {
-        let paths = self.selected_files();
+        let paths = self.archive_here().map_or_else(|| self.selected_files(), |here| here.chosen);
         let (cursor, folder) = {
             let state = self.state.lock().unwrap();
             let pane = state.active().map(|tab| tab.active());
@@ -235,6 +238,9 @@ impl Browser {
         let name = ui.get_rename_text().trim().to_owned();
         if name.is_empty() || path.file_name().is_some_and(|old| old == name.as_str()) {
             return;
+        }
+        if self.archive_here().is_some_and(|here| path.starts_with(&here.path)) {
+            return self.rename_inside(ui, &path, &name);
         }
         let state = self.state.clone();
         self.single_job(ui, "Renaming item…", move |cancel| {

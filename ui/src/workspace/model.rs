@@ -16,8 +16,10 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
+use super::archive::{Lock, Summary};
+
 /// More rows than this are cut off, and the pane says so.
-const MAX_ITEMS: usize = 100_000;
+pub(super) const MAX_ITEMS: usize = 100_000;
 /// A filter over subfolders stops looking after this many items.
 const MAX_SCAN: usize = 500_000;
 
@@ -36,6 +38,8 @@ pub(super) enum Location {
     Computer,
     Namespace { name: String, address: String },
     Tag { id: u32, name: String },
+    /// A folder inside an archive. `inside` goes on through archives in the archive.
+    Archive { path: PathBuf, inside: String },
 }
 
 impl Location {
@@ -45,7 +49,14 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } => None,
+            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } | Self::Archive { .. } => None,
+        }
+    }
+
+    pub fn archive(&self) -> Option<(&Path, &str)> {
+        match self {
+            Self::Archive { path, inside } => Some((path, inside)),
+            _ => None,
         }
     }
 }
@@ -87,6 +98,21 @@ pub(super) enum SortBy {
     Modified,
     Size,
     Type,
+    /// These two only exist in archives.
+    Packed,
+    Saved,
+}
+
+impl SortBy {
+    const ALL: [Self; 6] = [Self::Name, Self::Modified, Self::Size, Self::Type, Self::Packed, Self::Saved];
+
+    pub fn number(self) -> i32 {
+        self as i32
+    }
+
+    pub fn from_number(number: i32) -> Self {
+        Self::ALL.into_iter().find(|sort| sort.number() == number).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -134,12 +160,24 @@ pub(super) struct Entry {
     pub shell: bool,
     pub modified: Option<u64>,
     pub size: Option<u64>,
+    /// What it takes in its archive.
+    pub packed: Option<u64>,
 }
 
+impl Entry {
+    /// How much smaller an archive made it, in percent.
+    pub fn saved(&self) -> Option<u64> {
+        let (size, packed) = self.size.zip(self.packed)?;
+        (size > 0).then(|| (u128::from(size.saturating_sub(packed)) * 100 / u128::from(size)) as u64)
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Listing {
     pub entries: Vec<Entry>,
     pub partial: bool,
     pub siblings: Vec<Entry>,
+    pub archive: Option<Summary>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -202,6 +240,11 @@ pub(super) struct Pane {
     pub siblings: Vec<Entry>,
     pub partial: bool,
     pub problem: String,
+    /// What is known about the archive that this pane shows.
+    pub archive: Option<Summary>,
+    pub lock: Option<Lock>,
+    /// The order of the folders around the open archive.
+    outside: Option<(SortBy, bool)>,
     anchor: Option<PathBuf>,
     // Set when a file operation left new items here. True starts renaming the first one.
     pub arrival: Option<bool>,
@@ -223,6 +266,9 @@ impl Pane {
             siblings: vec![],
             partial: false,
             problem: String::new(),
+            archive: None,
+            lock: None,
+            outside: None,
             anchor: None,
             arrival: None,
         }
@@ -276,7 +322,7 @@ impl Pane {
 
     pub fn filter(&mut self, query: String, recursive: bool) -> bool {
         let view = self.view();
-        let recursive = recursive && view.location.path().is_some();
+        let recursive = recursive && (view.location.path().is_some() || view.location.archive().is_some());
         if query.is_empty() && !recursive {
             return self.clear_filter();
         }
@@ -424,8 +470,8 @@ impl Pane {
         )
     }
 
-    /// Selected items of the Recycle Bin.
-    pub fn chosen_deleted(&self) -> Vec<PathBuf> {
+    /// Selected items that are no files on a drive, such as those in the Recycle Bin or an archive.
+    pub fn chosen_items(&self) -> Vec<PathBuf> {
         let listed: HashSet<_> = self.entries.iter().map(|entry| entry.path.as_path()).collect();
         let cursor = self.selected().map(|index| self.entries[index].path.as_path());
         self.view().marks.paths(|path| listed.contains(path), cursor)
@@ -528,6 +574,24 @@ impl Pane {
         if !preserve {
             self.entries.clear();
             self.siblings.clear();
+            self.archive = None;
+        }
+        self.lock = None;
+        if self.view().location.archive().is_some() {
+            if self.outside.is_none() {
+                self.outside = Some((self.layout.sort, self.descending));
+                // Dates in an archive are often old or missing.
+                if self.layout.sort == SortBy::Modified {
+                    (self.layout.sort, self.descending) = (SortBy::Name, false);
+                }
+            }
+        } else {
+            if let Some((sort, descending)) = self.outside.take() {
+                (self.layout.sort, self.descending) = (sort, descending);
+            }
+            if matches!(self.layout.sort, SortBy::Packed | SortBy::Saved) {
+                self.layout.sort = SortBy::Size;
+            }
         }
         self.problem.clear();
         self.partial = false;
@@ -590,12 +654,14 @@ impl Tab {
 
 impl TabSnapshot {
     pub fn at(location: Location) -> Self {
+        // Names say more than dates in an archive.
+        let (sort, descending) = if location.archive().is_some() { (SortBy::Name, false) } else { (SortBy::Modified, true) };
         Self {
             panes: vec![PaneSnapshot {
                 history: vec![Visit::new(location)],
                 current: 0,
-                descending: true,
-                layout: ViewSettings { sort: SortBy::Modified, ..ViewSettings::default() },
+                descending,
+                layout: ViewSettings { sort, ..ViewSettings::default() },
             }],
             split: false,
             active: 0,
@@ -615,6 +681,12 @@ impl Workspace {
     fn id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// Every archive that a tab shows or can go back to.
+    pub fn archives(&self) -> impl Iterator<Item = &Path> {
+        let panes = self.tabs.iter().flat_map(|tab| &tab.panes);
+        panes.flat_map(|pane| &pane.history).filter_map(|visit| Some(visit.location.archive()?.0))
     }
 
     pub fn close_all(&mut self) {
@@ -741,12 +813,21 @@ impl Workspace {
                 pane.entries = listing.entries;
                 pane.siblings = listing.siblings;
                 pane.partial = listing.partial;
+                pane.archive = listing.archive;
                 // An item that has left the folder must not stay in a hidden selection.
                 let listed: HashSet<_> =
                     pane.entries.iter().map(|entry| entry.path.as_path()).collect();
                 pane.history[pane.current]
                     .marks
                     .retain(|path| listed.contains(path));
+            }
+            Err(error) if pane.view().location.archive().is_some() => {
+                pane.entries.clear();
+                pane.archive = None;
+                match super::archive::locked(&error) {
+                    Some(lead) => pane.lock = Some(Lock::new(lead)),
+                    None => pane.problem = super::archive::trouble(&error),
+                }
             }
             Err(error) => {
                 pane.problem = match error.kind() {
@@ -765,11 +846,7 @@ mod tests {
     use super::*;
 
     fn empty() -> io::Result<Listing> {
-        Ok(Listing {
-            entries: Vec::new(),
-            partial: false,
-            siblings: Vec::new(),
-        })
+        Ok(Listing::default())
     }
 
     fn read_active(workspace: &mut Workspace) -> ReadRequest {
@@ -911,6 +988,9 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     if request.view.location.is_bin() {
         return super::recycle_bin::list(request);
     }
+    if let Location::Archive { path, inside } = &request.view.location {
+        return super::archive::list(request, path, inside);
+    }
     if let Location::Tag { id, .. } = &request.view.location {
         return super::tags::list(request, *id);
     }
@@ -1038,6 +1118,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
         entries,
         partial,
         siblings,
+        archive: None,
     })
 }
 
@@ -1103,7 +1184,7 @@ pub(super) fn indexed(results: SearchResults, descending: bool, layout: &ViewSet
     Listing {
         entries,
         partial: results.partial,
-        siblings: vec![],
+        ..Listing::default()
     }
 }
 
@@ -1135,6 +1216,8 @@ pub(super) fn entry(
         name: name.into(),
         folder,
         size: size.map(format_bytes).unwrap_or_default().into(),
+        packed: "".into(),
+        saved: "".into(),
         modified: modified.map(format_timestamp).unwrap_or_default().into(),
         parent: if show_parent {
             path.parent()
@@ -1151,6 +1234,7 @@ pub(super) fn entry(
         row,
         size,
         modified,
+        packed: None,
         shell: false,
     }
 }
@@ -1167,6 +1251,8 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
         let (number, text) = match layout.sort {
             SortBy::Modified => (entry.modified, name.clone()),
             SortBy::Size => (entry.size, name.clone()),
+            SortBy::Packed => (entry.packed, name.clone()),
+            SortBy::Saved => (entry.saved(), name.clone()),
             SortBy::Type => (None, kind),
             SortBy::Name => (None, name.clone()),
         };

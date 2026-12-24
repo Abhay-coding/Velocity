@@ -790,30 +790,144 @@ impl Tour<'_> {
         on_ui(self.ui, |ui| ui.set_dark(true)).await?;
         on_ui(self.ui, |ui| ui.global::<FileDesk>().set_transfers_open(false)).await?;
 
-        // The archive window starts the same job in the main window.
-        let window = on_ui(self.ui, |ui| {
-            let window = crate::archives::acceptance_window();
-            window.upgrade().unwrap().set_dark(true);
-            ui.invoke_open_row(ui.get_first().rows.iter().position(|row| row.name == "Summer trip.zip").unwrap() as i32);
-            window
+        // The archive opens in the same pane, like a folder.
+        self.inside("Summer trip.zip", &["Hotel", "Beach.txt"]).await?;
+        self.pick("Hotel").await?;
+        self.shot("archive-tab").await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("archive-tab-light").await?;
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
+        self.inside("Hotel", &["Booking.txt", "Map.txt"]).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_file_command(FileCommand::SelectAll);
+            ui.invoke_prepare_context(0);
         })
         .await?;
-        let until_listed = Instant::now();
-        while !on_ui(&window, |ui| ui.get_browsing() && !ui.get_busy() && ui.get_rows().row_count() == 2).await? {
-            ensure(until_listed.elapsed() < Duration::from_secs(12), "The archive window did not open")?;
-            sleep(Duration::from_millis(30)).await;
-        }
-        let path = self.shots.join("archive-window.png");
-        sleep(Duration::from_millis(400)).await;
-        on_ui(&window, move |ui| {
-            if let Ok(picture) = ui.window().take_snapshot() {
-                let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
+        self.shot("archive-tab-chosen").await?;
+
+        // Files from a folder can be dropped into the archive, and its files into a folder.
+        let away = self.root.join("Unpacked");
+        std::fs::create_dir_all(away.join("Here"))?;
+        std::fs::write(away.join("Ticket.txt"), "seat 12")?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_toggle_split();
+            ui.invoke_activate_pane(1);
+        })
+        .await?;
+        self.go(away.clone()).await?;
+        self.shot("archive-split").await?;
+        let hint = self.drag(vec![away.join("Ticket.txt")], true, (2, 0, -1), "archive-drop", true).await?;
+        ensure(hint == "Add Ticket.txt to Hotel", &hint)?;
+        self.listed(&["Booking.txt", "Map.txt", "Ticket.txt"]).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_activate_pane(0);
+            ui.invoke_file_command(FileCommand::SelectAll);
+        })
+        .await?;
+        let archive = folder.join("Summer trip.zip");
+        on_ui(self.ui, |ui| rehearse::take_from_archive(&ui)).await?;
+        let hint = self.drag(vec![archive], true, (1, 1, 0), "archive-drag-out", true).await?;
+        ensure(hint == "Copy 3 items to Here", &hint)?;
+        until("the dragged files", || names(&away.join("Here")) == ["Booking.txt", "Map.txt", "Ticket.txt"]).await?;
+        on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+
+        // File Explorer gets the real files, unpacked as they are released.
+        on_ui(self.ui, |ui| ui.invoke_go_up()).await?;
+        self.listed(&["Hotel", "Beach.txt"]).await?;
+        let outside = self.root.join("Outside");
+        std::fs::create_dir_all(&outside)?;
+        let folder_of_explorer = outside.clone();
+        on_ui(self.ui, move |ui| {
+            ui.invoke_file_command(FileCommand::SelectAll);
+            rehearse::drag_outside(&ui, folder_of_explorer);
+        })
+        .await?;
+        until("the files in File Explorer", || {
+            names(&outside) == ["Beach.txt", "Hotel"]
+                && std::fs::read(outside.join("Hotel/Ticket.txt")).is_ok_and(|text| text == b"seat 12")
+                && std::fs::read(outside.join("Beach.txt")).is_ok_and(|text| text == [b'a'; 500])
+        })
+        .await?;
+
+        // A locked archive with hidden names.
+        let secret = crate::archives::Secret::new("Sun flower 7");
+        crate::archives::pack::tour(&folder, "Hotel plans", &away.join("Ticket.txt"), secret).map_err(|error| failure(&error.to_string()))?;
+        self.go(folder.clone()).await?;
+        self.pick("Hotel plans.7z").await?;
+        on_ui(self.ui, |ui| ui.invoke_open_row(ui.get_first().selected)).await?;
+        ui_wait(self.ui, "the password question", |ui| ui.get_first().archive.lock == 1).await?;
+        self.shot("archive-locked").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_archive_unlock(0, "moon".into())).await?;
+        ui_wait(self.ui, "the wrong password", |ui| ui.get_first().archive.lock == 3).await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("archive-locked-wrong-light").await?;
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.global::<FileDesk>().invoke_archive_unlock(0, "Sun flower 7".into());
+        })
+        .await?;
+        self.listed(&["Ticket.txt"]).await?;
+        self.crowd(&folder).await
+    }
+
+    /// 100,000 files open quickly and scroll as smoothly as a small folder.
+    async fn crowd(&self, folder: &Path) -> VelocityResult<()> {
+        for (name, count) in [("Handful.zip", 60), ("Crowd.zip", 100_000)] {
+            let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(std::fs::File::create(folder.join(name))?));
+            for number in 0..count {
+                let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+                zip.start_file(format!("Photo {number:06}.jpg"), options).map_err(|error| failure(&error.to_string()))?;
             }
-            ui.invoke_unpack(false);
+            zip.finish().map_err(|error| failure(&error.to_string()))?;
+        }
+        // A few frames at a time, so the window stays awake.
+        let frames = async |rows: i32| -> VelocityResult<(Duration, Duration)> {
+            let mut times = Vec::new();
+            for part in 0..8 {
+                times.extend(
+                    on_ui(self.ui, move |ui| {
+                        (0..5)
+                            .map(|step| {
+                                let frame = Instant::now();
+                                ui.invoke_reveal_row(0, ((part * 5 + step) * 2477) % rows);
+                                let _ = ui.window().take_snapshot();
+                                frame.elapsed()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await?,
+                );
+            }
+            times.sort();
+            Ok((times[times.len() / 2], times[times.len() - 1]))
+        };
+        self.go(folder.join("Handful.zip")).await?;
+        ui_wait(self.ui, "60 files", |ui| ui.get_first().rows.row_count() == 60).await?;
+        let small = frames(60).await?;
+        let started = Instant::now();
+        self.go(folder.join("Crowd.zip")).await?;
+        ui_wait(self.ui, "100,000 files", |ui| ui.get_first().rows.row_count() == 100_000).await?;
+        let opened = started.elapsed();
+        let large = frames(100_000).await?;
+        self.shot("archive-crowd").await?;
+        println!("100,000 files opened in {opened:?}. A drawn frame takes {:?} usually and {:?} at most, against {:?} and {:?} with 60 files", large.0, large.1, small.0, small.1);
+        ensure(large.0 < small.0 * 3 / 2, "Scrolling a large archive is slow")?;
+        self.go(folder.to_owned()).await
+    }
+
+    async fn listed(&self, wanted: &'static [&'static str]) -> VelocityResult<()> {
+        ui_wait(self.ui, &format!("{wanted:?}"), move |ui| {
+            let pane = ui.get_first();
+            !pane.loading && pane.rows.iter().map(|row| row.name).eq(wanted.iter().map(|name| slint::SharedString::from(*name)))
         })
-        .await?;
-        self.job("the question from the archive window", 4, "").await?;
-        ensure(on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers_open()).await?, "The transfers stayed closed")
+        .await
+    }
+
+    /// Opens a row of the first pane and waits for what lies in it.
+    async fn inside(&self, name: &str, wanted: &'static [&'static str]) -> VelocityResult<()> {
+        self.pick(name).await?;
+        on_ui(self.ui, |ui| ui.invoke_open_row(ui.get_first().selected)).await?;
+        self.listed(wanted).await
     }
 
     /// Only looks at the sheet. Turning the menu on would change File Explorer on this PC.
@@ -909,88 +1023,41 @@ impl Tour<'_> {
         self.go(folder.clone()).await?;
 
         // Changes inside the open ZIP.
-        let window = on_ui(self.ui, |ui| {
-            let window = crate::archives::acceptance_window();
-            window.upgrade().unwrap().set_dark(true);
-            ui.invoke_open_row(ui.get_first().rows.iter().position(|row| row.name == "velocity-tour trip.zip").unwrap() as i32);
-            window
-        })
-        .await?;
-        let names = |wanted: &'static [&'static str]| {
-            let window = window.clone();
-            async move {
-                let started = Instant::now();
-                loop {
-                    let (busy, found, status) = on_ui(&window, |ui| {
-                        (ui.get_busy(), ui.get_rows().iter().map(|row| row.name.to_string()).collect::<Vec<_>>(), ui.get_status().to_string())
-                    })
-                    .await?;
-                    if !busy && found == wanted {
-                        return Ok::<_, velocity_core::VelocityError>(status);
-                    }
-                    ensure(started.elapsed() < Duration::from_secs(12), &format!("The archive shows {found:?} · {status}"))?;
-                    sleep(Duration::from_millis(30)).await;
-                }
-            }
+        self.inside("velocity-tour trip.zip", &["velocity-tour trip"]).await?;
+        self.inside("velocity-tour trip", &["Hotel", "Beach.txt"]).await?;
+        let rename = |name: &'static str| {
+            on_ui(self.ui, move |ui| {
+                ui.set_rename_text(name.into());
+                ui.invoke_finish_rename(true);
+                ui.get_action_notice().to_string()
+            })
         };
-        let picture = |name: &str| {
-            let (path, window) = (self.shots.join(format!("{name}.png")), window.clone());
-            async move {
-                sleep(Duration::from_millis(400)).await;
-                on_ui(&window, move |ui| {
-                    if let Ok(picture) = ui.window().take_snapshot() {
-                        let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
-                    }
-                })
-                .await
-            }
-        };
-        names(&["velocity-tour trip"]).await?;
-        on_ui(&window, |ui| ui.invoke_enter_row(0)).await?;
-        names(&["Hotel", "Beach.txt"]).await?;
-        sleep(Duration::from_millis(200)).await;
-        on_ui(&window, |ui| {
-            ui.set_selected(1);
-            ui.invoke_change_row(1, false);
-        })
-        .await?;
-        picture("zip-rename").await?;
-        on_ui(&window, |ui| ui.invoke_answer("a/b".into())).await?;
-        ensure(on_ui(&window, |ui| ui.get_question() == 1 && !ui.get_question_problem().is_empty()).await?, "A bad name was taken")?;
-        on_ui(&window, |ui| ui.invoke_answer("Beach day.txt".into())).await?;
-        let status = names(&["Hotel", "Beach day.txt"]).await?;
-        ensure(status.starts_with("Renamed Beach.txt to Beach day.txt"), &status)?;
+        self.pick("Beach.txt").await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        self.shot("zip-rename").await?;
+        let notice = rename("a/b").await?;
+        ensure(notice == "Windows cannot use this name", &notice)?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Rename)).await?;
+        rename("Beach day.txt").await?;
+        self.listed(&["Hotel", "Beach day.txt"]).await?;
 
         let files = [folder.join("Letter.txt"), folder.join("Budget.csv")];
-        let (dropped, path) = (files.to_vec(), self.shots.join("zip-drop.png"));
-        on_ui(&window, move |ui| {
-            rehearse::drop_on(ui.window(), &dropped, || {
-                if let Ok(picture) = ui.window().take_snapshot() {
-                    let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
-                }
-            });
-        })
-        .await?;
-        let status = names(&["Hotel", "Beach day.txt", "Budget.csv", "Letter.txt"]).await?;
-        ensure(status.starts_with("Added 2 files"), &status)?;
-        let again = vec![files[0].clone()];
-        on_ui(&window, move |ui| rehearse::drop_on(ui.window(), &again, || {})).await?;
-        ensure(on_ui(&window, |ui| ui.get_question()).await? == 3, "A taken name was not asked about")?;
-        picture("zip-name-taken").await?;
-        on_ui(&window, |ui| ui.invoke_answer("".into())).await?;
-        names(&["Hotel", "Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
-        on_ui(&window, |ui| {
-            ui.set_selected(0);
-            ui.invoke_change_row(0, true);
-        })
-        .await?;
-        picture("zip-delete").await?;
-        on_ui(&window, |ui| ui.invoke_answer("".into())).await?;
-        let status = names(&["Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
-        ensure(status.starts_with("Deleted 1 file"), &status)?;
-        on_ui(&window, |ui| ui.set_dark(false)).await?;
-        picture("zip-changed-light").await?;
-        on_ui(&window, |ui| ui.set_dark(true)).await?;
+        let hint = self.drag(files.to_vec(), false, (2, 0, -1), "zip-drop", true).await?;
+        ensure(hint == "Add 2 items to velocity-tour trip", &hint)?;
+        self.listed(&["Hotel", "Beach day.txt", "Budget.csv", "Letter.txt"]).await?;
+        self.drag(vec![files[0].clone()], false, (2, 0, -1), "", true).await?;
+        ui_wait(self.ui, "the question about the taken name", |ui| ui.global::<FileDesk>().get_question_other() == "Keep both").await?;
+        self.shot("zip-name-taken").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_answer_other()).await?;
+        self.listed(&["Hotel", "Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
+        self.pick("Hotel").await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Delete)).await?;
+        self.shot("zip-delete").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().invoke_answer(true)).await?;
+        self.listed(&["Beach day.txt", "Budget.csv", "Letter (2).txt", "Letter.txt"]).await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("zip-changed-light").await?;
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
         let backups = std::fs::read_dir(&folder)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("Velocity ZIP backup")).count();
         ensure(backups == 1, "The first version was not kept once")?;
         let left = std::fs::read_dir(&folder)?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".velocity-zip")).count();

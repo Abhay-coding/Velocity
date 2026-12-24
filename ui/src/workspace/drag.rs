@@ -1,42 +1,51 @@
 //! Windows drag and drop, between panes, tabs and places and with every other app.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
 
 use slint::{platform::WindowEvent, ComponentHandle, LogicalPosition};
 use windows::Win32::{
-    Foundation::{HWND, POINT, POINTL},
+    Foundation::{BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL, S_OK},
     System::{
         Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
         Ole::{
-            IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop, ReleaseStgMedium,
+            IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop, ReleaseStgMedium,
             RevokeDragDrop, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
             DROPEFFECT_NONE,
         },
-        SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS},
+        SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS},
     },
     UI::Shell::{
         BHID_DataObject, CLSID_DragDropHelper, Common::ITEMIDLIST, DragQueryFileW, IDropTargetHelper,
         SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName, HDROP,
     },
 };
-use windows_core::implement;
+use windows_core::{implement, HRESULT};
 
 use super::{
+    archive::{After, Here},
     queue::{Kind, Request},
     places::Destination,
     Browser,
 };
-use crate::{FileDesk, WorkspaceWindow};
+use crate::{archives::unpack::Shape, FileDesk, WorkspaceWindow};
 
 /// Files that this app is dragging right now. A drop from another app never matches.
-static LEAVING: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
+static LEAVING: Mutex<Option<Leaving>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct Leaving {
+    paths: Vec<PathBuf>,
+    /// Files in an archive only exist once they are dropped.
+    archive: Option<Here>,
+}
+
 const OPEN_TAB_AFTER: Duration = Duration::from_millis(650);
 
 thread_local! {
@@ -47,12 +56,15 @@ thread_local! {
 enum Spot {
     Folder(PathBuf),
     Bin,
+    /// A folder in an archive that can be changed.
+    Archive(PathBuf, String),
 }
 
 #[derive(Default)]
 struct Over {
     paths: Vec<PathBuf>,
     own: bool,
+    archive: Option<Here>,
     tab: Option<(i32, Instant)>,
     /// The files may disappear right after the drop.
     temporary: bool,
@@ -97,8 +109,10 @@ fn folded(path: &Path) -> String {
 /// Explorer's rules: same drive moves, another drive copies, Ctrl copies and Shift moves.
 fn choose(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], spot: &Spot, temporary: bool) -> DROPEFFECT {
     let Some(first) = paths.first() else { return DROPEFFECT_NONE };
-    let Spot::Folder(folder) = spot else {
-        return if temporary { DROPEFFECT_NONE } else { DROPEFFECT_MOVE };
+    let folder = match spot {
+        Spot::Folder(folder) => folder,
+        Spot::Bin => return if temporary { DROPEFFECT_NONE } else { DROPEFFECT_MOVE },
+        Spot::Archive(archive, _) => return if paths.contains(archive) { DROPEFFECT_NONE } else { DROPEFFECT_COPY },
     };
     let (copy, shift) = (keys.contains(MK_CONTROL), keys.contains(MK_SHIFT));
     if copy && shift {
@@ -178,7 +192,11 @@ impl Target_Impl {
         self.browser.drag_over(&ui, position, &mut over.tab);
         let spot = self.browser.drop_spot(&ui);
         let effect = spot.as_ref().map_or(DROPEFFECT_NONE, |spot| {
-            choose(keys, allowed, &over.paths, spot, over.temporary)
+            match (&over.archive, spot) {
+                (Some(_), Spot::Folder(_)) => DROPEFFECT_COPY,
+                (Some(_), _) => DROPEFFECT_NONE,
+                (None, _) => choose(keys, allowed, &over.paths, spot, over.temporary),
+            }
         });
         show_hint(&ui, &over.paths, spot.as_ref(), effect);
         (effect, spot)
@@ -207,6 +225,10 @@ fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effec
         _ => format!("{} items", paths.len()),
     };
     let hint = match (effect, spot) {
+        (DROPEFFECT_COPY, Some(Spot::Archive(archive, folder))) => {
+            let place = folder.rsplit('/').next().filter(|name| !name.is_empty()).map_or_else(|| super::folder_name(archive), str::to_owned);
+            format!("Add {what} to {place}")
+        }
         (DROPEFFECT_COPY, Some(Spot::Folder(folder))) => format!("Copy {what} to {}", super::folder_name(folder)),
         (DROPEFFECT_MOVE, Some(Spot::Folder(folder))) => format!("Move {what} to {}", super::folder_name(folder)),
         (DROPEFFECT_MOVE, Some(Spot::Bin)) => format!("Move {what} to the Recycle Bin"),
@@ -221,9 +243,12 @@ fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effec
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
         let own = LEAVING.lock().unwrap().clone();
-        let paths = own.clone().unwrap_or_else(|| data.map(dropped_files).unwrap_or_default());
-        let temporary = own.is_none() && temporary(&paths);
-        *self.over.borrow_mut() = Over { own: own.is_some(), temporary, paths, tab: None };
+        let (own, archive, paths) = match own {
+            Some(leaving) => (true, leaving.archive, leaving.paths),
+            None => (false, None, data.map(dropped_files).unwrap_or_default()),
+        };
+        let temporary = !own && temporary(&paths);
+        *self.over.borrow_mut() = Over { own, archive, temporary, paths, tab: None };
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<FileDesk>().set_dropping(true);
         }
@@ -258,13 +283,17 @@ impl IDropTarget_Impl for Target_Impl {
         if let (Some(helper), Some(data)) = (&self.helper, data) {
             let _ = unsafe { helper.Drop(data, &Self::point(point), chosen) };
         }
-        let Over { paths, own, temporary, .. } = self.over.take();
+        let Over { paths, own, archive, temporary, .. } = self.over.take();
         self.end();
         // Another app may delete its files when it hears "moved". The queue has not started yet, so never say it.
         unsafe { *effect = if chosen == DROPEFFECT_MOVE && !own { DROPEFFECT_NONE } else { chosen } };
         if let (Some(ui), Some(spot)) = (self.ui.upgrade(), spot.filter(|_| chosen != DROPEFFECT_NONE)) {
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd as _) };
-            self.browser.drop_files(&ui, paths, spot, chosen, temporary);
+            match (archive, spot) {
+                (Some(here), Spot::Folder(folder)) => self.browser.enqueue(&ui, here.request(Kind::Extract(Shape::Here), Some(folder))),
+                (Some(_), _) => {}
+                (None, spot) => self.browser.drop_files(&ui, paths, spot, chosen, temporary),
+            }
         }
         Ok(())
     }
@@ -296,73 +325,6 @@ fn register(window: &slint::Window, target: impl FnOnce(isize) -> IDropTarget) {
     }
 }
 
-/// A window that takes copies of files anywhere in it.
-#[implement(IDropTarget)]
-struct Whole {
-    hwnd: isize,
-    helper: Option<IDropTargetHelper>,
-    react: Box<dyn Fn(Drag) -> bool>,
-}
-
-pub(crate) enum Drag {
-    /// Files are above the window. The answer tells whether it can take them.
-    Over,
-    Left,
-    /// The folder keeps files of other apps that would be gone soon.
-    Dropped(std::io::Result<(Option<tempfile::TempDir>, Vec<PathBuf>)>),
-}
-
-impl IDropTarget_Impl for Whole_Impl {
-    fn DragEnter(&self, data: Option<&IDataObject>, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        unsafe { *effect = chosen };
-        if let (Some(helper), Some(data)) = (&self.helper, data) {
-            let _ = unsafe { helper.DragEnter(HWND(self.hwnd as _), data, &Target_Impl::point(point), chosen) };
-        }
-        Ok(())
-    }
-
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        unsafe { *effect = chosen };
-        if let Some(helper) = &self.helper {
-            let _ = unsafe { helper.DragOver(&Target_Impl::point(point), chosen) };
-        }
-        Ok(())
-    }
-
-    fn DragLeave(&self) -> windows_core::Result<()> {
-        if let Some(helper) = &self.helper {
-            let _ = unsafe { helper.DragLeave() };
-        }
-        (self.react)(Drag::Left);
-        Ok(())
-    }
-
-    fn Drop(&self, data: Option<&IDataObject>, _: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let chosen = if (self.react)(Drag::Over) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        unsafe { *effect = chosen };
-        if let (Some(helper), Some(data)) = (&self.helper, data) {
-            let _ = unsafe { helper.Drop(data, &Target_Impl::point(point), chosen) };
-        }
-        (self.react)(Drag::Left);
-        let own = LEAVING.lock().unwrap().clone();
-        let passing = own.is_none();
-        let paths = own.unwrap_or_else(|| data.map(dropped_files).unwrap_or_default());
-        if chosen == DROPEFFECT_COPY && !paths.is_empty() {
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd as _) };
-            let files = if passing && temporary(&paths) { keep(&paths).map(|(hold, paths)| (Some(hold), paths)) } else { Ok((None, paths)) };
-            (self.react)(Drag::Dropped(files));
-        }
-        Ok(())
-    }
-}
-
-/// Lets a window take files. It may be called again for the same window.
-pub(crate) fn accept_files(window: &slint::Window, react: impl Fn(Drag) -> bool + 'static) {
-    register(window, |hwnd| Whole { hwnd, helper: drop_helper(), react: Box::new(react) }.into());
-}
-
 impl Browser {
     /// Takes over file drops for a window once it exists.
     pub(crate) fn accept_drops(&self, ui: &WorkspaceWindow) {
@@ -376,7 +338,10 @@ impl Browser {
         ui.global::<FileDesk>().on_drag_out(move |slot, index| {
             let Some(ui) = weak.upgrade() else { return };
             let paths = this.drag_selection(&ui, slot, index);
-            begin(&ui, paths);
+            match this.archive_here() {
+                Some(here) => this.drag_from_archive(&ui, here),
+                None => begin(&ui, paths),
+            }
         });
         let (weak, this) = (ui.as_weak(), self.clone());
         ui.global::<FileDesk>().on_window_shown(move || {
@@ -435,8 +400,16 @@ impl Browser {
         let desk = ui.global::<FileDesk>();
         let (kind, slot, index) = (desk.get_drop_kind(), desk.get_drop_slot(), desk.get_drop_index());
         let state = self.state.lock().unwrap();
-        let place = |location: &super::Location| {
-            if location.is_bin() {
+        let archive = |pane: &super::Pane, tab: i32| {
+            let here = Here::of(pane, tab).filter(Here::editable)?;
+            let folder = here.folder();
+            Some(Spot::Archive(here.path, folder))
+        };
+        let place = |pane: &super::Pane, tab: i32| {
+            let location = &pane.view().location;
+            if location.archive().is_some() {
+                archive(pane, tab)
+            } else if location.is_bin() {
                 Some(Spot::Bin)
             } else {
                 location.path().map(|path| Spot::Folder(path.to_owned()))
@@ -444,15 +417,19 @@ impl Browser {
         };
         match kind {
             1 | 2 => {
-                let pane = state.active()?.panes.get(slot as usize)?;
-                let row = pane.entries.get(index as usize).filter(|entry| kind == 1 && entry.row.folder && !entry.shell);
-                if let Some(entry) = row {
+                let tab = state.active()?;
+                let pane = tab.panes.get(slot as usize)?;
+                let row = pane.entries.get(index as usize).filter(|entry| kind == 1 && entry.row.folder);
+                if let Some((entry, here)) = row.and_then(|entry| Some((entry, Here::of(pane, tab.id).filter(Here::editable)?))) {
+                    return Some(Spot::Archive(here.path.clone(), here.name(&entry.path)));
+                }
+                if let Some(entry) = row.filter(|entry| !entry.shell) {
                     return Some(Spot::Folder(entry.path.clone()));
                 }
                 desk.set_drop_kind(2);
-                place(&pane.view().location)
+                place(pane, tab.id)
             }
-            3 => place(&state.tabs.iter().find(|tab| tab.id == index)?.active().view().location),
+            3 => place(state.tabs.iter().find(|tab| tab.id == index)?.active(), index),
             4 => match &self.places.lock().unwrap().get(index as usize)?.destination {
                 Destination::Folder(path) => Some(Spot::Folder(path.clone())),
                 Destination::Shell(name) if name == super::recycle_bin::ADDRESS => Some(Spot::Bin),
@@ -475,6 +452,17 @@ impl Browser {
             (paths, None)
         };
         let (kind, folder) = match spot {
+            Spot::Archive(archive, folder) => {
+                let here = {
+                    let state = self.state.lock().unwrap();
+                    let panes = state.tabs.iter().flat_map(|tab| tab.panes.iter().map(|pane| (pane, tab.id)));
+                    panes.filter_map(|(pane, tab)| Here::of(pane, tab)).find(|here| here.path == archive && here.summary.lead.is_empty())
+                };
+                if let Some(here) = here {
+                    self.add_into(ui, here, folder, paths, hold);
+                }
+                return;
+            }
             Spot::Bin => (Kind::Recycle, None),
             Spot::Folder(folder) if effect == DROPEFFECT_MOVE => (Kind::Move, Some(folder)),
             Spot::Folder(folder) => (Kind::Copy, Some(folder)),
@@ -484,13 +472,62 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// Drags stand-ins with the right names. The real files are unpacked when they are dropped in another app.
+    fn drag_from_archive(&self, ui: &WorkspaceWindow, here: Here) {
+        if here.chosen.is_empty() || !self.unlocked(ui, &here, After::Rest) {
+            return;
+        }
+        let made = tempfile::Builder::new().prefix(crate::archives::HOLD).tempdir().and_then(|hold| {
+            let request = here.request(Kind::Extract(Shape::Here), None);
+            let places = request.pick.iter().flat_map(|pick| pick.places()).map(|(name, place)| (here.is_folder(name), hold.path().join(place)));
+            let mut paths = Vec::new();
+            for (folder, path) in places {
+                if folder {
+                    std::fs::create_dir(&path)?;
+                } else {
+                    std::fs::File::create_new(&path)?;
+                }
+                paths.push(path);
+            }
+            Ok((hold, paths))
+        });
+        let (hold, paths) = match made {
+            Ok(made) => made,
+            Err(error) => return ui.set_action_notice(format!("Could not drag these files · {error}").into()),
+        };
+        let (ask, asked) = tokio::sync::oneshot::channel::<()>();
+        let (tell, told) = mpsc::channel();
+        let supply = Supply { ask: RefCell::new(Some(ask)), told, stand_ins: paths.clone(), last: Cell::new(DROPEFFECT_NONE) };
+        let chosen = here.chosen.clone();
+        let (weak, this) = (ui.as_weak(), self.clone());
+        let job = here.clone();
+        let _ = slint::spawn_local(async move {
+            // The folder goes away with this when nothing was dropped.
+            let hold = hold;
+            let (Ok(()), Some(ui)) = (asked.await, weak.upgrade()) else { return };
+            let request = job.request(Kind::Extract(Shape::Here), Some(hold.path().to_owned()));
+            let title = format!("Drag {} out of {}", super::archive::what(&job), job.title());
+            let then = move |files: Vec<PathBuf>| {
+                let count = files.len();
+                super::archive::keep_copy(hold);
+                let _ = tell.send(count > 0);
+                if count > 0 { format!("{} dragged out", crate::plural(count, "item")) } else { "Nothing was dragged out".into() }
+            };
+            this.enqueue(&ui, Request { title: Some(title), then: Some(Box::new(then)), ..request });
+        });
+        let ui = ui.clone_strong();
+        slint::Timer::single_shot(Duration::ZERO, move || start_drag(&ui, paths, Some((Leaving { paths: chosen, archive: Some(here) }, supply))));
+    }
+}
+
 /// Starts dragging. The press is still being handled, so it ends before Windows takes the pointer.
 pub(super) fn begin(ui: &WorkspaceWindow, paths: Vec<PathBuf>) {
     let ui = ui.clone_strong();
-    slint::Timer::single_shot(Duration::ZERO, move || start_drag(&ui, paths));
+    slint::Timer::single_shot(Duration::ZERO, move || start_drag(&ui, paths, None));
 }
 
-fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>) {
+fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>, supply: Option<(Leaving, Supply)>) {
     let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerExited);
     let Some(hwnd) = crate::window_placement::window_handle(ui.window()).map(|hwnd| hwnd as isize) else { return };
     if paths.is_empty() {
@@ -501,12 +538,14 @@ fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>) {
         if leaving.is_some() {
             return;
         }
-        *leaving = Some(paths.clone());
+        *leaving = Some(supply.as_ref().map_or_else(|| Leaving { paths: paths.clone(), archive: None }, |(leaving, _)| leaving.clone()));
     }
+    let supply = supply.map(|(_, supply)| supply);
+    let passing = supply.is_some();
     let weak = ui.as_weak();
     // Windows runs its own loop until the drop. On this thread it would freeze the window below the pointer.
     std::thread::spawn(move || {
-        let result = drag(hwnd, &paths);
+        let result = drag(hwnd, &paths, supply);
         LEAVING.lock().unwrap().take();
         // The window never saw the button go up. Tell it, or the next click would be lost.
         unsafe {
@@ -516,7 +555,7 @@ fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if let Err(error) = result {
                 ui.set_action_notice(format!("Could not drag these files · {error}").into());
-            } else if ui.get_browsing() && !ui.get_renaming() && !ui.get_transfer_busy() {
+            } else if !passing && ui.get_browsing() && !ui.get_renaming() && !ui.get_transfer_busy() {
                 // Another app may have moved the files away.
                 let gone = paths.iter().take(50).any(|path| path.symlink_metadata().is_err());
                 if gone {
@@ -527,7 +566,96 @@ fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>) {
     });
 }
 
-fn drag(hwnd: isize, paths: &[PathBuf]) -> windows_core::Result<()> {
+/// Has the files of an archive unpacked when they are dropped, before the other app reads them.
+#[implement(IDropSource)]
+struct Supply {
+    ask: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
+    told: mpsc::Receiver<bool>,
+    stand_ins: Vec<PathBuf>,
+    last: Cell<DROPEFFECT>,
+}
+
+/// Velocity's own windows unpack straight into the folder below the pointer.
+fn over_own_window() -> bool {
+    #[cfg(feature = "desktop-acceptance")]
+    if rehearse::outside().is_some() {
+        return false;
+    }
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        System::Threading::GetCurrentProcessId,
+        UI::WindowsAndMessaging::{GetCursorPos, GetWindowThreadProcessId, WindowFromPoint},
+    };
+    unsafe {
+        let mut at = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut at);
+        let mut process = 0;
+        GetWindowThreadProcessId(WindowFromPoint(at), &mut process);
+        process == GetCurrentProcessId()
+    }
+}
+
+impl Supply {
+    /// Waits for the files. Escape gives up.
+    fn ready(&self) -> bool {
+        use windows_sys::Win32::UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
+            WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE},
+        };
+        let Some(ask) = self.ask.take() else { return false };
+        for path in &self.stand_ins {
+            let gone = if path.is_dir() { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
+            if gone.is_err() {
+                return false;
+            }
+        }
+        if ask.send(()).is_err() {
+            return false;
+        }
+        loop {
+            match self.told.recv_timeout(Duration::from_millis(15)) {
+                Ok(ready) => return ready,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            unsafe {
+                if GetAsyncKeyState(i32::from(VK_ESCAPE)) < 0 {
+                    return false;
+                }
+                // Windows sends messages to this thread while it holds the pointer.
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+}
+
+impl IDropSource_Impl for Supply_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.contains(MK_LBUTTON) || keys.contains(MK_RBUTTON) {
+            return S_OK;
+        }
+        if over_own_window() {
+            return DRAGDROP_S_DROP;
+        }
+        if self.last.get() == DROPEFFECT_NONE || !self.ready() {
+            return DRAGDROP_S_CANCEL;
+        }
+        DRAGDROP_S_DROP
+    }
+
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        self.last.set(effect);
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+fn drag(hwnd: isize, paths: &[PathBuf], supply: Option<Supply>) -> windows_core::Result<()> {
     use windows_sys::Win32::{
         System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
@@ -544,6 +672,10 @@ fn drag(hwnd: isize, paths: &[PathBuf]) -> windows_core::Result<()> {
     }
     let _ole = Ole;
     let data = data_object(paths)?;
+    #[cfg(feature = "desktop-acceptance")]
+    if let Some(folder) = rehearse::outside() {
+        return rehearse::drop_in_explorer(&folder, &data, supply.unwrap());
+    }
     unsafe {
         IsGUIThread(1);
         let (own, window) = (GetCurrentThreadId(), GetWindowThreadProcessId(hwnd as _, std::ptr::null_mut()));
@@ -551,7 +683,13 @@ fn drag(hwnd: isize, paths: &[PathBuf]) -> windows_core::Result<()> {
         AttachThreadInput(own, window, 1);
         let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 { VK_LBUTTON } else { VK_RBUTTON };
         let result = if GetAsyncKeyState(i32::from(button)) < 0 {
-            SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).map(drop)
+            match supply {
+                Some(supply) => {
+                    let source: IDropSource = supply.into();
+                    SHDoDragDrop(None, &data, &source, DROPEFFECT_COPY).map(drop)
+                }
+                None => SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).map(drop),
+            }
         } else {
             Ok(())
         };
@@ -638,7 +776,18 @@ mod tests {
 pub(crate) mod rehearse {
     use super::*;
 
-    thread_local! { static DATA: RefCell<Option<IDataObject>> = RefCell::default(); }
+    thread_local! {
+        static DATA: RefCell<Option<IDataObject>> = RefCell::default();
+        static TAKEN: RefCell<Option<Here>> = RefCell::default();
+    }
+
+    /// The next own files come out of the open archive.
+    pub(crate) fn take_from_archive(ui: &WorkspaceWindow) {
+        let hwnd = crate::window_placement::window_handle(ui.window()).unwrap() as isize;
+        let target = REGISTERED.with_borrow(|known| known[&hwnd].clone());
+        let target: &Target = unsafe { windows_core::AsImpl::<Target>::as_impl(&target) };
+        TAKEN.set(target.browser.archive_here());
+    }
 
     fn with(ui: &WorkspaceWindow, x: f32, y: f32, act: impl FnOnce(&IDropTarget, POINTL)) {
         let hwnd = crate::window_placement::window_handle(ui.window()).unwrap() as isize;
@@ -649,9 +798,53 @@ pub(crate) mod rehearse {
         act(&target, POINTL { x: at.x, y: at.y });
     }
 
+    static OUTSIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    pub(super) fn outside() -> Option<PathBuf> {
+        OUTSIDE.lock().unwrap().clone()
+    }
+
+    /// Drags the selected rows into a folder of File Explorer.
+    pub(crate) fn drag_outside(ui: &WorkspaceWindow, folder: PathBuf) {
+        *OUTSIDE.lock().unwrap() = Some(folder);
+        ui.global::<FileDesk>().invoke_drag_out(0, 0);
+    }
+
+    /// Explorer's own handler for this folder gets the files, exactly as if they were released over it.
+    pub(super) fn drop_in_explorer(folder: &Path, data: &IDataObject, supply: Supply) -> windows_core::Result<()> {
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
+        let source: IDropSource = supply.into();
+        unsafe {
+            let item: IShellItem = SHCreateItemFromParsingName(&windows_core::HSTRING::from(folder), None)?;
+            let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject)?;
+            let (at, mut effect) = (POINTL::default(), DROPEFFECT_COPY);
+            target.DragEnter(data, MK_LBUTTON, at, &mut effect)?;
+            let _ = source.GiveFeedback(effect);
+            if source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)) == DRAGDROP_S_DROP {
+                effect = DROPEFFECT_COPY;
+                target.Drop(data, MODIFIERKEYS_FLAGS(0), at, &mut effect)?;
+            } else {
+                target.DragLeave()?;
+            }
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        OUTSIDE.lock().unwrap().take();
+        Ok(())
+    }
+
     pub(crate) fn enter(ui: &WorkspaceWindow, paths: Vec<PathBuf>, own: bool) {
         let data = data_object(&paths).unwrap();
-        *LEAVING.lock().unwrap() = own.then_some(paths);
+        let archive = TAKEN.take();
+        let paths = archive.as_ref().map_or(paths, |here| here.chosen.clone());
+        *LEAVING.lock().unwrap() = own.then_some(Leaving { paths, archive });
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
         with(ui, 1., 1., |target, at| unsafe { target.DragEnter(&data, MODIFIERKEYS_FLAGS(0), at, &mut effect) }.unwrap());
         LEAVING.lock().unwrap().take();
@@ -671,19 +864,6 @@ pub(crate) mod rehearse {
 
     pub(crate) fn leave(ui: &WorkspaceWindow) {
         with(ui, 1., 1., |target, _| unsafe { target.DragLeave() }.unwrap());
-    }
-
-    /// Files of another app fall into the middle of any window that takes them.
-    pub(crate) fn drop_on(window: &slint::Window, paths: &[PathBuf], look: impl FnOnce()) {
-        let data = data_object(paths).unwrap();
-        let hwnd = crate::window_placement::window_handle(window).unwrap() as isize;
-        let target = REGISTERED.with_borrow(|known| known[&hwnd].clone());
-        let (at, keys) = (POINTL { x: 0, y: 0 }, MODIFIERKEYS_FLAGS(0));
-        let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-        unsafe { target.DragEnter(&data, keys, at, &mut effect) }.unwrap();
-        assert!(effect == DROPEFFECT_COPY);
-        look();
-        unsafe { target.Drop(&data, keys, at, &mut effect) }.unwrap();
     }
 
     pub(crate) fn recycle(paths: Vec<PathBuf>) {

@@ -18,6 +18,8 @@ pub(super) enum Choice {
     File(FileCommand),
     /// 0 restore, 1 delete permanently, 2 empty the Recycle Bin.
     Bin(i32),
+    /// In an archive: 0 extract, 1 extract to a folder, 2 test, 3 add files.
+    Inside(i32),
     ForgetMissing,
     Properties,
     Refresh,
@@ -93,6 +95,12 @@ impl Browser {
                     Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), files, rows));
                 return;
             }
+            if browser.in_archive() {
+                let rows = browser.archive_rows(&ui, folder);
+                browser.show_menu(&ui, &rows, 0, -1, rows.len());
+                *request.borrow_mut() = Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), vec![], rows));
+                return;
+            }
             let files = browser.selected_files();
             let (rows, submenu, main) = browser.file_rows(
                 &ui,
@@ -154,6 +162,7 @@ impl Browser {
                 Choice::File(command) => ui.invoke_file_command(command),
                 Choice::Refresh => ui.invoke_refresh(),
                 Choice::Bin(action) => browser.bin_action(&ui, action),
+                Choice::Inside(action) => browser.run_inside(&ui, action),
                 Choice::ForgetMissing => browser.forget_missing(&ui),
                 Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
                 _ => {}
@@ -294,6 +303,9 @@ impl Browser {
 
     /// The menu for the empty space around the files.
     fn folder_menu(&self, ui: &WorkspaceWindow) -> Vec<Row> {
+        if self.in_archive() {
+            return self.archive_folder_menu();
+        }
         if self.in_bin() {
             return vec![
                 (Choice::Bin(2), "Empty Recycle Bin", "delete", true, false),
@@ -386,6 +398,9 @@ impl Browser {
                         Choice::Refresh => self.commands.shortcut_label(Action::Refresh),
                         Choice::File(FileCommand::NewFolder) => self.commands.shortcut_label(Action::NewFolder),
                         Choice::File(FileCommand::Paste) => self.commands.shortcut_label(Action::Paste),
+                        Choice::File(FileCommand::Copy) => self.commands.shortcut_label(Action::Copy),
+                        Choice::File(FileCommand::Rename) => self.commands.shortcut_label(Action::Rename),
+                        Choice::File(FileCommand::Delete) => self.commands.shortcut_label(Action::Delete),
                         Choice::File(FileCommand::Undo) => self.commands.shortcut_label(Action::Undo),
                         Choice::File(FileCommand::SelectAll) => self.commands.shortcut_label(Action::SelectAll),
                         Choice::Command(action) => self.commands.shortcut_label(action),

@@ -15,7 +15,7 @@ use crate::{
     archives::{
         edit::{self, Change},
         pack::{self, Recipe},
-        unpack::{self, Placed, Shape, Switches, Unpacked},
+        unpack::{self, Pick, Placed, Shape, Switches, Unpacked},
         Secret,
     },
     file_jobs::{self, Conflict, Problem, Progress, Question, Receipt, Transfer, TransferControl},
@@ -95,11 +95,21 @@ pub(super) struct Request {
     /// A password that is already known for these archives.
     pub secret: Secret,
     pub task: Option<Task>,
+    /// Only these parts of the archive are unpacked.
+    pub pick: Option<Arc<Pick>>,
+    /// Something that must outlive the job, such as the copy of an archive that lies in another one.
+    pub keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pub title: Option<String>,
+    pub then: Option<Then>,
 }
+
+/// Gets the unpacked files of a job that prepares something, and returns what the user is told.
+/// Such files are temporary, so they cannot be undone or shown.
+pub(super) type Then = Box<dyn FnOnce(Vec<PathBuf>) -> String + Send>;
 
 impl Request {
     pub fn new(kind: Kind, paths: Vec<PathBuf>, folder: Option<PathBuf>) -> Self {
-        Self { kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None }
+        Self { kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None, pick: None, keep: None, title: None, then: None }
     }
 }
 
@@ -135,6 +145,12 @@ pub(super) struct Job {
     pub verify: bool,
     cut: Option<u32>,
     _hold: Option<tempfile::TempDir>,
+    _keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pick: Option<Arc<Pick>>,
+    then: Option<Then>,
+    /// Prepares files for something else instead of keeping them.
+    pub passing: bool,
+    named: bool,
     /// Unpacked archives that wait for an answer about taken names.
     unpacked: Vec<Unpacked>,
     /// Passwords that were given for this job. They go when it ends.
@@ -205,7 +221,7 @@ impl Job {
     }
 
     pub fn can_retry(&self) -> bool {
-        self.phase.finished() && (self.task.is_some() || !self.kind.packs()) && (self.left > 0 || self.problems.iter().any(|problem| problem.retry))
+        self.phase.finished() && !self.passing && (self.task.is_some() || !self.kind.packs()) && (self.left > 0 || self.problems.iter().any(|problem| problem.retry))
     }
 }
 
@@ -218,8 +234,6 @@ pub(super) struct Finished {
     pub arrived: Vec<PathBuf>,
     pub moved: Vec<(PathBuf, PathBuf)>,
     pub receipts: Vec<Receipt>,
-    /// The archive that was changed, or should have been.
-    pub changed: Option<PathBuf>,
     pub ended: bool,
 }
 
@@ -288,9 +302,11 @@ impl Queue {
         let job = Job {
             id,
             kind: request.kind,
-            title: match &request.task {
-                Some(task) => task.title(&items),
-                None => title(request.kind, &items, request.folder.as_deref()),
+            named: request.title.is_some(),
+            title: match (request.title, &request.task) {
+                (Some(title), _) => title,
+                (None, Some(task)) => task.title(&items),
+                (None, None) => title(request.kind, &items, request.folder.as_deref(), request.pick.as_deref()),
             },
             archive: items.first().filter(|_| request.kind == Kind::Change).map(|item| item.source.clone()),
             originals: None,
@@ -314,6 +330,10 @@ impl Queue {
             verify: request.verify || request.kind.packs(),
             cut: request.cut,
             _hold: request.hold,
+            _keep: request.keep,
+            pick: request.pick,
+            passing: request.then.is_some(),
+            then: request.then,
             unpacked: vec![],
             secrets: Some(request.secret).filter(|secret| !secret.is_empty()).into_iter().collect(),
             cancel: Arc::default(),
@@ -405,6 +425,7 @@ impl Queue {
             if idle {
                 job.phase = Phase::Canceled;
                 job.secrets.clear();
+                job.then = None;
                 job.reported = true;
                 let ready = !job.unpacked.is_empty();
                 job.message = if ready { "Canceled. The extracted files were removed" } else { "Canceled before it started" }.into();
@@ -495,7 +516,7 @@ impl Queue {
             )
         });
         let Some(((kind, folder, policy, verify), items, (cancel, paused, progress))) = start else {
-            return Finished { id, message: String::new(), folders: vec![], arrived: vec![], moved: vec![], receipts: vec![], changed: None, ended: false };
+            return Finished { id, message: String::new(), folders: vec![], arrived: vec![], moved: vec![], receipts: vec![], ended: false };
         };
         let problems = Mutex::new(Vec::new());
         let staging = file_jobs::Staging::default();
@@ -514,12 +535,25 @@ impl Queue {
             arrived: vec![],
             moved: vec![],
             receipts: vec![],
-            changed: None,
             ended: true,
         };
         if kind.unpacks() {
-            let switches = Switches { cancel: cancel.clone(), pause: paused.clone(), progress: progress.clone(), ..Switches::default() };
+            let only = self.edit(id, |job| job.pick.clone()).flatten();
+            let switches = Switches { cancel: cancel.clone(), pause: paused.clone(), progress: progress.clone(), only, ..Switches::default() };
             self.unpack(id, kind, items, folder.as_deref(), policy, &control, &switches, &problems, &mut outcome);
+            let then = self.edit(id, |job| job.then.take_if(|_| outcome.ended)).flatten();
+            if let Some(then) = then {
+                outcome.receipts.clear();
+                outcome.folders.clear();
+                let files = std::mem::take(&mut outcome.arrived);
+                if !cancel.load(Ordering::Acquire) {
+                    let told = then(files);
+                    outcome.message = self.edit(id, |job| {
+                        job.message = if job.phase == Phase::Done { told } else { format!("{told} · {}", job.message) };
+                        job.message.clone()
+                    }).unwrap_or_default();
+                }
+            }
             return outcome;
         }
         if kind.packs() {
@@ -656,7 +690,9 @@ impl Queue {
             .collect();
         self.edit(id, |job| {
             if job.unpacked.is_empty() && job.done == 0 {
-                job.title = title(kind, &items, folder);
+                if !job.named {
+                    job.title = title(kind, &items, folder, switches.only.as_deref());
+                }
                 job.total = items.len();
                 job.left = items.len();
             }
@@ -853,7 +889,6 @@ impl Queue {
                 Ok(message)
             }),
             (Task::Change(change), _, Some(archive)) => {
-                outcome.changed = Some(archive.clone());
                 (|| {
                     let mut switches = switches.clone();
                     if matches!(change, Change::Add { .. }) {
@@ -1052,7 +1087,7 @@ impl Task {
                 [name] => format!("Delete {} from {archive}", last(name)),
                 _ => format!("Delete {} items from {archive}", names.len()),
             },
-            Self::Originals(_) => title(Kind::Recycle, items, None),
+            Self::Originals(_) => title(Kind::Recycle, items, None, None),
         }
     }
 
@@ -1072,8 +1107,14 @@ fn what(items: &[Item]) -> String {
     }
 }
 
-fn title(kind: Kind, items: &[Item], folder: Option<&Path>) -> String {
-    let what = what(items);
+fn title(kind: Kind, items: &[Item], folder: Option<&Path>, pick: Option<&Pick>) -> String {
+    let what = match pick {
+        Some(pick) => {
+            let chosen = pick.names().next().filter(|_| pick.count() == 1).and_then(|name| name.rsplit('/').next()).map(str::to_owned);
+            format!("{} from {}", chosen.unwrap_or_else(|| format!("{} items", pick.count())), what(items))
+        }
+        None => what(items),
+    };
     let place = folder.map(|folder| folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned());
     match (kind, place) {
         (Kind::Copy, Some(place)) => format!("Copy {what} to {place}"),
@@ -1213,9 +1254,8 @@ mod tests {
             let request = Request { task: Some(Task::Change(change)), ..Request::new(Kind::Change, vec![archive.clone()], Some(folder.clone())) };
             bench.queue.add(request, bench.runtime.handle(), bench.report.clone());
         }
-        let messages: Vec<_> = (0..3).map(|_| bench.end()).map(|end| (end.changed, end.message)).collect();
-        assert!(messages.iter().all(|(path, _)| path.as_ref() == Some(&archive)));
-        let said: Vec<_> = messages.iter().map(|(_, message)| message.split(" · ").next().unwrap()).collect();
+        let messages: Vec<_> = (0..3).map(|_| bench.end().message).collect();
+        let said: Vec<_> = messages.iter().map(|message| message.split(" · ").next().unwrap()).collect();
         assert_eq!(said, ["Renamed one.txt to first.txt", "Deleted 1 file", "Added 1 file"]);
         let zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
         let mut names: Vec<_> = zip.file_names().map(|name| name.unwrap().into_owned()).collect();

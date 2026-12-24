@@ -37,7 +37,17 @@ export global FileDesk {
     // One question at a time. Nothing happens until it is answered.
     in property <string> question;
     in property <string> question-button;
+    // Another way to go on, and whether nothing can be lost.
+    in property <string> question-other;
+    in property <bool> question-mild;
     callback answer(bool);
+    callback answer-other();
+    // Pane, and: 0 extract, 1 extract to a folder, 2 test, 3 add files
+    callback archive-action(int, int);
+    callback archive-unlock(int, string);
+    callback archive-leave(int);
+    // A preview met a locked file. Tells where its archive lies in the outer one.
+    callback archive-locked(string);
     // 0 restore, 1 delete permanently, 2 empty the Recycle Bin
     callback bin-action(int);
     callback find-copies();
@@ -200,8 +210,85 @@ export component Question inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 8px; alignment: end;
-                    Button { text: "Cancel"; primary: true; init => { self.focus-button(); } clicked => { reply(false); } }
-                    Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
+                    Button { text: "Cancel"; primary: !FileDesk.question-mild; init => { if !FileDesk.question-mild { self.focus-button(); } } clicked => { reply(false); } }
+                    if FileDesk.question-other != "": Button { text: FileDesk.question-other; clicked => { FileDesk.answer-other(); closed(); } }
+                    if FileDesk.question-mild: Button { text: FileDesk.question-button; primary: true; init => { self.focus-button(); } clicked => { reply(true); } }
+                    if !FileDesk.question-mild: Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
+                }
+            }
+        }
+    }
+}
+
+// lock: 0 open, 1 needs a password, 2 checks it, 3 it was wrong
+export struct ArchiveView { shown: bool, ready: bool, summary: string, editable: bool, chosen: int, lock: int, lock-text: string }
+
+export component ArchiveBar inherits Rectangle {
+    in property <ArchiveView> view;
+    in property <int> slot;
+    property <bool> narrow: self.width < 430px * Theme.text-scale;
+    height: max(38px, 34px * Theme.text-scale) + 19px * Theme.text-scale;
+    accessible-role: groupbox; accessible-label: "Archive, " + view.summary;
+    VerticalLayout {
+        padding: 5px; padding-left: 9px; padding-right: 9px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            Button {
+                text: view.chosen == 0 ? "Extract all" : view.chosen == 1 ? "Extract selected" : "Extract " + view.chosen + " selected";
+                accessible-name: self.text + " beside the archive";
+                primary: true; compact: true; glyph: FileIcon.path("extract"); enabled: view.ready;
+                clicked => { FileDesk.archive-action(slot, 0); }
+            }
+            Button {
+                text: "Extract to…"; accessible-name: "Extract to a folder of your choice"; compact: true; enabled: view.ready;
+                clicked => { FileDesk.archive-action(slot, 1); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if view.editable: Button {
+                text: "Add file…"; accessible-name: "Add a file to this folder of the archive"; compact: true; quiet: true; hide-caption: narrow;
+                glyph: "M 8 3 V 13 M 3 8 H 13"; clicked => { FileDesk.archive-action(slot, 3); }
+            }
+            Button {
+                text: "Test"; accessible-name: "Test the archive for damage"; compact: true; quiet: true; hide-caption: narrow; enabled: view.ready;
+                glyph: FileIcon.path("check"); clicked => { FileDesk.archive-action(slot, 2); }
+            }
+        }
+        Text {
+            height: 15px * Theme.text-scale; text: view.ready ? view.summary : view.lock > 0 ? "Locked" : "Reading the archive…";
+            color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+// Covers only the pane whose archive is locked.
+export component ArchiveLock inherits Rectangle {
+    in property <ArchiveView> view;
+    in property <int> slot;
+    background: Theme.surface;
+    TouchArea { }
+    property <bool> wrong: view.lock == 3;
+    changed wrong => { if wrong { entry.focus-field(); } }
+    function send() { if entry.text != "" && view.lock != 2 { FileDesk.archive-unlock(slot, entry.text); } }
+    FocusScope {
+        key-pressed(event) => { if event.text == Key.Escape { FileDesk.archive-leave(slot); return accept; } return reject; }
+        Rectangle {
+            width: min(parent.width - 24px, 370px * Theme.text-scale); height: card.preferred-height;
+            background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line;
+            accessible-role: groupbox; accessible-label: "Archive password";
+            card := VerticalLayout {
+                width: parent.width; padding: 18px; spacing: 11px;
+                Text { text: "This archive is locked"; color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 600; overflow: elide; }
+                Text {
+                    text: view.lock == 3 ? "That password is not right. Try again." : view.lock-text;
+                    color: view.lock == 3 ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+                    accessible-live-region: assertive;
+                }
+                entry := PasswordField { hint: "Archive password"; init => { self.focus-field(); } accepted => { send(); } }
+                HorizontalLayout {
+                    spacing: 7px; alignment: end;
+                    Button { text: "Cancel"; clicked => { FileDesk.archive-leave(slot); } }
+                    Button { text: view.lock == 2 ? "Checking…" : "Unlock"; primary: true; enabled: entry.text != "" && view.lock != 2; clicked => { send(); } }
                 }
             }
         }

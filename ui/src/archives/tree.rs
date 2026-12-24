@@ -198,6 +198,7 @@ impl Spot {
     }
 
     /// The place of a node, seen from the outer archive.
+    #[cfg(test)]
     pub fn place(&self, node: usize) -> String {
         join(&self.lead, &self.opened.name(node))
     }

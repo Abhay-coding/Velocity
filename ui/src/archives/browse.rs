@@ -1,21 +1,20 @@
-//! What the archive window needs: the list of files, a preview and single files.
+//! What an archive holds, and single files out of it.
 use std::{
-    fs::{File, Metadata, OpenOptions},
+    fs::{File, Metadata},
     io::{self, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_ATTRIBUTE_REPARSE_POINT,
 };
 
 use super::{
@@ -27,7 +26,6 @@ const UNAVAILABLE: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_OFFLINE
     | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     | FILE_ATTRIBUTE_RECALL_ON_OPEN;
-const MAX_PREVIEW: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Member {
@@ -185,29 +183,6 @@ fn copy_member(archive: &Archive, member: &Member, switches: &Switches, limit: u
     Ok(())
 }
 
-#[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Shared {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(super) fn preview(archive: &Archive, member: &Member, switches: &Switches) -> Result<crate::preview::Loaded> {
-    anyhow::ensure!(member.size.is_none_or(|size| size <= MAX_PREVIEW), TOO_LONG);
-    // Files late in a large archive can need everything before them.
-    let switches = Switches { until: Some(Instant::now() + Duration::from_secs(20)), ..switches.clone() };
-    let bytes = Shared::default();
-    copy_member(archive, member, &switches, MAX_PREVIEW, bytes.clone())?;
-    let bytes = std::mem::take(&mut *bytes.0.lock().unwrap());
-    Ok(crate::preview::archive_member(&member.name, &bytes, &switches.cancel))
-}
-
 /// Unpacks one file into a new, empty folder.
 pub(super) fn take(archive: &Archive, member: &Member, switches: &Switches, folder: &Path, most: u64) -> Result<PathBuf> {
     let path = folder.join(member.name.rsplit('/').next().unwrap_or_default());
@@ -218,70 +193,4 @@ pub(super) fn take(archive: &Archive, member: &Member, switches: &Switches, fold
         let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(time));
     }
     Ok(path)
-}
-
-/// Hold each ancestor open without delete sharing until the result is published.
-fn lock_destination(path: &Path) -> Result<Vec<File>> {
-    anyhow::ensure!(path.is_absolute(), "Choose an absolute destination");
-    let mut ancestors = path
-        .ancestors()
-        .filter(|part| part.has_root())
-        .collect::<Vec<_>>();
-    ancestors.reverse();
-    ancestors
-        .into_iter()
-        .map(|part| {
-            let dir = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(part)
-                .with_context(|| format!("Could not open {}", part.display()))?;
-            let metadata = dir.metadata()?;
-            anyhow::ensure!(
-                metadata.is_dir() && available(&metadata),
-                "Destination contains a link or an unavailable folder"
-            );
-            Ok(dir)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-pub(super) fn extract(
-    archive: &Archive,
-    member: &Member,
-    switches: &Switches,
-    destination: &Path,
-) -> Result<PathBuf> {
-    extract_with_receipt(archive, member, switches, destination, None).map(|(path, _)| path)
-}
-
-pub(super) fn extract_with_receipt(
-    archive: &Archive,
-    member: &Member,
-    switches: &Switches,
-    destination: &Path,
-    expected: Option<crate::file_jobs::Identity>,
-) -> Result<(PathBuf, Option<crate::file_jobs::Receipt>)> {
-    anyhow::ensure!(safe_name(&member.name), "Unsafe member name");
-    let basename = member.name.rsplit('/').next().unwrap();
-    let _locks = lock_destination(destination)?;
-    if let Some(expected) = expected {
-        anyhow::ensure!(
-            expected.same_object(crate::file_jobs::file_identity(destination)?),
-            "The workspace destination changed. Reopen the archive from the workspace"
-        );
-    }
-    let output = destination.join(basename);
-    let staged =
-        tempfile::NamedTempFile::new_in(destination).context("Could not stage extracted file")?;
-    copy_member(archive, member, switches, u64::MAX, staged.reopen()?).context("No file extracted")?;
-    staged.as_file().sync_all().context("No file extracted")?;
-    let receipt = crate::file_jobs::Receipt::created(output.clone(), staged.as_file()).ok();
-    staged
-        .persist_noclobber(&output)
-        .map_err(|error| error.error)
-        .context("No file extracted. Existing files are left in place")?;
-    Ok((output, receipt))
 }

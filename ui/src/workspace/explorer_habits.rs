@@ -94,9 +94,12 @@ impl Desk {
         while !done(&self.ui) {
             assert!(
                 start.elapsed() < Duration::from_secs(8),
-                "Timed out: {what}. Notice: {}. Rows: {:?}",
+                "Timed out: {what}. Notice: {}. Rows: {:?}. Jobs: {:?}. Renaming: {} {}",
                 self.ui.get_action_notice(),
-                self.names()
+                self.names(),
+                self.ui.global::<crate::FileDesk>().get_transfers().iter().map(|job| format!("{} {}", job.title, job.detail)).collect::<Vec<_>>(),
+                self.ui.get_renaming(),
+                self.ui.get_rename_text()
             );
             std::thread::sleep(Duration::from_millis(5));
             self.turn();
@@ -244,7 +247,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
         Arc::new(velocity_native::FolderProvider::new(vec![], &[]).unwrap()),
         None,
         Commands::new(None),
-        (false, 0),
+        (false, 4),
     );
     browser.wire_commands(&ui);
     window.set_size(PhysicalSize::new(1200, 760));
@@ -525,6 +528,164 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.turn();
     assert_eq!(found(&desk.ui), ["x.txt"]);
     assert_eq!(desk.ui.get_detail().name, "x.txt");
+
+    archives_feel_like_folders(&desk, &browser, root.path());
+}
+
+fn zip(path: &Path, files: &[(&str, &[u8])], password: Option<&str>) {
+    use std::io::Write;
+    let mut out = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, data) in files {
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = match password {
+            Some(password) => options.with_aes_encryption(zip::AesMode::Aes256, password),
+            None => options,
+        };
+        out.start_file(*name, options).unwrap();
+        out.write_all(data).unwrap();
+    }
+    out.finish().unwrap();
+}
+
+fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
+    let (home, away) = (root.join("home"), root.join("away"));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&away).unwrap();
+    let inner = root.join("inner.zip");
+    zip(&inner, &[("deep/note.txt", b"far down")], None);
+    let archive = home.join("trip.zip");
+    let long = b"sand and water ".repeat(4000);
+    let files: [(&str, &[u8]); 4] = [("docs/letter.txt", b"Dear reader"), ("docs/plan.txt", b"first, second"), ("inner.zip", &fs::read(inner).unwrap()), ("beach.txt", &long)];
+    zip(&archive, &files, None);
+    let ready = |ui: &WorkspaceWindow| !ui.get_first().loading && !ui.get_transfer_busy();
+    let shows = |what: &str, wanted: &[&str]| desk.until(what, |ui| ready(ui) && ui.get_first().rows.iter().map(|row| row.name.to_string()).eq(wanted.iter().map(|name| name.to_string())));
+    let select = |name: &str| {
+        let at = desk.names().iter().position(|row| row == name).unwrap();
+        desk.ui.invoke_pick_row(at as i32, false, false);
+        desk.ui.invoke_focus_list();
+        desk.turn();
+    };
+    let enter = |name: &str| {
+        select(name);
+        desk.press(&[], Key::Return);
+    };
+
+    // It opens in the same pane, with its summary and its own columns.
+    assert!(browser.open_tab(&desk.ui, home.clone(), true));
+    shows("the folder", &["trip.zip"]);
+    enter("trip.zip");
+    shows("the archive", &["docs", "beach.txt", "inner.zip"]);
+    let pane = desk.ui.get_first();
+    assert!(pane.archive.shown && pane.archive.editable && pane.archive.lock == 0);
+    assert!(pane.archive.summary.starts_with("4 files · ") && pane.archive.summary.ends_with("% saved · Not encrypted"), "{}", pane.archive.summary);
+    let beach = pane.rows.row_data(1).unwrap();
+    assert!(!beach.packed.is_empty() && beach.saved == "99%", "{} {}", beach.packed, beach.saved);
+    assert_eq!(pane.location, archive.to_string_lossy().as_ref());
+    desk.ui.invoke_change_view(1, 5);
+    desk.until("the saved space first", |ui| ready(ui) && ui.get_first().view.sort == 5 && ui.get_first().rows.row_data(1).is_some_and(|row| row.name == "beach.txt"));
+    desk.ui.invoke_change_view(1, 0);
+    shows("the names again", &["docs", "beach.txt", "inner.zip"]);
+
+    // Folders, Up, Back and typed places work as everywhere.
+    enter("docs");
+    shows("the folder inside", &["letter.txt", "plan.txt"]);
+    let crumbs: Vec<_> = desk.ui.get_crumbs().iter().map(|crumb| crumb.name.to_string()).collect();
+    assert!(crumbs.ends_with(&["home".into(), "trip.zip".into(), "docs".into()]), "{crumbs:?}");
+    desk.ui.invoke_go_up();
+    shows("up again", &["docs", "beach.txt", "inner.zip"]);
+    assert_eq!(desk.chosen(), ["docs"]);
+    desk.ui.invoke_go_up();
+    shows("out of the archive", &["trip.zip"]);
+    assert_eq!(desk.chosen(), ["trip.zip"]);
+    desk.ui.invoke_enter_address(archive.join("docs").to_string_lossy().into_owned().into());
+    shows("the typed place", &["letter.txt", "plan.txt"]);
+
+    // Copy here, paste there.
+    select("letter.txt");
+    desk.press(&[Key::Control], "a");
+    clipboard::put(&[], false).unwrap();
+    desk.press(&[Key::Control], "c");
+    desk.until("the copied files", |ui| ui.get_action_notice().contains("2 items copied"));
+    desk.open(&away);
+    desk.press(&[Key::Control], "v");
+    desk.until("the pasted files", |ui| ready(ui) && ui.get_first().rows.row_count() == 2);
+    assert_eq!(fs::read(away.join("letter.txt")).unwrap(), b"Dear reader");
+
+    // Pasting into the ZIP asks about a taken name.
+    clipboard::put(&[away.join("letter.txt")], false).unwrap();
+    desk.ui.invoke_enter_address(archive.join("docs").to_string_lossy().into_owned().into());
+    shows("the folder inside", &["letter.txt", "plan.txt"]);
+    let files = desk.ui.global::<crate::FileDesk>();
+    desk.press(&[Key::Control], "v");
+    assert_eq!(files.get_question(), "letter.txt is already in this folder of the archive.");
+    assert_eq!((files.get_question_button().as_str(), files.get_question_other().as_str()), ("Replace", "Keep both"));
+    files.invoke_answer_other();
+    shows("both files", &["letter (2).txt", "letter.txt", "plan.txt"]);
+
+    // Rename and delete, with the usual keys.
+    select("letter (2).txt");
+    desk.press(&[], Key::F2);
+    desk.until("the name field", |ui| ui.get_renaming());
+    ["n", "e", "w"].iter().for_each(|key| desk.press(&[], *key));
+    desk.press(&[], Key::Return);
+    shows("the new name", &["letter.txt", "new.txt", "plan.txt"]);
+    select("new.txt");
+    desk.press(&[], Key::Delete);
+    assert!(files.get_question().starts_with("Delete new.txt from trip.zip?"), "{}", files.get_question());
+    files.invoke_answer(true);
+    shows("the file gone", &["letter.txt", "plan.txt"]);
+
+    // An app changed an opened file.
+    enter("letter.txt");
+    let opened = || super::handed::OPENED.lock().unwrap().last().cloned();
+    desk.until("the opened file", |_| opened().is_some());
+    fs::write(opened().unwrap(), "Dear reader, a longer letter").unwrap();
+    desk.until("the offer to save it", |ui| ui.global::<crate::FileDesk>().get_question() == "letter.txt was changed. Save it back into trip.zip?");
+    files.invoke_answer(true);
+    desk.until("the saved file", |ui| ready(ui) && ui.get_first().rows.row_data(0).is_some_and(|row| row.size == "28 B"));
+    let mut zipped = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+    assert_eq!(std::io::read_to_string(zipped.by_name("docs/letter.txt").unwrap()).unwrap(), "Dear reader, a longer letter");
+
+    // An archive in the archive can be read, but not changed.
+    desk.ui.invoke_go_up();
+    shows("the top", &["docs", "beach.txt", "inner.zip"]);
+    enter("inner.zip");
+    shows("the inner archive", &["deep"]);
+    assert!(!desk.ui.get_first().archive.editable);
+    enter("deep");
+    shows("its folder", &["note.txt"]);
+    select("note.txt");
+    desk.press(&[], Key::Delete);
+    assert!(files.get_question().is_empty() && desk.ui.get_action_notice().contains("only be read"));
+    files.invoke_archive_action(0, 0);
+    desk.until("the extracted note", |_| home.join("note.txt").exists());
+
+    // A locked archive asks once.
+    let locked = home.join("locked.zip");
+    zip(&locked, &[("secret.txt", b"quiet")], Some("sun"));
+    desk.idle();
+    desk.ui.invoke_enter_address(locked.to_string_lossy().into_owned().into());
+    shows("the locked archive", &["secret.txt"]);
+    assert!(desk.ui.get_first().archive.summary.contains(" · Encrypted"));
+    files.invoke_archive_action(0, 0);
+    desk.turn();
+    assert_eq!(desk.ui.get_first().archive.lock, 1);
+    files.invoke_archive_unlock(0, "moon".into());
+    desk.until("the wrong password", |ui| ui.get_first().archive.lock == 3);
+    files.invoke_archive_unlock(0, "sun".into());
+    desk.until("the unlocked file", |_| home.join("secret.txt").exists());
+    assert_eq!(fs::read(home.join("secret.txt")).unwrap(), b"quiet");
+    desk.idle();
+
+    // Space shows a file without extracting it.
+    desk.ui.set_preview_enabled(true);
+    desk.ui.invoke_enter_address(archive.join("docs").to_string_lossy().into_owned().into());
+    shows("the folder inside", &["letter.txt", "plan.txt"]);
+    select("letter.txt");
+    desk.ui.invoke_show_quick_look(true);
+    desk.until("the preview", |ui| ui.get_preview_ready() && ui.get_preview_data().text.contains("Dear reader"));
+    desk.ui.invoke_show_quick_look(false);
+    desk.ui.set_preview_enabled(false);
 }
 
 fn search_results(folder: &Path, names: &[&str]) -> Arc<Mutex<crate::SearchState>> {

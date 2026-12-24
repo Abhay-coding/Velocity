@@ -121,54 +121,28 @@ async fn verify_extract(
                 .any(|row| row.name == "transfer-fixture.zip")
     })
     .await?;
-    let archive = on_ui(workspace, |ui| {
-        let index = ui
-            .get_first()
-            .rows
-            .iter()
-            .position(|row| row.name == "transfer-fixture.zip")
-            .unwrap();
+    on_ui(workspace, |ui| {
+        let index = ui.get_first().rows.iter().position(|row| row.name == "transfer-fixture.zip").unwrap();
         ui.invoke_open_row(index as i32);
-        crate::archives::acceptance_window()
     })
     .await?;
-    tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        loop {
-            let started = on_ui(&archive, |ui| {
-                if ui.get_busy()
-                    || ui.get_workspace_destination().is_empty()
-                    || ui.get_rows().row_count() != 1
-                {
-                    return false;
-                }
-                ui.set_selected(0);
-                ui.invoke_extract_to_workspace(0);
-                true
-            })
-            .await?;
-            if started {
-                return Ok::<_, velocity_core::VelocityError>(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(35)).await;
-        }
+    wait(workspace, "archive opened in the source pane", |ui| {
+        !ui.get_first().loading && ui.get_first().archive.ready && ui.get_first().rows.row_count() == 1
     })
-    .await
-    .map_err(|_| failure("Archive was not ready to extract into the other pane"))??;
+    .await?;
+    on_ui(workspace, |ui| {
+        ui.invoke_pick_row(0, false, false);
+        ui.invoke_file_command(crate::FileCommand::Copy);
+    })
+    .await?;
+    wait(workspace, "archive member copied", |ui| ui.get_action_notice().contains("1 item copied")).await?;
+    on_ui(workspace, |ui| {
+        ui.invoke_activate_pane(1);
+        ui.invoke_file_command(crate::FileCommand::Paste);
+    })
+    .await?;
     let output = dest.join("member.txt");
-    tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        loop {
-            if on_ui(&archive, |ui| {
-                !ui.get_busy() && ui.get_status().starts_with("Extracted one file")
-            })
-            .await?
-            {
-                return Ok::<_, velocity_core::VelocityError>(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(35)).await;
-        }
-    })
-    .await
-    .map_err(|_| failure("Archive member extraction did not complete"))??;
+    wait(workspace, "archive member pasted", |ui| !ui.get_transfer_busy() && ui.get_action_notice().starts_with("1 completed")).await?;
     if fs::read(&output)? != b"expected archive content" {
         return Err(failure("The extracted member data did not match"));
     }
@@ -180,11 +154,7 @@ async fn verify_extract(
     if output.exists() {
         return Err(failure("Undo left the extracted member in the destination"));
     }
-    on_ui(&archive, |ui| {
-        use slint::ComponentHandle;
-        let _ = ui.hide();
-    })
-    .await?;
+    on_ui(workspace, |ui| ui.invoke_activate_pane(0)).await?;
     println!("Workspace extracted the selected ZIP member into the other pane and undid it");
     Ok(())
 }

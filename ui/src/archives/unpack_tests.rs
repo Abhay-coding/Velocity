@@ -713,7 +713,7 @@ fn open_every_way(archive: &Path, source: &Tree) -> usize {
             check(&format!("{guess} {:?}", fit(&with(guess))), fit(&with(guess)) == Ok(Fit::Wrong));
         }
     }
-    // The archive window: the list, and every file by itself.
+    // The archive in a tab: the list, and every file by itself.
     check("hidden names", !hidden || super::super::browse::list(archive.to_owned(), &with("")).is_err());
     match super::super::browse::list(archive.to_owned(), &right) {
         Ok(list) => {
@@ -722,7 +722,7 @@ fn open_every_way(archive: &Path, source: &Tree) -> usize {
             check("locks", listed.iter().all(|member| member.encrypted == (locked && expected.get(&member.name).is_none_or(|data| !data.is_empty())) || member.size == Some(0)));
             for member in listed {
                 let to = tempfile::tempdir().unwrap();
-                let result = super::super::browse::extract(&list, member, &right, to.path());
+                let result = super::super::browse::take(&list, member, &right, to.path(), u64::MAX);
                 let good = result.as_ref().is_ok_and(|path| Some(&fs::read(path).unwrap()) == expected.get(&member.name));
                 check(&format!("{} alone {:?}", member.name, result.err().map(|error| format!("{error:#}"))), good);
             }

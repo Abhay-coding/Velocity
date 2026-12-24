@@ -145,7 +145,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
         })
         .collect();
     sort(&mut entries, request.descending, &request.layout);
-    Ok(Listing { entries, partial, siblings: vec![] })
+    Ok(Listing { entries, partial, ..Listing::default() })
 }
 
 fn find(bins: &[PathBuf], path: &Path) -> Result<Deleted> {
@@ -244,7 +244,7 @@ impl Browser {
             if action == 2 {
                 vec![]
             } else {
-                pane.chosen_deleted()
+                pane.chosen_items()
             }
         };
         if paths.is_empty() && action != 2 {

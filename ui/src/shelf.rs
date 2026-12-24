@@ -261,8 +261,8 @@ impl Shelf {
                     return;
                 }
                 if let Some(member) = entry.member {
-                    let _ = weak.upgrade_in_event_loop(move |ui| {
-                        crate::archives::open_member(entry.path, member, ui.get_dark())
+                    let _ = weak.upgrade_in_event_loop(move |_| {
+                        crate::archives::open(entry.path, Some(member))
                     });
                 } else if crate::workspace::open_from_worker(&entry.path).is_err() {
                     let _ = weak.upgrade_in_event_loop(|ui| {

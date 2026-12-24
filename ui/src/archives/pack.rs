@@ -222,6 +222,15 @@ pub(crate) fn plan_for(paths: &[PathBuf], switches: &Switches, problems: &mut Ve
     plan(paths, "", &|_, _| false, switches, problems)
 }
 
+/// A locked archive with hidden names, for the picture tour.
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) fn tour(folder: &Path, name: &str, file: &Path, secret: Secret) -> Result<()> {
+    let (switches, mut problems) = (Switches::default(), Vec::new());
+    let plan = plan_for(&[file.to_owned()], &switches, &mut problems)?;
+    let recipe = Recipe { name: name.into(), container: Container::SevenZip, secret, hide_names: true, ..Recipe::default() };
+    create(plan, &recipe, folder, &switches, &mut problems).map(drop)
+}
+
 /// True while the files are exactly as they were when `print` was taken.
 pub(crate) fn unchanged(paths: &[PathBuf], print: u64, switches: &Switches) -> bool {
     let mut problems = Vec::new();

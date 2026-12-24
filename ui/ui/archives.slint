@@ -1,16 +1,13 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, EntryIcon, Theme, VelocityWindow } from "theme.slint";
-import { Field, PasswordField } from "field.slint";
-import { PreviewContent, PreviewView } from "preview.slint";
 
 export struct ArchiveRow {
     name: string,
     note: string,
-    folder: bool,
 }
 
 export component ArchiveWindow inherits VelocityWindow {
-    title: "Velocity Archives";
+    title: "Velocity archive search";
     preferred-width: 880px;
     preferred-height: 590px;
     min-width: 530px;
@@ -23,60 +20,23 @@ export component ArchiveWindow inherits VelocityWindow {
     changed dark => { apply-theme(); }
 
     in property <[ArchiveRow]> rows;
-    in property <[string]> crumbs;
     in property <[string]> projects;
     in property <string> location;
-    in property <string> workspace-destination;
     in property <string> status;
     in property <bool> busy;
-    in property <bool> browsing;
-    // The names or the chosen file need a password.
-    in-out property <bool> prompt;
-    in property <bool> prompt-wrong;
-    in property <string> prompt-text;
-    in property <bool> can-use-member;
-    // Only ZIP files in one piece can be changed.
-    in property <bool> can-change;
-    in property <string> drop-hint;
-    // 0 none, 1 a new name, 2 delete, 3 names that are taken
-    in-out property <int> question;
-    in property <string> question-text;
-    in-out property <string> question-problem;
-    in property <bool> show-preview;
-    in property <bool> preview-ready;
-    in property <PreviewView> preview-data;
-    in property <string> preview-name;
     in-out property <int> selected: -1;
 
     callback filter(string);
-    callback select-row(int);
-    changed selected => { select-row(selected); }
     callback enter-row(int);
-    callback choose-crumb(int);
-    callback preview-row(int);
-    callback member-to-shelf(int);
-    callback extract-row(int);
-    callback extract-to-workspace(int);
-    callback add-files(/* from the clipboard */ bool);
-    callback change-row(/* row */ int, /* delete */ bool);
-    // The new name, "replace" or nothing
-    callback answer(string);
-    callback drop-question();
-    callback unlock(string);
-    callback leave-locked();
-    // Unpacks the whole archive, or only checks it.
-    callback unpack(bool);
     callback choose-project();
     callback open-project(int);
     callback remove-project();
     callback show-projects();
     callback refresh();
     callback cancel();
-    callback dismiss-preview();
 
     public function reset-input() { query.text = ""; }
     public function focus-query() { query.focus(); }
-    public function reveal-selection() { move-selection(selected); list-keys.focus(); }
     function move-selection(index: int) {
         selected = clamp(index, 0, rows.length - 1);
         let y = selected * 39px + members.content-y;
@@ -84,17 +44,10 @@ export component ArchiveWindow inherits VelocityWindow {
         if y + 39px > members.visible-height { members.content-y -= y + 39px - members.visible-height; }
     }
     function keyboard(event: KeyEvent) -> EventResult {
-        if can-change && !busy && event.modifiers.control && (event.text == "v" || event.text == "V") { add-files(true); return accept; }
         if rows.length == 0 { return reject; }
-        if can-change && !busy && selected >= 0 && event.text == Key.F2 { change-row(selected, false); return accept; }
-        if can-change && !busy && selected >= 0 && event.text == Key.Delete { change-row(selected, true); return accept; }
         if event.text == Key.DownArrow { move-selection(selected + 1); return accept; }
         if event.text == Key.UpArrow { move-selection(selected - 1); return accept; }
         if selected >= 0 && event.text == Key.Return { enter-row(selected); return accept; }
-        if selected >= 0 && event.text == Key.Space && browsing && can-use-member {
-            preview-row(selected); return accept;
-        }
-        if show-preview && event.text == Key.Escape { dismiss-preview(); return accept; }
         return reject;
     }
 
@@ -102,42 +55,30 @@ export component ArchiveWindow inherits VelocityWindow {
         padding: 16px; spacing: 9px;
         HorizontalLayout {
             spacing: 7px;
-            Text { text: browsing ? "Archive browser" : "Archive search"; color: Theme.ink; font-weight: 600; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
-            if browsing: Button { text: "Extract all"; primary: true; enabled: !busy; clicked => { unpack(false); } }
-            if browsing: Button { text: "Test"; accessible-name: "Test archive"; quiet: true; enabled: !busy; clicked => { unpack(true); } }
-            if browsing || location != "": Button { text: "Projects"; quiet: true; enabled: !busy; clicked => { show-projects(); } }
+            Text { text: "Search inside ZIP files"; color: Theme.ink; font-weight: 600; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
+            if location != "": Button { text: "Projects"; quiet: true; enabled: !busy; clicked => { show-projects(); } }
             if location != "": Button { text: "Refresh"; quiet: true; enabled: !busy; clicked => { refresh(); } }
-            if !browsing && location != "": Button { text: "Remove project"; quiet: true; enabled: !busy; clicked => { remove-project(); } }
-            if !browsing && location == "": Button { text: "Add project folder"; primary: true; enabled: !busy; clicked => { choose-project(); } }
+            if location != "": Button { text: "Remove project"; quiet: true; enabled: !busy; clicked => { remove-project(); } }
+            if location == "": Button { text: "Add project folder"; primary: true; enabled: !busy; clicked => { choose-project(); } }
         }
         if location != "": Text { text: location; color: Theme.muted; overflow: elide; accessible-label: location; }
-        if workspace-destination != "": Text { text: "Workspace destination · " + workspace-destination; color: Theme.muted; overflow: elide; }
-        if browsing && crumbs.length > 0: HorizontalLayout {
-            spacing: 4px;
-            for item[i] in crumbs: Button { text: item; compact: true; quiet: true; enabled: !busy; clicked => { choose-crumb(i); } }
-            Rectangle { horizontal-stretch: 1; }
-            if can-change: Button { text: "Add file…"; accessible-name: "Add a file to this folder"; compact: true; enabled: !busy; clicked => { add-files(false); } }
-            if can-change: Button { text: "Rename"; accessible-name: "Rename, F2"; compact: true; quiet: true; enabled: !busy && selected >= 0; clicked => { change-row(selected, false); } }
-            if can-change: Button { text: "Delete"; accessible-name: "Delete from the archive, Del"; compact: true; quiet: true; enabled: !busy && selected >= 0; clicked => { change-row(selected, true); } }
-        }
         HorizontalLayout {
-            visible: browsing || location != ""; height: self.visible ? 36px : 0px;
+            visible: location != ""; height: self.visible ? 36px : 0px;
             spacing: 8px;
             Rectangle {
                 min-height: 36px; horizontal-stretch: 1; border-radius: 6px;
                 border-width: 1px; border-color: query.has-focus ? Theme.accent : Theme.line;
                 background: Theme.surface;
-                Text { x: 9px; width: parent.width - 18px; height: parent.height; visible: query.text == ""; text: browsing ? "Filter this folder" : "Search ZIP member names"; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                Text { x: 9px; width: parent.width - 18px; height: parent.height; visible: query.text == ""; text: "Search names inside the ZIP files"; color: Theme.muted; vertical-alignment: center; overflow: elide; }
                 query := TextInput {
                     x: 9px; width: parent.width - 18px; height: parent.height;
-                    accessible-role: text-input; accessible-label: browsing ? "Filter this folder" : "Search ZIP member names";
+                    accessible-role: text-input; accessible-label: "Search names inside the ZIP files";
                     color: Theme.ink; vertical-alignment: center; single-line: true;
-                    edited => { if browsing { filter(self.text); } }
                     accepted => { filter(self.text); }
                     key-pressed(event) => { if event.text == Key.DownArrow && rows.length > 0 { move-selection(0); list-keys.focus(); return accept; } return reject; }
                 }
             }
-            if !browsing: Button { text: "Search"; primary: true; clicked => { filter(query.text); } }
+            Button { text: "Search"; primary: true; clicked => { filter(query.text); } }
         }
         list-keys := FocusScope { width: 0px; height: 0px; key-pressed(event) => { return keyboard(event); } }
         HorizontalLayout {
@@ -145,7 +86,7 @@ export component ArchiveWindow inherits VelocityWindow {
             Rectangle {
                 border-radius: 12px; border-width: 1px; border-color: Theme.rim; background: Theme.surface; clip: true;
                 horizontal-stretch: 1; min-width: 0px;
-                if !browsing && location == "": ListView {
+                if location == "": ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     for project[i] in projects: Button {
                         height: 40px; text: project; quiet: true; align-left: true; fill-width: true;
@@ -154,8 +95,8 @@ export component ArchiveWindow inherits VelocityWindow {
                 }
                 members := ListView {
                     x: 0; y: 0; width: parent.width; height: parent.height;
-                    visible: browsing || location != ""; horizontal-scrollbar-policy: always-off;
-                    accessible-label: browsing ? "Archive members" : "Archive search results";
+                    visible: location != ""; horizontal-scrollbar-policy: always-off;
+                    accessible-label: "Archive search results";
                     for item[index] in rows: Rectangle {
                         height: 39px;
                         background: selected == index ? Theme.selection : pointer.has-hover ? Theme.hover : transparent;
@@ -165,7 +106,7 @@ export component ArchiveWindow inherits VelocityWindow {
                         accessible-action-default => { selected = index; enter-row(index); }
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 7px;
-                            VerticalLayout { alignment: center; EntryIcon { width: 17px; height: 17px; folder: item.folder; selected: selected == index; } }
+                            VerticalLayout { alignment: center; EntryIcon { width: 17px; height: 17px; selected: selected == index; } }
                             Text { text: item.name; color: Theme.ink; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                             Text { text: item.note; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: parent.width * 0.4; }
                         }
@@ -175,34 +116,15 @@ export component ArchiveWindow inherits VelocityWindow {
                         }
                     }
                 }
-                if drop-hint != "": Rectangle {
-                    border-radius: 12px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
-                    Rectangle {
-                        width: min(parent.width - 24px, hint.preferred-width + 28px); height: 32px * Theme.text-scale; border-radius: self.height / 2; background: Theme.accent;
-                        hint := Text { x: 14px; width: parent.width - 28px; height: parent.height; text: drop-hint; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-alignment: center; accessible-live-region: polite; }
-                    }
-                }
-                if rows.length == 0 && (browsing || location != "") && !busy: Text {
+                if rows.length == 0 && location != "" && !busy: Text {
                     x: 8px; width: parent.width - 16px; height: parent.height;
-                    text: can-change ? "Nothing here yet. Drop files to add them" : "No members to show"; color: Theme.muted;
+                    text: "Nothing found"; color: Theme.muted;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
-                if !browsing && location == "" && projects.length == 0: Text {
+                if location == "" && projects.length == 0: Text {
                     x: 16px; width: parent.width - 32px; height: parent.height; wrap: word-wrap;
                     text: "Add a project folder to search the names inside its ZIP archives.";
                     color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
-                }
-            }
-            if show-preview: Rectangle {
-                horizontal-stretch: 0; width: 270px;
-                border-color: Theme.rim; border-width: 1px; border-radius: 12px; background: Theme.surface; clip: true;
-                VerticalLayout {
-                    padding: 10px; spacing: 8px;
-                    HorizontalLayout {
-                        Text { text: preview-name; color: Theme.ink; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                        Button { text: "Close"; quiet: true; clicked => { dismiss-preview(); list-keys.focus(); } }
-                    }
-                    PreviewContent { view: preview-data; ready: preview-ready; item-name: preview-name; vertical-stretch: 1; }
                 }
             }
         }
@@ -210,89 +132,6 @@ export component ArchiveWindow inherits VelocityWindow {
             spacing: 7px;
             Text { text: status; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; accessible-live-region: polite; }
             if busy: Button { text: "Cancel"; clicked => { cancel(); } }
-            if browsing && !busy: Button { text: "Preview"; accessible-name: "Preview member, Space"; enabled: can-use-member; clicked => { preview-row(selected); } }
-            if browsing && !busy: Button { text: "Add to Shelf"; quiet: true; compact: true; enabled: can-use-member; clicked => { member-to-shelf(selected); } }
-            if browsing && !busy: Button { text: "Extract file"; enabled: can-use-member; clicked => { extract-row(selected); } }
-            if browsing && !busy && workspace-destination != "": Button { text: "Extract to workspace"; compact: true; enabled: can-use-member; accessible-name: "Extract to " + workspace-destination; clicked => { extract-to-workspace(selected); } }
-        }
-    }
-
-    if question != 0: Rectangle {
-        background: Theme.scrim;
-        function leave() { drop-question(); list-keys.focus(); }
-        function reply(text: string) { answer(text); if question == 0 { list-keys.focus(); } }
-        init => { question-problem = ""; keys.focus(); }
-        TouchArea { }
-        keys := FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.Escape { leave(); }
-                if event.text == Key.Return && question == 2 { reply(""); }
-                return accept;
-            }
-            Rectangle {
-                width: min(parent.width - 40px, 400px * Theme.text-scale); height: ask.preferred-height;
-                background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line;
-                accessible-role: groupbox; accessible-label: heading.text;
-                ask := VerticalLayout {
-                    padding: 18px; spacing: 11px;
-                    heading := Text { text: question == 1 ? "New name" : question == 2 ? "Delete from the archive?" : "These names are taken"; color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 600; }
-                    if question != 1: Text { text: question-text; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
-                    if question == 1: VerticalLayout {
-                        spacing: 11px;
-                        new-name := Field {
-                            text: question-text; name: "New name"; hint: "New name";
-                            init => { self.focus-field(); }
-                            edited => { question-problem = ""; }
-                            accepted => { reply(self.text); }
-                        }
-                        if question-problem != "": Text { text: question-problem; color: Theme.danger; font-size: 12px * Theme.text-scale; accessible-live-region: assertive; }
-                        HorizontalLayout {
-                            spacing: 7px; alignment: end;
-                            Button { text: "Cancel"; clicked => { leave(); } }
-                            Button { text: "Rename"; primary: true; enabled: new-name.text != ""; clicked => { reply(new-name.text); } }
-                        }
-                    }
-                    if question != 1: HorizontalLayout {
-                        spacing: 7px; alignment: end;
-                        Button { text: "Cancel"; clicked => { leave(); } }
-                        if question == 3: Button { text: "Keep both"; clicked => { reply(""); } }
-                        if question == 3: Button { text: "Replace"; primary: true; clicked => { reply("replace"); } }
-                        if question == 2: Button { text: "Delete"; primary: true; clicked => { reply(""); } }
-                    }
-                }
-            }
-        }
-    }
-
-    if prompt: Rectangle {
-        background: Theme.scrim;
-        TouchArea { }
-        FocusScope {
-            key-pressed(event) => { if event.text == Key.Escape { leave-locked(); list-keys.focus(); } return accept; }
-            Rectangle {
-                width: min(parent.width - 40px, 400px * Theme.text-scale); height: card.preferred-height;
-                background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line;
-                accessible-role: groupbox; accessible-label: "Archive password";
-                card := VerticalLayout {
-                    padding: 18px; spacing: 11px;
-                    Text { text: "This archive is locked"; color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 600; }
-                    Text {
-                        text: prompt-wrong ? "That password is not right. Try again." : prompt-text;
-                        color: prompt-wrong ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
-                        accessible-live-region: assertive;
-                    }
-                    entry := PasswordField {
-                        hint: "Archive password";
-                        init => { self.focus-field(); }
-                        accepted => { if self.text != "" && !busy { unlock(self.text); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 7px; alignment: end;
-                        Button { text: "Cancel"; clicked => { leave-locked(); list-keys.focus(); } }
-                        Button { text: busy ? "Checking…" : "Unlock"; primary: true; enabled: entry.text != "" && !busy; clicked => { unlock(entry.text); } }
-                    }
-                }
-            }
         }
     }
 }

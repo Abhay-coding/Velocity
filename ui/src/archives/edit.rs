@@ -4,7 +4,7 @@
 //! stay locked. The new ZIP is checked before it takes the place of the old one, which stays beside it.
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs::File,
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Mutex},
@@ -318,13 +318,6 @@ fn check(stage: &Path, old: &mut Disc, kept: &[Kept], new: &[Record], switches: 
         }
     }
     Ok(())
-}
-
-/// How many of these names are already used in a folder of the archive.
-pub(super) fn clashes<'a>(members: impl Iterator<Item = &'a str>, paths: &[PathBuf], inside: &str) -> usize {
-    let prefix = if inside.is_empty() { String::new() } else { format!("{}/", inside.to_lowercase()) };
-    let used: HashSet<String> = members.filter_map(|name| Some(name.to_lowercase().strip_prefix(&prefix)?.split('/').next()?.to_owned())).collect();
-    paths.iter().filter_map(|path| path.file_name()).filter(|name| used.contains(&name.to_string_lossy().to_lowercase())).count()
 }
 
 #[cfg(test)]

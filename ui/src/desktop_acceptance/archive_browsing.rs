@@ -1,25 +1,17 @@
 use std::{fs, io::Write, path::Path, time::Duration};
 
-use slint::{
-    platform::{Key, WindowEvent},
-    ComponentHandle, Model, Weak,
-};
+use slint::{ComponentHandle, Model, Weak};
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui};
-use crate::{ArchiveWindow, PreviewKind, SearchBar};
+use crate::SearchBar;
 
 pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityResult<()> {
     let project = stage.join("healthy").join("archive-project");
     fs::create_dir(&project)?;
     let archive = project.join("phase-eight-release.zip");
     write_zip(&archive, "docs/setup.md", b"Phase eight setup notes")?;
-    let archives = on_ui(search, |ui| {
-        ui.invoke_search_archive_members();
-        ui.invoke_restore_search("phase-eight-release".into(), 0);
-        crate::archives::acceptance_window()
-    })
-    .await?;
+    on_ui(search, |ui| ui.invoke_restore_search("phase-eight-release".into(), 0)).await?;
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             let opened = on_ui(search, |ui| {
@@ -42,55 +34,32 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
     })
     .await
     .map_err(|_| failure("Could not find the archive in compact search"))??;
-    wait(&archives, "ZIP folder and empty directory", |ui| {
-        ui.get_browsing() && !ui.get_busy() && ui.get_rows().row_count() == 2
+    wait_tab(search, "ZIP folder and empty directory", |ui| names(ui) == ["docs", "empty"]).await?;
+    enter(search, "empty").await?;
+    wait_tab(search, "empty archive folder", |ui| {
+        !ui.get_first().loading && ui.get_first().location.ends_with("release.zip\\empty") && ui.get_first().rows.row_count() == 0
     })
     .await?;
-    on_ui(&archives, |ui| {
-        let empty = ui
-            .get_rows()
-            .iter()
-            .position(|row| row.name == "empty")
-            .unwrap();
-        ui.invoke_enter_row(empty as i32);
+    on_ui(search, |ui| ui.invoke_go_up()).await?;
+    wait_tab(search, "archive root", |ui| names(ui) == ["docs", "empty"]).await?;
+    enter(search, "docs").await?;
+    wait_tab(search, "archive folder", |ui| names(ui) == ["setup.md"]).await?;
+    on_ui(search, |ui| {
+        ui.invoke_pick_row(0, false, false);
+        ui.invoke_show_quick_look(true);
     })
     .await?;
-    wait(&archives, "empty archive folder", |ui| {
-        ui.get_crumbs()
-            .row_data(1)
-            .is_some_and(|crumb| crumb == "empty")
-            && ui.get_rows().row_count() == 0
+    wait_tab(search, "full preview for selected member", |ui| {
+        ui.get_preview_ready() && ui.get_preview_data().text.contains("Phase eight setup notes")
     })
     .await?;
-    on_ui(&archives, |ui| {
-        ui.invoke_choose_crumb(0);
-        let docs = ui
-            .get_rows()
-            .iter()
-            .position(|row| row.name == "docs")
-            .unwrap();
-        ui.invoke_enter_row(docs as i32);
-        ui.invoke_filter("setup".into());
-        ui.set_selected(0);
-        ui.invoke_reveal_selection();
-        ui.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Space.into(),
-        });
-        ui.window().dispatch_event(WindowEvent::KeyReleased {
-            text: Key::Space.into(),
-        });
-    })
-    .await?;
-    wait(&archives, "Space preview for selected member", |ui| {
-        ui.get_preview_ready()
-            && ui.get_preview_data().kind == PreviewKind::Text
-            && ui
-                .get_preview_data()
-                .text
-                .contains("Phase eight setup notes")
-    })
-    .await?;
+    on_ui(search, |ui| ui.invoke_show_quick_look(false)).await?;
     let folder = project.clone();
+    let archives = on_ui(search, |ui| {
+        ui.invoke_search_archive_members();
+        crate::archives::acceptance_window()
+    })
+    .await?;
     let added = on_ui(&archives, move |ui| {
         ui.invoke_show_projects();
         let saved = crate::archives::acceptance_add_project(folder);
@@ -114,24 +83,8 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
         on_ui(&archives, |ui| ui.get_status().to_string()).await?
     );
     on_ui(&archives, |ui| ui.invoke_enter_row(0)).await?;
-    wait(
-        &archives,
-        "exact member selected from project search",
-        |ui| {
-            ui.get_browsing()
-                && !ui.get_busy()
-                && ui.get_selected() == 0
-                && ui
-                    .get_crumbs()
-                    .row_data(1)
-                    .is_some_and(|crumb| crumb == "docs")
-        },
-    )
-    .await?;
-    on_ui(&archives, |ui| {
-        ui.invoke_show_projects();
-        ui.invoke_open_project(0);
-        ui.invoke_filter("setup".into());
+    wait_tab(search, "exact member selected from project search", |ui| {
+        names(ui) == ["setup.md"] && ui.get_first().selected == 0 && ui.get_first().location.ends_with("release.zip\\docs")
     })
     .await?;
     wait(
@@ -171,8 +124,17 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
         ui.get_projects().row_count() == 0
     })
     .await?;
-    println!("Archive breadcrumbs, empty folder, filter, Space preview, labeled search hit, refresh and opt-out passed");
+    println!("Archive folders, empty folder, full preview, labeled search hit, refresh and opt-out passed");
     Ok(())
+}
+
+fn names(ui: &SearchBar) -> Vec<String> {
+    let pane = ui.get_first();
+    if pane.loading || !pane.archive.ready { vec![] } else { pane.rows.iter().map(|row| row.name.to_string()).collect() }
+}
+
+async fn enter(search: &Weak<SearchBar>, name: &'static str) -> VelocityResult<()> {
+    on_ui(search, move |ui| ui.invoke_open_row(names(&ui).iter().position(|row| row == name).unwrap() as i32)).await
 }
 
 fn write_zip(path: &Path, name: &str, bytes: &[u8]) -> VelocityResult<()> {
@@ -188,10 +150,14 @@ fn write_zip(path: &Path, name: &str, bytes: &[u8]) -> VelocityResult<()> {
     Ok(())
 }
 
-async fn wait(
-    ui: &Weak<ArchiveWindow>,
+async fn wait_tab(ui: &Weak<SearchBar>, what: &str, condition: impl Fn(&SearchBar) -> bool + Send + Sync + 'static) -> VelocityResult<()> {
+    wait(ui, what, condition).await
+}
+
+async fn wait<T: ComponentHandle + 'static>(
+    ui: &Weak<T>,
     what: &str,
-    condition: impl Fn(&ArchiveWindow) -> bool + Send + Sync + 'static,
+    condition: impl Fn(&T) -> bool + Send + Sync + 'static,
 ) -> VelocityResult<()> {
     let condition = std::sync::Arc::new(condition);
     tokio::time::timeout(Duration::from_secs(12), async {

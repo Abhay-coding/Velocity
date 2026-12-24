@@ -20,7 +20,7 @@ use super::{
     clipboard,
     file_commands::arrive,
     for_each_detached,
-    queue::{Finished, Job, Kind, Phase, Queue, Request, Task},
+    queue::{Finished, Job, Kind, Phase, Queue, Request},
     Browser,
 };
 
@@ -289,30 +289,6 @@ pub(super) fn unpacking(archives: Vec<PathBuf>, kind: Kind, secret: Secret) -> R
 }
 
 impl Browser {
-    pub(crate) fn record_archive_extractions(&self) {
-        let jobs = self.services.transfers.clone();
-        crate::archives::record_extractions(move |receipt| {
-            jobs.history.lock().unwrap().record(vec![receipt]);
-        });
-        let this = self.clone();
-        crate::archives::unpack_with(move |archive, test, secret| {
-            let (Some(ui), Some(folder)) = (this.primary.upgrade(), archive.parent().map(PathBuf::from)) else { return };
-            crate::show_window(ui.clone_strong());
-            if this.active_folder().as_ref() != Some(&folder) || !ui.get_browsing() {
-                this.open_tab(&ui, folder, ui.get_dark());
-            }
-            let kind = if test { Kind::Test } else { Kind::Extract(Shape::Smart) };
-            this.unpack(&ui, vec![archive], kind, secret);
-            ui.global::<FileDesk>().set_transfers_open(true);
-        });
-        let this = self.clone();
-        crate::archives::change_with(move |archive, change, secret, hold| {
-            let Some(ui) = this.primary.upgrade() else { return };
-            let folder = archive.parent().map(PathBuf::from);
-            this.enqueue(&ui, Request { secret, hold, task: Some(Task::Change(change)), ..Request::new(Kind::Change, vec![archive], folder) });
-        });
-    }
-
     /// Extracts archives beside themselves, or tests them.
     pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind, secret: Secret) {
         self.enqueue(ui, unpacking(archives, kind, secret));
@@ -337,6 +313,8 @@ impl Browser {
             history.redo.clear();
         }
         self.services.transfers.queue.shut_down();
+        super::archive::forget_copies();
+        super::handed::close();
     }
 
     pub(super) fn each_window(&self, mut update: impl FnMut(&WorkspaceWindow)) {
@@ -383,9 +361,6 @@ impl Browser {
             let (weak, primary, jobs) = (weak.clone(), primary.clone(), jobs.clone());
             let _ = slint::invoke_from_event_loop(move || {
                 jobs.queue.settle(end.id);
-                if let Some(archive) = &end.changed {
-                    crate::archives::changed(archive, &end.message);
-                }
                 let origin = weak.upgrade();
                 let mut show = |ui: &WorkspaceWindow| {
                     // Reloading would close a name that is being typed. That edit reloads when it ends.

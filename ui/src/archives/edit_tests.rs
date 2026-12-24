@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::{fs, process::Command};
 
 use super::*;
 use crate::archives::{pack::{create, plan_for, Recipe}, unpack::Shape, Secret};
@@ -181,12 +181,4 @@ fn archives_of_other_programs_keep_their_details() {
     assert!(fs::read(&room.archive).unwrap().starts_with(b"MZ some program"));
     assert_eq!(zipfile::read_file(&room.archive).unwrap().comment, b"kept");
     room.seven_agrees("");
-}
-
-#[test]
-fn taken_names_are_counted_in_their_folder() {
-    let members = ["Trip/a.txt", "Trip/sub/b.txt", "note.txt"];
-    let count = |inside: &str, names: &[&str]| clashes(members.into_iter(), &names.iter().map(PathBuf::from).collect::<Vec<_>>(), inside);
-    assert_eq!(count("", &["C:/x/trip", "C:/x/a.txt", "C:/x/NOTE.txt"]), 2);
-    assert_eq!(count("Trip", &["C:/x/sub", "C:/x/note.txt"]), 1);
 }

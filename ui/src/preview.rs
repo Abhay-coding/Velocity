@@ -878,18 +878,6 @@ fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Res
     Ok(bytes)
 }
 
-pub(crate) fn archive_member(name: &str, bytes: &[u8], cancelled: &AtomicBool) -> Loaded {
-    let extension = extension(Path::new(name));
-    let content = if let Some(format) = image_format(&extension) {
-        photo(bytes, format, IMAGE_PIXELS, cancelled).0.map(|(pixels, size)| Content::Picture { pixels, size })
-    } else {
-        decode_text(bytes, false).map(|(text, clipped)| styled::format(text, clipped, &extension))
-    }.unwrap_or(Content::Details("No supported preview for this member.".into()));
-    let mut loaded = Loaded::new(content, None);
-    loaded.metadata = format_bytes(bytes.len() as u64);
-    loaded
-}
-
 /// Text in UTF-8, UTF-16 or, for known text files, the older Windows encoding.
 fn decode_text(bytes: &[u8], known: bool) -> Option<(String, bool)> {
     let mut clipped = bytes.len() > TEXT_BYTES;
@@ -973,14 +961,6 @@ mod tests {
         let tables = Arc::new(vec![table(true), table(false)]);
         assert_eq!(Rows(tables.clone(), 0).row_count(), 1);
         assert_eq!(Rows(tables, 1).row_count(), 2);
-    }
-
-    #[test]
-    fn photos_inside_archives_have_no_smaller_limit() {
-        let mut bytes = Cursor::new(Vec::new());
-        image::GrayImage::new(4000, 3000).write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let loaded = archive_member("photo.png", bytes.get_ref(), &AtomicBool::new(false));
-        assert!(matches!(loaded.content, Content::Picture { size: (4000, 3000), .. }));
     }
 
     #[test]

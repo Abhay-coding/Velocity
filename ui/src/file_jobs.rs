@@ -842,19 +842,6 @@ pub(crate) fn available_output(folder: &Path, name: &OsStr) -> io::Result<PathBu
 }
 
 impl Receipt {
-    pub(crate) fn created(path: PathBuf, file: &File) -> Result<Self> {
-        Ok(Self {
-            fingerprint: Identity::read(file)?,
-            source: path.clone(),
-            destination: path,
-            transfer: Transfer::Copy,
-            saved: None,
-            undone: false,
-            new_folder: false,
-            contents: None,
-        })
-    }
-
     /// Gives a finished file or folder its final name. Fails when the name is taken.
     pub(crate) fn publish_new(source: &Path, target: &Path) -> Result<Self> {
         let folder = source.symlink_metadata()?.is_dir();
@@ -881,6 +868,7 @@ impl Receipt {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn toggle(&mut self) -> Result<()> {
         self.toggle_with(&mut Parking::new())
     }

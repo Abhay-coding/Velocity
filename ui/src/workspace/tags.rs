@@ -327,7 +327,7 @@ pub(super) fn list(request: &ReadRequest, id: u32) -> io::Result<Listing> {
         entries.push(entry(path, name, folder, (!folder).then_some(data.len()), modified, true));
     }
     sort(&mut entries, request.descending, &request.layout);
-    Ok(Listing { entries, partial: false, siblings: vec![] })
+    Ok(Listing { entries, ..Listing::default() })
 }
 
 /// Drops tags of items that no longer exist. Items on absent drives stay.

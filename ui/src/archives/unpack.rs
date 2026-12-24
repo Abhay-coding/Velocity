@@ -85,6 +85,11 @@ impl Pick {
         self.0.keys()
     }
 
+    /// Every chosen name with the one it gets outside.
+    pub fn places(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+
     /// Where a file goes, or None when neither it nor a folder above it was chosen.
     pub(super) fn place(&self, name: &str) -> Option<String> {
         let ends = name.match_indices('/').map(|(at, _)| at).chain(Some(name.len()));
