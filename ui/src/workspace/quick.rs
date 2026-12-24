@@ -33,7 +33,7 @@ use crate::{
 
 /// How long a result without problems stays on the screen.
 const LINGER: Duration = Duration::from_secs(4);
-const JOBS: (f32, f32) = (500., 230.);
+const JOBS: (f32, f32) = (500., 270.);
 const DIALOG: (f32, f32) = (590., 520.);
 
 thread_local! {
@@ -193,6 +193,7 @@ impl Desk {
                     self.start(request);
                 }
             }
+            Verb::Open => return true,
             Verb::Options => {
                 self.later.borrow_mut().push_back(paths);
                 if !self.asking() {

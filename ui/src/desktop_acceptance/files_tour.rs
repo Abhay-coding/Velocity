@@ -816,6 +816,25 @@ impl Tour<'_> {
         ensure(on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers_open()).await?, "The transfers stayed closed")
     }
 
+    /// Only looks at the sheet. Turning the menu on would change File Explorer on this PC.
+    async fn explorer_menu(&self) -> VelocityResult<()> {
+        for (name, dark) in [("explorer-menu", true), ("explorer-menu-light", false)] {
+            on_ui(self.ui, move |ui| {
+                ui.set_dark(dark);
+                ui.global::<crate::ExplorerMenu>().invoke_show();
+            })
+            .await?;
+            self.shot(name).await?;
+            let open = on_ui(self.ui, |ui| {
+                press(&ui, slint::platform::Key::Escape);
+                ui.global::<crate::ExplorerMenu>().get_open()
+            })
+            .await?;
+            ensure(!open, "Escape did not close the sheet")?;
+        }
+        on_ui(self.ui, |ui| ui.set_dark(true)).await
+    }
+
     async fn compressing(&self) -> VelocityResult<()> {
         let folder = self.root.join("Packing");
         let trip = folder.join("velocity-tour trip");
@@ -1039,6 +1058,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(toolbar);
     stage!(archives);
     stage!(compressing);
+    stage!(explorer_menu);
     stage!(hard_places);
     stage!(large_folder);
     if only.contains("leave_session") {

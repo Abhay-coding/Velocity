@@ -20,18 +20,20 @@ use registry::Key;
 pub(crate) enum Verb {
     Smart,
     Folder,
+    Open,
     Zip,
     Options,
 }
 
 impl Verb {
-    const ALL: [Self; 4] = [Self::Smart, Self::Folder, Self::Zip, Self::Options];
+    const ALL: [Self; 5] = [Self::Smart, Self::Folder, Self::Open, Self::Zip, Self::Options];
 
     /// Windows finds the handler of an entry by this number. It never changes.
     fn class(self) -> &'static str {
         match self {
             Self::Smart => "{893417FF-BB24-43C7-A64E-648686A64BC4}",
             Self::Folder => "{75CFB44E-2568-4A15-8782-4A85759F3901}",
+            Self::Open => "{5FA09740-276B-49E0-B2A9-FDA850301CB5}",
             Self::Zip => "{F1DC7AE2-8D62-4AFA-9A62-BE1BC4B90465}",
             Self::Options => "{4B97417E-6644-4B53-85F3-690832029651}",
         }
@@ -41,6 +43,7 @@ impl Verb {
         match self {
             Self::Smart => "Smart extract",
             Self::Folder => "Extract to folder",
+            Self::Open => "Open in Velocity",
             Self::Zip => "Compress to ZIP",
             Self::Options => "Compress…",
         }
@@ -138,23 +141,15 @@ impl Menu {
         }
         // Windows sorts the entries by the names of their keys.
         for (menu, entries) in [
-            ("Archive", &[Some(Verb::Smart), Some(Verb::Folder), None, Some(Verb::Zip), Some(Verb::Options)][..]),
-            ("Files", &[Some(Verb::Zip), Some(Verb::Options)]),
+            ("Archive", &Verb::ALL[..]),
+            ("Files", &[Verb::Zip, Verb::Options]),
         ] {
             for (index, verb) in entries.iter().enumerate() {
-                let entry = home.at(menu).at("shell").at(&format!("{}{}", index + 1, verb.map_or("Open".into(), |verb| format!("{verb:?}"))));
-                entry.set("MUIVerb", verb.map_or("Open in Velocity", Verb::label))?;
-                match verb {
-                    Some(verb) => {
-                        // Without this Windows hides the entry when more than 15 files are selected.
-                        entry.set("MultiSelectModel", "Player")?;
-                        entry.at("command").set("DelegateExecute", verb.class())?;
-                    }
-                    None => {
-                        entry.set("MultiSelectModel", "Single")?;
-                        entry.at("command").set("", &format!("\"{exe}\" --open \"%1\""))?;
-                    }
-                }
+                let entry = home.at(menu).at("shell").at(&format!("{}{verb:?}", index + 1));
+                entry.set("MUIVerb", verb.label())?;
+                // Without this Windows hides the entry when more than 15 files are selected.
+                entry.set("MultiSelectModel", "Player")?;
+                entry.at("command").set("DelegateExecute", verb.class())?;
             }
         }
         let attach = |place: Key, menu: &str| -> Result<()> {
@@ -292,6 +287,11 @@ pub(crate) fn dispatch() -> Result<bool> {
 
 fn run(order: Order) -> Result<()> {
     ensure!(!order.paths.is_empty(), "Select files or folders on a drive");
+    if order.verb == Verb::Open {
+        // The archive window shows one archive, and needs the whole app.
+        std::process::Command::new(std::env::current_exe()?).arg("--open").arg(&order.paths[0]).spawn()?;
+        return Ok(());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     // A folder that is somebody's working directory cannot be renamed or deleted.
     std::env::set_current_dir(velocity_core::config::Config::settings_directory()?)?;

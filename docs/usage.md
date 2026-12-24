@@ -86,6 +86,24 @@ Choose **Search archives → Add project folder** (**Archives** in a narrow wind
 
 [Archive format capabilities and limits](archive-capabilities.md)
 
+### Use the File Explorer menu
+
+Press **Ctrl+K**, choose **File Explorer menu** and select **Turn on**. The same button is under **Manage folders**. Then right-click files or folders in File Explorer and choose **Velocity**. On Windows 11 the entry is under **Show more options**, or directly with **Shift** and a right-click.
+
+- Archives offer **Smart extract**, **Extract to folder** and **Open in Velocity**. Everything offers **Compress to ZIP** and **Compress…**, which asks for the format, a password and parts.
+- A small window shows the progress and asks for a password when an archive needs one. Several selected files, and clicks that follow, share that window. It closes by itself when everything went well. Velocity does not have to be running.
+- Velocity also appears in **Open with** for archives. It never becomes the default app by itself.
+- The menu is only for your Windows account and needs no administrator rights. **Turn off** removes it completely. Turn it off before you delete a portable copy.
+- After you move `velocity-ui.exe`, start it once and the menu follows. When several copies exist, the menu belongs to the one that turned it on.
+
+The same commands work from a script. `--archive` takes `extract`, `extract-to-folder`, `zip` or `compress`, followed by the files.
+
+```powershell
+.\velocity-ui.exe --explorer-menu enable
+.\velocity-ui.exe --archive extract "$env:USERPROFILE\Downloads\photos.zip"
+.\velocity-ui.exe --explorer-menu disable
+```
+
 ### Convert and compress
 
 Right-click files or folders and choose **Compress to ZIP** to get a ZIP beside them. **Compress with options…** adds 7z and tar.zst, three levels of compression, a password and splitting into parts. **Transfers** shows the progress, and Undo takes the archive away again. [What Velocity can create](archive-capabilities.md#create-archives)

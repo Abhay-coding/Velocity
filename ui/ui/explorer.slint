@@ -67,8 +67,8 @@ export component ExplorerSheet inherits Sheet {
 
 // Shows only the work that was started from File Explorer.
 export component JobsWindow inherits VelocityWindow {
-    title: FileDesk.transfer-summary == "" ? "Velocity" : FileDesk.transfer-summary + " · Velocity";
-    preferred-width: 500px; preferred-height: 230px;
+    title: FileDesk.transfers-active == 0 ? "Velocity" : FileDesk.transfer-summary + " · Velocity";
+    preferred-width: 500px; preferred-height: 270px;
     min-width: 380px; min-height: 190px;
     default-font-family: "Segoe UI";
     in property <bool> dark: true;
@@ -80,11 +80,11 @@ export component JobsWindow inherits VelocityWindow {
     changed dark => { apply-theme(); }
     VerticalLayout {
         padding: 10px; spacing: 8px;
-        TransferPanel { vertical-stretch: 1; bare: true; close => { leave(); } }
-        HorizontalLayout {
+        if !PackDialog.open: TransferPanel { vertical-stretch: 1; bare: true; close => { leave(); } }
+        if !PackDialog.open: HorizontalLayout {
             vertical-stretch: 0; spacing: 7px;
             Text {
-                text: leaving ? "Done. This window closes by itself." : FileDesk.transfers-active > 0 ? "You can keep working in File Explorer." : "";
+                text: leaving ? "Done. This window closes by itself." : FileDesk.transfers-asking > 0 ? "Waiting for your answer." : FileDesk.transfers-active > 0 ? "You can keep working in File Explorer." : "";
                 color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
             }
             Button { text: "Close"; clicked => { leave(); } }
