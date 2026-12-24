@@ -487,6 +487,7 @@ impl IndexProvider for MftProvider {
                 modified: Some(f.modified),
                 extension: f.extension.clone(),
                 is_directory: f.is_directory,
+                archive: None,
             })
             .collect();
 

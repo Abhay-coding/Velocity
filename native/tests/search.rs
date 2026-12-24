@@ -8,8 +8,8 @@ use std::{
 
 use serde_json::Value;
 use velocity_core::{IndexProvider, SearchQuery, VelocityError};
-use velocity_core::index_provider::{Ranking, SearchCompletion};
-use velocity_native::{FolderProvider, RootState};
+use velocity_core::index_provider::{Ranking, SearchCompletion, SearchKind};
+use velocity_native::{FolderProvider, Inside, InsideFile, Listing, RootState};
 
 struct Fixture(PathBuf);
 
@@ -639,10 +639,93 @@ fn query(text: &str, offset: usize, max_results: usize) -> SearchQuery {
         rank: Default::default(),
         only: None,
         close: 0,
+        inside: false,
         kind: Default::default(),
         offset,
         max_results,
     }
+}
+
+/// A real folder with the same files is the model for what an archive has to give.
+#[tokio::test]
+async fn files_in_archives_search_like_files_in_a_folder() {
+    let (packed, plain) = (Fixture::new(), Fixture::new());
+    let mut files = Vec::new();
+    for (index, name) in ["Report.txt", "report.txt.bak", "Annual report.pdf", "Alpha.md", "réport ä.txt", "zeta.txt"].iter().enumerate() {
+        for (at, folder) in ["", "docs/", "Old.zip/", "Old.zip/Docs/deep/", "z/b.7z/"].iter().enumerate() {
+            files.push((format!("{folder}{name}"), (index * 7 + at * 3) % 5 * 100, 1_700_000_000 + (index * 5 + at) as u64 % 7 * 1000));
+        }
+    }
+    let write = |root: &Fixture, (path, size, time): &(String, usize, u64)| {
+        root.file(path);
+        let file = fs::File::options().write(true).open(root.0.join(path)).unwrap();
+        file.set_len(*size as u64).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(*time)).unwrap();
+    };
+    let mut listings = Vec::new();
+    for archive in ["Old.zip", "z/b.7z"] {
+        let files = files.iter().filter_map(|(path, size, time)| Some(InsideFile {
+            name: path.strip_prefix(archive)?[1..].to_owned(),
+            size: Some(*size as u64),
+            modified: Some(*time),
+        })).collect();
+        listings.push(Listing { archive: packed.0.join(archive), modified: 1, size: 1, files });
+    }
+    for file in &files {
+        write(&plain, file);
+        if !file.0.contains(".zip") && !file.0.contains(".7z") {
+            write(&packed, file);
+        }
+    }
+    let with_archives = FolderProvider::new(vec![packed.0.clone()], &[]).unwrap();
+    let model = FolderProvider::new(vec![plain.0.clone()], &[]).unwrap();
+    with_archives.initialize().await.unwrap();
+    model.initialize().await.unwrap();
+    let before = with_archives.status().revision;
+    with_archives.set_inside(Arc::new(Inside::default().with(|_| true, listings, usize::MAX).0));
+    assert_ne!(with_archives.status().revision, before);
+    let ask = |root: &Fixture, text: &str, offset, limit| SearchQuery {
+        kind: SearchKind::Files,
+        inside: true,
+        roots: vec![root.0.clone()],
+        ..query(text, offset, limit)
+    };
+    let show = |page: &velocity_core::index_provider::SearchResults, root: &Fixture| -> Vec<_> {
+        page.results.iter().map(|row| (relative(&row.path, &root.0), row.name.clone(), row.size, row.modified, row.extension.clone())).collect()
+    };
+    let texts = [
+        "report", "", "zeta", "docs/", "old.zip/docs", "zip/re", "ext:txt", "ext:txt;bak exclude:ann", "size:>150b", "modified:2023", "type:document",
+        "in:docs", "in:deep", "b.7z/ report", "ä",
+    ];
+    for text in texts {
+        for rank in velocity_core::index_provider::Ranking::ALL {
+            for (offset, limit) in [(0, 100), (0, 3), (2, 5), (7, 4), (100, 5), (0, 0)] {
+                let page = with_archives.search(SearchQuery { rank, ..ask(&packed, text, offset, limit) }).await;
+                let wanted = model.search(SearchQuery { rank, ..ask(&plain, text, offset, limit) }).await;
+                let (page, wanted) = match (page, wanted) {
+                    (Ok(page), Ok(wanted)) => (page, wanted),
+                    (page, wanted) => panic!("{text}: {:?} {:?}", page.err(), wanted.err()),
+                };
+                assert_eq!(page.total_count, wanted.total_count, "{text} {rank:?}");
+                assert_ne!(wanted.total_count, Some(0), "{text}");
+                assert_eq!(show(&page, &packed), show(&wanted, &plain), "{text} {rank:?} {offset} {limit}");
+            }
+        }
+    }
+    // A search that is limited to some files, two of them ordered by how close they are.
+    let some = |root: &Fixture| Some(Arc::new(["zeta.txt", "Old.zip/Alpha.md", "z/b.7z/Report.txt", "docs/Alpha.md"].map(|path| root.0.join(path)).to_vec()));
+    for rank in velocity_core::index_provider::Ranking::ALL {
+        let page = with_archives.search(SearchQuery { rank, only: some(&packed), close: 2, ..ask(&packed, "", 0, 9) }).await.unwrap();
+        let wanted = model.search(SearchQuery { rank, only: some(&plain), close: 2, ..ask(&plain, "", 0, 9) }).await.unwrap();
+        assert_eq!(page.results.len(), 4);
+        assert_eq!(show(&page, &packed), show(&wanted, &plain), "{rank:?}");
+    }
+    // Only searches that ask for them find these files, and they know their archive.
+    let page = with_archives.search(SearchQuery { inside: false, ..ask(&packed, "report", 0, 100) }).await.unwrap();
+    assert!(page.results.iter().all(|row| row.archive.is_none()) && page.total_count == Some(6));
+    let page = with_archives.search(ask(&packed, "in:deep", 0, 1)).await.unwrap();
+    assert_eq!(page.results[0].archive, Some(packed.0.join("Old.zip")));
+    assert_eq!(with_archives.search(SearchQuery { kind: SearchKind::Folders, ..ask(&packed, "deep", 0, 9) }).await.unwrap().total_count, Some(0));
 }
 
 fn relative(path: &Path, root: &Path) -> String {

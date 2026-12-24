@@ -13,6 +13,7 @@ fn query(text: &str, max_results: usize) -> SearchQuery {
         rank: Default::default(),
         only: None,
         close: 0,
+        inside: false,
         kind: Default::default(),
         offset: 0,
         max_results,

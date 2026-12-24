@@ -29,19 +29,7 @@ impl PathKey {
     pub(crate) fn contains(&self, name: &str, finder: &Finder<'_>) -> bool {
         match self {
             Self::Full(path) => finder.find(path.as_bytes()).is_some(),
-            Self::Shared(parent) => {
-                if finder.find(parent.as_bytes()).is_some() {
-                    return true;
-                }
-                // A path term has a separator. If it crosses into the filename,
-                // its last separator must coincide with the parent boundary.
-                let needle = finder.needle();
-                let Some(boundary) = memchr::memrchr(b'/', needle).map(|index| index + 1) else {
-                    return false;
-                };
-                parent.as_bytes().ends_with(&needle[..boundary])
-                    && name.as_bytes().starts_with(&needle[boundary..])
-            }
+            Self::Shared(parent) => crosses(parent, name, finder),
         }
     }
 
@@ -67,6 +55,20 @@ impl PathKey {
             Self::Shared(parent) => (parent, name),
         }
     }
+}
+
+/// Whether a folder and the name in it hold a path term together.
+pub(crate) fn crosses(parent: &str, name: &str, finder: &Finder<'_>) -> bool {
+    if finder.find(parent.as_bytes()).is_some() {
+        return true;
+    }
+    // A path term has a separator. If it crosses into the filename,
+    // its last separator must coincide with the parent boundary.
+    let needle = finder.needle();
+    let Some(boundary) = memchr::memrchr(b'/', needle).map(|index| index + 1) else {
+        return false;
+    };
+    parent.as_bytes().ends_with(&needle[..boundary]) && name.as_bytes().starts_with(&needle[boundary..])
 }
 
 pub(crate) fn split(path: &str) -> (&str, &str) {

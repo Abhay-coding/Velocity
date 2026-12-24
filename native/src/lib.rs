@@ -1,5 +1,6 @@
 mod folder;
 mod indexing_priority;
+mod inside;
 mod loose;
 mod monitor;
 mod names;
@@ -38,6 +39,7 @@ use velocity_core::{
 };
 
 use folder::Exclusions;
+pub use inside::{Inside, InsideFile, Listing};
 use names::Names;
 use monitor::Pending;
 use query::Term;
@@ -128,6 +130,7 @@ impl Entry {
             modified: u64::try_from(self.modified() as i64 - UNIX_EPOCH_TICKS).ok().map(|ticks| ticks / 10_000_000),
             extension,
             is_directory: self.is_directory,
+            archive: None,
         }
     }
 }
@@ -235,6 +238,8 @@ struct State {
     status: NativeStatus,
     entries: Arc<Vec<Arc<Entry>>>,
     names: Option<Arc<Names>>,
+    /// Files inside archives. Only searches that ask for them look here.
+    inside: Arc<Inside>,
     by_root: Vec<Arc<Vec<Arc<Entry>>>>,
     published_roots: Vec<RootCoverage>,
     last_updated: Option<u64>,
@@ -368,6 +373,19 @@ impl FolderProvider {
         let entries = self.state.read().unwrap().entries.clone();
         entries.iter().filter(|entry| kind.matches(entry, entry.name_key()) && scope.matches(entry, entry.name_key()))
             .map(|entry| (entry.parent.join(&entry.name), entry.modified(), entry.size())).collect()
+    }
+
+    pub fn inside(&self) -> Arc<Inside> {
+        self.state.read().unwrap().inside.clone()
+    }
+
+    /// Replaces the files inside archives that can be found.
+    pub fn set_inside(&self, inside: Arc<Inside>) {
+        let mut state = self.state.write().unwrap();
+        state.status.revision = state.status.revision.wrapping_add(1);
+        let old = std::mem::replace(&mut state.inside, inside);
+        drop(state);
+        drop(old);
     }
 
     /// Words that finish `prefix`, most common first, and folders whose name starts with it.
@@ -787,6 +805,19 @@ fn adopt_metadata(published: &[Arc<Entry>], found: &[Arc<Entry>], changed: &mut 
     true
 }
 
+/// The positions that a search is limited to, and the ones among them that follow the others.
+type Chosen = (Option<Vec<usize>>, std::collections::HashMap<usize, u64>);
+
+fn chosen(query: &SearchQuery, position: impl Fn(&Path) -> Option<usize>) -> Chosen {
+    let Some(paths) = &query.only else { return Chosen::default() };
+    let after = paths[paths.len().saturating_sub(query.close)..].iter().enumerate()
+        .filter_map(|(place, path)| Some((position(path)?, place as u64))).collect();
+    let mut only: Vec<_> = paths.iter().filter_map(|path| position(path)).collect();
+    only.sort_unstable();
+    only.dedup();
+    (Some(only), after)
+}
+
 /// Find a path in a sorted snapshot.
 fn position(entries: &[Arc<Entry>], path: &Path) -> Option<usize> {
     let wanted = folder::make_entry(&Arc::from(path.parent()?), path.file_name()?.to_owned(), false, Metadata::default());
@@ -988,7 +1019,7 @@ impl FolderProvider {
         }
         #[cfg(windows)]
         let sources;
-        let (entries, names, revision) = {
+        let (entries, names, inside, revision) = {
             let state = self.state.read().unwrap();
             if !state.status.searchable {
                 return Err(VelocityError::IndexProvider(if state.status.scanning {
@@ -1005,7 +1036,7 @@ impl FolderProvider {
                         .then(|| (root.root.clone(), Arc::clone(snapshot)))
                 }).collect::<Vec<_>>();
             }
-            (Arc::clone(&state.entries), state.names.clone(), state.status.revision)
+            (Arc::clone(&state.entries), state.names.clone(), state.inside.clone(), state.status.revision)
         };
         #[cfg(windows)]
         let (terms, previous_names) = if sources.is_empty() {
@@ -1029,16 +1060,17 @@ impl FolderProvider {
         #[cfg(not(windows))]
         let previous_names: Vec<(usize, String)> = Vec::new();
         let renamed: std::collections::HashMap<_, _> = previous_names.into_iter().collect();
-        let after = query.only.as_ref().map_or_else(Default::default, |paths| {
-            paths[paths.len().saturating_sub(query.close)..].iter().enumerate()
-                .filter_map(|(place, path)| Some((position(&entries, path)?, place as u64))).collect()
-        });
-        let only = query.only.as_ref().map(|paths| {
-            let mut only: Vec<_> = paths.iter().filter_map(|path| position(&entries, path)).collect();
-            only.sort_unstable();
-            only.dedup();
-            only
-        });
+        let (only, after) = chosen(&query, |path| position(&entries, path));
+        // Archives are searched first. Most searches find nothing there and go on as if they were not.
+        let nothing_renamed = std::collections::HashMap::new();
+        let held = if query.inside && !inside.is_empty() && query.kind.directory() != Some(true) {
+            let (only, after) = chosen(&query, |path| inside.position(path));
+            let limit = if query.max_results == 0 { 0 } else { query.offset.saturating_add(query.max_results) };
+            let scan = ranked::Scan { list: &*inside, terms: &terms, rank, offset: 0, limit, only, after, renamed: &nothing_renamed };
+            Some(scan.run(|_| {}).await).filter(|page| page.total > 0)
+        } else {
+            None
+        };
         let result = |index: usize| {
             let mut result = entries[index].result();
             result.previous_name = renamed.get(&index).cloned();
@@ -1047,21 +1079,43 @@ impl FolderProvider {
         let mut first_page = first_page.filter(|_| query.offset == 0 && query.max_results > 0);
         let mut delivered = false;
         let scan = ranked::Scan {
-            entries: &entries,
-            names: names.as_deref().filter(|names| names.len() == entries.len()),
+            list: &ranked::Listed { entries: &entries, names: names.as_deref().filter(|names| names.len() == entries.len()) },
             terms: &terms,
             rank,
-            offset: query.offset,
-            limit: query.max_results,
+            offset: if held.is_some() { 0 } else { query.offset },
+            limit: match held {
+                Some(_) if query.max_results > 0 => query.offset.saturating_add(query.max_results),
+                _ => query.max_results,
+            },
             only,
             after,
             renamed: &renamed,
+        };
+        let results = |rows: &[usize], keys: &[(u64, u64)]| -> Vec<SearchResult> {
+            let Some(held) = &held else { return rows.iter().map(|&index| result(index)).collect() };
+            let mut left = rows.iter().enumerate().peekable();
+            let mut right = held.rows.iter().enumerate().peekable();
+            let next = std::iter::from_fn(|| {
+                let take_left = match (left.peek(), right.peek()) {
+                    (Some(&(a, &listed)), Some(&(b, &packed))) => {
+                        let entry = &entries[listed];
+                        keys.get(a).cmp(&held.keys.get(b)).then_with(|| {
+                            let directory = entry.path_key.directory_and_name(entry.name_key()).0;
+                            inside::order(entry.name_key(), directory, inside.name_key(packed), inside.directory(packed))
+                        }).is_le()
+                    }
+                    (left, _) => left.is_some(),
+                };
+                if take_left { left.next().map(|(_, &index)| (true, index)) } else { right.next().map(|(_, &index)| (false, index)) }
+            });
+            next.skip(query.offset).take(query.max_results)
+                .map(|(listed, index)| if listed { result(index) } else { inside.result(index) }).collect()
         };
         let uses_metadata = rank != Ranking::Name || terms.iter().any(Term::uses_metadata);
         let found = scan.run(|rows| {
             if let Some(deliver) = first_page.take().filter(|_| !uses_metadata) {
                 deliver(SearchResults {
-                    results: rows.iter().map(|&index| result(index)).collect(),
+                    results: results(rows, &[]),
                     snapshot_revision: Some(revision),
                     total_count: None,
                     query_time_ms: started.elapsed().as_millis() as u64,
@@ -1071,10 +1125,10 @@ impl FolderProvider {
                 delivered = true;
             }
         }).await;
-        let total_count = found.total;
+        let total_count = found.total + held.as_ref().map_or(0, |held| held.total);
         // Pages only belong together while no match changed its date or size.
-        let revision = if uses_metadata { revision ^ found.fingerprint.rotate_left(17) } else { revision };
-        let mut page: Vec<_> = if delivered { Vec::new() } else { found.rows.iter().map(|&index| result(index)).collect() };
+        let revision = if uses_metadata { revision ^ found.fingerprint.rotate_left(17) ^ held.as_ref().map_or(0, |held| held.fingerprint.rotate_left(31)) } else { revision };
+        let mut page: Vec<_> = if delivered { Vec::new() } else { results(&found.rows, &found.keys) };
         if total_count == 0 && query.offset == 0 && query.max_results > 0 && query.only.is_none() {
             let names = names.as_deref().filter(|names| names.len() == entries.len());
             page = suggestions::find(&terms, &entries, names, query.max_results).await;

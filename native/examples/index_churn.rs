@@ -22,6 +22,7 @@ fn query(scope: &Path, text: impl Into<String>, limit: usize) -> SearchQuery {
         rank: Default::default(),
         only: None,
         close: 0,
+        inside: false,
         kind: SearchKind::Files,
     }
 }

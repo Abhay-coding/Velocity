@@ -49,6 +49,7 @@ fn newest_pdf(folder: &Path) -> std::io::Result<SearchResults> {
         modified: meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
         extension: Some("pdf".into()),
         is_directory: false,
+        archive: None,
     }).collect();
     Ok(SearchResults {
         total_count: Some(results.len()),

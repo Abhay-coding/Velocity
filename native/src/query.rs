@@ -210,7 +210,7 @@ impl Term {
     }
 }
 
-fn has_extension(name: &str, extensions: &[impl AsRef<str>]) -> bool {
+pub(crate) fn has_extension(name: &str, extensions: &[impl AsRef<str>]) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, extension)| {
         !stem.is_empty() && extensions.iter().any(|wanted| wanted.as_ref() == extension)
     })

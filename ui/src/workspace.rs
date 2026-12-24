@@ -449,6 +449,7 @@ impl Browser {
                             rank: velocity_core::index_provider::Ranking::Newest,
                             only: None,
                             close: 0,
+                            inside: false,
                             kind: SearchKind::All,
                         })
                         .await

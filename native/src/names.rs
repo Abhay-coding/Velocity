@@ -58,6 +58,37 @@ impl Names {
         Some(names)
     }
 
+    /// Adds the next name of a list that is made in order. `close` ends the list.
+    pub(crate) fn push(&mut self, name: &str) {
+        self.starts.push(self.text.len() as u32);
+        self.text.push_str(name);
+        self.text.push('\0');
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.starts.push(self.text.len() as u32);
+        self.text.shrink_to_fit();
+        self.starts.shrink_to_fit();
+    }
+
+    /// Names that were written to a file with `text`.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        if !text.is_empty() && !text.ends_with('\0') {
+            return None;
+        }
+        u32::try_from(text.len()).ok()?;
+        let starts = std::iter::once(0).chain(memchr::memchr_iter(0, text.as_bytes()).map(|end| end as u32 + 1)).collect();
+        Some(Self { text: text.to_owned(), starts })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.text.capacity() + self.starts.capacity() * size_of::<u32>()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.starts.len().saturating_sub(1)
     }

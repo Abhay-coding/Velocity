@@ -23,6 +23,9 @@ pub struct SearchQuery {
     /// request. They follow the others, unless results are ordered by name or size.
     #[serde(skip)]
     pub close: usize,
+    /// Also find the files inside archives that were indexed for this.
+    #[serde(skip)]
+    pub inside: bool,
 }
 
 impl SearchQuery {
@@ -37,6 +40,7 @@ impl SearchQuery {
             rank: Ranking::Name,
             only: None,
             close: 0,
+            inside: false,
         }
     }
 }
@@ -117,6 +121,9 @@ pub struct SearchResult {
     pub modified: Option<u64>, // Unix timestamp
     pub extension: Option<String>,
     pub is_directory: bool,
+    /// The archive that holds this file. `path` then goes on behind the archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

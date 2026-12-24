@@ -202,6 +202,7 @@ impl EverythingCliAdapter {
                 modified,
                 extension,
                 is_directory,
+                archive: None,
             });
         }
         Ok(results)
@@ -220,6 +221,7 @@ impl IndexProvider for EverythingCliAdapter {
             rank: Default::default(),
             only: None,
             close: 0,
+            inside: false,
             kind: SearchKind::All,
         };
         let output = self.run(self.build_search_args(&probe)).await?;
@@ -395,6 +397,7 @@ fn main() {
             rank: Default::default(),
             only: None,
             close: 0,
+            inside: false,
             kind: SearchKind::All,
         };
         for (name, diagnosis) in [
@@ -431,6 +434,7 @@ fn main() {
             rank: Default::default(),
             only: None,
             close: 0,
+            inside: false,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -451,6 +455,7 @@ fn main() {
             rank: Default::default(),
             only: None,
             close: 0,
+            inside: false,
             kind: SearchKind::All,
         };
         assert_eq!(
@@ -471,6 +476,7 @@ fn main() {
             rank: Default::default(),
             only: None,
             close: 0,
+            inside: false,
             kind: SearchKind::All,
         };
         assert_eq!(

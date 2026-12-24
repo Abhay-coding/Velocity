@@ -1005,6 +1005,7 @@ fn main() -> VelocityResult<()> {
             rank: search_assist.rank(),
             only: None,
             close: 0,
+            inside: true,
             kind: match ui.get_result_filter() {
                 1 => SearchKind::Files,
                 2 => SearchKind::Folders,

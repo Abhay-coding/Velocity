@@ -339,6 +339,7 @@ mod tests {
                         rank: Default::default(),
                         only: None,
                         close: 0,
+                        inside: false,
                         kind: Default::default(),
                         offset: 0,
                         max_results: 100,
