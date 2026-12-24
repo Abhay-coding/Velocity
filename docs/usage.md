@@ -78,6 +78,8 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 
 ## Browse archives and search their members
 
+Right-click an archive and choose **Extract** to unpack all of it. One item goes straight beside the archive, and several get their own folder. **Archive options** can extract into this folder, a new folder or a folder you choose, and can test an archive without writing files. **Transfers** shows the progress, pauses, cancels and asks when a name is taken. Undo takes the files back.
+
 Open an archive from Search or the workspace to browse its folder tree. Use the breadcrumbs to go back, type to filter the current folder, and press <kbd>Space</kbd> to preview a selected text file or image. **Extract file** copies the selected member to a folder you choose, using its filename. Velocity leaves existing files and the source archive in place.
 
 Choose **Search archives → Add project folder** (**Archives** in a narrow window) to opt a folder into ZIP member search. Results show the archive and member together, such as `release.zip › docs/setup.md`. Open a result to select that member in its archive. Searches and **Refresh** check for added, changed, or deleted ZIPs. Velocity saves the project opt-in locally and keeps member names in memory for the session. **Remove project** turns the search off for that folder.

@@ -26,7 +26,7 @@ type ReaderFn = unsafe extern "C" fn(Ptr) -> i32;
 type LinkFn = unsafe extern "C" fn(Ptr) -> *const u16;
 
 #[derive(Clone, Copy)]
-enum Format {
+pub(super) enum Format {
     SevenZip,
     Rar,
     Tar,
@@ -34,7 +34,7 @@ enum Format {
     Zip,
 }
 
-fn format(path: &Path) -> Option<Format> {
+pub(super) fn format(path: &Path) -> Option<Format> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let ext = name.rsplit_once('.')?.1;
     match ext {
@@ -65,6 +65,8 @@ impl Drop for Dll {
     }
 }
 
+type TextFn = unsafe extern "C" fn(Ptr) -> *const c_char;
+
 struct Api {
     _dll: Dll,
     create: unsafe extern "C" fn() -> Ptr,
@@ -80,16 +82,46 @@ struct Api {
     next: unsafe extern "C" fn(Ptr, *mut Ptr) -> i32,
     error: unsafe extern "C" fn(Ptr) -> *const c_char,
     pathname: LinkFn,
+    raw_pathname: TextFn,
     symlink: LinkFn,
     hardlink: LinkFn,
+    raw_hardlink: TextFn,
     kind: unsafe extern "C" fn(Ptr) -> u32,
     size: unsafe extern "C" fn(Ptr) -> i64,
+    size_known: ReaderFn,
+    modified: unsafe extern "C" fn(Ptr) -> i64,
+    modified_part: unsafe extern "C" fn(Ptr) -> i32,
+    modified_known: ReaderFn,
+    consumed: unsafe extern "C" fn(Ptr, i32) -> i64,
     encrypted: ReaderFn,
     password: unsafe extern "C" fn(Ptr, *const c_char) -> i32,
     read: unsafe extern "C" fn(Ptr, Ptr, usize) -> isize,
 }
 
 impl Api {
+    /// A name of an entry. Copy it before the next entry, because the reader owns it.
+    fn text(row: Ptr, raw: TextFn, wide: LinkFn) -> Option<String> {
+        const LONGEST: usize = 32_768;
+        unsafe {
+            // Old tar headers do not say how a name is written. Nearly all of them mean UTF-8,
+            // where Windows assumes the language of this PC.
+            let start = raw(row).cast::<u8>();
+            if !start.is_null() {
+                let length = (0..LONGEST).find(|&at| *start.add(at) == 0)?;
+                match std::str::from_utf8(std::slice::from_raw_parts(start, length)) {
+                    Ok(name) if !name.is_ascii() => return Some(name.to_owned()),
+                    _ => {}
+                }
+            }
+            let start = wide(row);
+            if start.is_null() {
+                return None;
+            }
+            let length = (0..LONGEST).find(|&at| *start.add(at) == 0)?;
+            String::from_utf16(std::slice::from_raw_parts(start, length)).ok()
+        }
+    }
+
     fn load() -> Result<Self> {
         // Resolve the OS-supplied implementation only from System32.
         let dll = Dll(unsafe {
@@ -129,8 +161,15 @@ impl Api {
             pathname: symbol!(archive_entry_pathname_w),
             symlink: symbol!(archive_entry_symlink_w),
             hardlink: symbol!(archive_entry_hardlink_w),
+            raw_pathname: symbol!(archive_entry_pathname),
+            raw_hardlink: symbol!(archive_entry_hardlink),
             kind: symbol!(archive_entry_filetype),
             size: symbol!(archive_entry_size),
+            size_known: symbol!(archive_entry_size_is_set),
+            modified: symbol!(archive_entry_mtime),
+            modified_part: symbol!(archive_entry_mtime_nsec),
+            modified_known: symbol!(archive_entry_mtime_is_set),
+            consumed: symbol!(archive_filter_bytes),
             encrypted: symbol!(archive_entry_is_encrypted),
             password: symbol!(archive_read_add_passphrase),
             read: symbol!(archive_read_data),
@@ -156,6 +195,10 @@ impl Drop for Reader {
 
 impl Reader {
     fn open(path: &Path, password: &str) -> Result<Self> {
+        Self::open_limited(path, password, MAX_ARCHIVE)
+    }
+
+    fn open_limited(path: &Path, password: &str, limit: u64) -> Result<Self> {
         let format = format(path).context("Unsupported archive format")?;
         let volumes = if matches!(format, Format::Rar) {
             rar_volumes(path)?
@@ -178,7 +221,7 @@ impl Reader {
             );
             total = total.saturating_add(metadata.len());
             anyhow::ensure!(
-                total <= MAX_ARCHIVE,
+                total <= limit,
                 "Archive volumes exceed the 512 MiB browsing limit"
             );
             files.push(file);
@@ -247,31 +290,32 @@ impl Reader {
         bail!("{message}")
     }
 
-    fn next(&mut self, index: usize) -> Result<Option<Option<Member>>> {
+    fn next_row(&mut self) -> Result<Option<Ptr>> {
+        const WARNING: i32 = -20;
         let mut row = null_mut();
         let code = unsafe { (self.api.next)(self.reader.as_ptr(), &mut row) };
         if code == 1 {
             return Ok(None);
         }
-        self.check(code)?;
+        if code != WARNING {
+            self.check(code)?;
+        }
         anyhow::ensure!(!row.is_null(), "Archive reader returned an empty header");
-        // libarchive owns the pathname until the next header. Copy it before advancing.
-        let name = unsafe { (self.api.pathname)(row) };
-        if name.is_null() {
+        Ok(Some(row))
+    }
+
+    fn next(&mut self, index: usize) -> Result<Option<Option<Member>>> {
+        let Some(row) = self.next_row()? else { return Ok(None) };
+        let Some(name) = Api::text(row, self.api.raw_pathname, self.api.pathname) else {
             return Ok(Some(None));
-        }
-        let mut length = 0;
-        while length < 4096 && unsafe { *name.add(length) } != 0 {
-            length += 1;
-        }
-        let name = String::from_utf16(unsafe { std::slice::from_raw_parts(name, length) })?
-            .replace('\\', "/");
+        };
+        let name = name.replace('\\', "/");
         let name = name.strip_prefix("./").unwrap_or(&name);
         let name = name.strip_suffix('/').unwrap_or(name);
         let kind = unsafe { (self.api.kind)(row) };
         let linked =
             unsafe { !(self.api.symlink)(row).is_null() || !(self.api.hardlink)(row).is_null() };
-        if length == 4096 || linked || !matches!(kind, 0o040000 | 0o100000) || !safe_name(name) {
+        if name.len() >= 4096 || linked || !matches!(kind, 0o040000 | 0o100000) || !safe_name(name) {
             return Ok(Some(None));
         }
         Ok(Some(Some(Member {
@@ -305,7 +349,7 @@ impl Read for Reader {
 
 use std::io;
 
-fn rar_volumes(path: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn rar_volumes(path: &Path) -> Result<Vec<PathBuf>> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -359,6 +403,58 @@ fn rar_volumes(path: &Path) -> Result<Vec<PathBuf>> {
         );
     }
     Ok(volumes.into_iter().map(|(_, path)| path).collect())
+}
+
+/// Reads every entry of an archive in order, without the limits of a preview.
+pub(super) struct Stream(Reader);
+
+/// One entry with its name as stored. The caller decides whether the name is safe.
+pub(super) struct Entry {
+    pub name: Option<String>,
+    pub folder: bool,
+    /// A link or a device.
+    pub special: bool,
+    /// The archive stores this file only once and names it here.
+    pub copy_of: Option<String>,
+    pub encrypted: bool,
+    pub size: Option<u64>,
+    pub modified: Option<(i64, u32)>,
+}
+
+impl Stream {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        Reader::open_limited(path, "", u64::MAX).map(Self)
+    }
+
+    pub(super) fn entry(&mut self) -> Result<Option<Entry>> {
+        let Some(row) = self.0.next_row()? else { return Ok(None) };
+        let api = &self.0.api;
+        let copy_of = Api::text(row, api.raw_hardlink, api.hardlink);
+        unsafe {
+            let kind = (api.kind)(row);
+            Ok(Some(Entry {
+                name: Api::text(row, api.raw_pathname, api.pathname),
+                folder: kind == 0o040000,
+                special: !(api.symlink)(row).is_null() || (copy_of.is_none() && !matches!(kind, 0o040000 | 0o100000)),
+                copy_of,
+                encrypted: (api.encrypted)(row) > 0,
+                size: ((api.size_known)(row) != 0).then(|| (api.size)(row)).and_then(|size| size.try_into().ok()),
+                modified: ((api.modified_known)(row) != 0)
+                    .then(|| ((api.modified)(row), (api.modified_part)(row).max(0) as u32)),
+            }))
+        }
+    }
+
+    /// Bytes of the archive file that were read so far.
+    pub(super) fn consumed(&self) -> u64 {
+        unsafe { (self.0.api.consumed)(self.0.reader.as_ptr(), -1) }.max(0) as u64
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.0.read(output)
+    }
 }
 
 pub(super) fn list(path: PathBuf, cancel: &AtomicBool) -> Result<Archive> {

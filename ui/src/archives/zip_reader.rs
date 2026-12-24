@@ -168,17 +168,20 @@ fn read_directory(
 }
 
 pub(super) fn safe_name(name: &str) -> bool {
-    name.len() <= 4096 && name.split('/').count() <= 32 && name.split('/').all(|part| {
-        if part.is_empty() || part.ends_with(['.', ' ']) || part.encode_utf16().count() > 255 ||
-            part.chars().any(|ch| ch.is_control() || matches!(ch, ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
-            return false;
-        }
-        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-        !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            && !stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|suffix| {
-                matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-            })
-    })
+    name.len() <= 4096 && name.split('/').count() <= 32 && name.split('/').all(safe_part)
+}
+
+/// One file or folder name that Windows can store as it is written.
+pub(super) fn safe_part(part: &str) -> bool {
+    if part.is_empty() || part.ends_with(['.', ' ']) || part.encode_utf16().count() > 255 ||
+        part.chars().any(|ch| ch.is_control() || matches!(ch, ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+        return false;
+    }
+    let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|suffix| {
+            matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
 }
 
 pub(super) fn check_job(cancel: &AtomicBool, limit: Instant) -> Result<()> {

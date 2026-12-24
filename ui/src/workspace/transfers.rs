@@ -11,6 +11,7 @@ use std::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
+    archives::unpack::Shape,
     file_jobs::{self, Conflict, Receipt, TransferControl},
     FileDesk, TransferRow, WorkspaceWindow,
 };
@@ -141,6 +142,10 @@ fn time_left(seconds: u64) -> String {
 fn row(job: &Job) -> TransferRow {
     let paused = job.is_paused() && !job.phase.finished();
     let mut detail = match job.phase {
+        _ if job.huge().is_some() => {
+            let size = crate::format_bytes(job.huge().unwrap_or_default());
+            format!("This archive unpacks to {size} or more, over 100 times its own size. Some archives are made to fill a drive.")
+        }
         Phase::Waiting => "Waiting for its turn".to_owned(),
         Phase::Counting => "Counting files…".to_owned(),
         Phase::Asking => {
@@ -165,7 +170,7 @@ fn row(job: &Job) -> TransferRow {
         }
         _ => job.message.clone(),
     };
-    if paused {
+    if paused && job.huge().is_none() {
         detail = format!("Paused · {detail}");
     }
     const SHOWN: usize = 5;
@@ -186,6 +191,7 @@ fn row(job: &Job) -> TransferRow {
         title: job.title.as_str().into(),
         detail: detail.into(),
         state: match job.phase {
+            _ if job.huge().is_some() => 8,
             Phase::Asking => 4,
             Phase::Done => 5,
             Phase::Problems => 6,
@@ -208,12 +214,13 @@ fn paint_queue(ui: &WorkspaceWindow, state: &State) {
     let (rows, summary, portion, active, asking) = state.queue.read(|jobs| {
         let rows: Vec<_> = jobs.iter().rev().map(row).collect();
         let busy: Vec<_> = jobs.iter().filter(|job| !job.phase.finished()).collect();
-        let asking = busy.iter().filter(|job| job.phase == Phase::Asking).count();
+        let asking = busy.iter().filter(|job| job.asks()).count();
         let summary = match busy.as_slice() {
             [job] if asking == 0 => {
                 let detail = row(job).detail;
                 format!("{} · {detail}", job.title)
             }
+            _ if busy.iter().any(|job| job.huge().is_some()) => "An archive needs your answer".into(),
             _ if asking > 0 => "Some names are already in use".into(),
             _ => format!("{} transfers", busy.len()),
         };
@@ -233,6 +240,9 @@ fn paint_queue(ui: &WorkspaceWindow, state: &State) {
     desk.set_transfer_summary(summary.into());
     desk.set_transfer_portion(portion);
     desk.set_transfers_active(active as i32);
+    if asking as i32 > desk.get_transfers_asking() {
+        desk.set_transfers_open(true);
+    }
     desk.set_transfers_asking(asking as i32);
     state.paint(ui);
 }
@@ -243,6 +253,38 @@ impl Browser {
         crate::archives::record_extractions(move |receipt| {
             jobs.history.lock().unwrap().record(vec![receipt]);
         });
+        let this = self.clone();
+        crate::archives::unpack_with(move |archive, test| {
+            let (Some(ui), Some(folder)) = (this.primary.upgrade(), archive.parent().map(PathBuf::from)) else { return };
+            crate::show_window(ui.clone_strong());
+            if this.active_folder().as_ref() != Some(&folder) || !ui.get_browsing() {
+                this.open_tab(&ui, folder, ui.get_dark());
+            }
+            let kind = if test { Kind::Test } else { Kind::Extract(Shape::Smart) };
+            this.unpack(&ui, vec![archive], kind);
+            ui.global::<FileDesk>().set_transfers_open(true);
+        });
+    }
+
+    /// Extracts archives beside themselves, or tests them.
+    pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind) {
+        // Results of a search can lie in different folders. Then every archive keeps to its own.
+        let mut places = archives.iter().map(|path| path.parent());
+        let first = places.next().flatten().map(PathBuf::from);
+        let folder = first.filter(|first| kind != Kind::Test && places.all(|place| place == Some(first.as_path())));
+        self.enqueue(ui, Request { kind, paths: archives, folder, policy: None, verify: false, cut: None, hold: None });
+    }
+
+    pub(super) fn unpack_elsewhere(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>) {
+        match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to extract")) {
+            Ok(Some(folder)) => {
+                let kind = Kind::Extract(Shape::Smart);
+                let folder = Some(folder);
+                self.enqueue(ui, Request { kind, paths: archives, folder, policy: None, verify: false, cut: None, hold: None });
+            }
+            Ok(None) => {}
+            Err(error) => ui.set_action_notice(error.to_string().into()),
+        }
     }
 
     /// Called after the event loop ends.
@@ -338,6 +380,7 @@ impl Browser {
             4 => queue.decide(id, Conflict::KeepBoth),
             5 => queue.decide(id, Conflict::Replace),
             6 => queue.clear_finished(),
+            8 => queue.accept(id),
             7 => {
                 if let Some(folder) = queue.folder(id) {
                     ui.global::<FileDesk>().set_transfers_open(false);

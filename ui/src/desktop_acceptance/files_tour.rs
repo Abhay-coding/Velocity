@@ -23,6 +23,11 @@ fn command(ui: &SearchBar, name: &str) {
     palette.invoke_choose(0);
 }
 
+fn press(ui: &SearchBar, key: slint::platform::Key) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
 struct Tour<'a> {
     ui: &'a Weak<SearchBar>,
     root: PathBuf,
@@ -667,6 +672,150 @@ impl Tour<'_> {
     }
 
     /// The first start leaves tabs behind. The second must bring them back by itself.
+    /// Opens the right-click menu for a file and runs one of its entries.
+    async fn choose(&self, file: &str, label: &str, shot: &str) -> VelocityResult<()> {
+        let wanted = file.to_owned();
+        let listed = move |ui: &SearchBar| !ui.get_first().loading && ui.get_first().rows.iter().any(|row| row.name == wanted.as_str());
+        ui_wait(self.ui, "the archive in the list", listed).await?;
+        self.pick(file).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_focus_list();
+            press(&ui, slint::platform::Key::Menu);
+        })
+        .await?;
+        if !shot.is_empty() {
+            self.shot(shot).await?;
+            let more = on_ui(self.ui, |ui| ui.get_explorer_submenu()).await?;
+            ensure(more >= 0, "The menu has no archive options")?;
+            on_ui(self.ui, move |ui| {
+                for _ in ui.get_explorer_tools()..more {
+                    press(&ui, slint::platform::Key::DownArrow);
+                }
+                press(&ui, slint::platform::Key::RightArrow);
+            })
+            .await?;
+            self.shot(&format!("{shot}-options")).await?;
+        }
+        // The menu takes the keys once it is drawn.
+        sleep(Duration::from_millis(250)).await;
+        let wanted = label.to_owned();
+        let levels = if shot.is_empty() { 1 } else { 2 };
+        let found = on_ui(self.ui, move |ui| {
+            let row = ui.get_explorer_commands().iter().position(|row| row.label == wanted.as_str() && row.enabled);
+            for _ in 0..levels {
+                press(&ui, slint::platform::Key::Escape);
+            }
+            if let Some(row) = row {
+                ui.invoke_run_context(row as i32);
+            }
+            row.is_some()
+        })
+        .await?;
+        ensure(found, &format!("The menu has no {label}"))
+    }
+
+    async fn job(&self, what: &str, state: i32, text: &'static str) -> VelocityResult<i32> {
+        ui_wait(self.ui, what, move |ui| {
+            ui.global::<FileDesk>().get_transfers().row_data(0).is_some_and(|job| job.state == state && job.detail.contains(text))
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers().row_data(0).unwrap().id).await
+    }
+
+    async fn archives(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Archives");
+        std::fs::create_dir_all(&folder)?;
+        let names = |folder: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            names.retain(|name| !name.starts_with(".velocity-undo-"));
+            names.sort();
+            names
+        };
+        let pack = |name: &str, files: &[(&str, u64)]| -> VelocityResult<()> {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join(name))?);
+            for (name, length) in files {
+                let options = zip::write::SimpleFileOptions::default().large_file(true);
+                zip.start_file(*name, options).map_err(|error| failure(&error.to_string()))?;
+                std::io::copy(&mut std::io::Read::take(std::io::repeat(b'a'), *length), &mut zip)?;
+            }
+            zip.finish().map_err(|error| failure(&error.to_string()))?;
+            Ok(())
+        };
+        pack("Summer trip.zip", &[("Beach.txt", 500), ("Hotel/Booking.txt", 900), ("Hotel/Map.txt", 700)])?;
+        pack("Old backup.zip", &[("disk.img", 3000 << 20)])?;
+        std::fs::write(folder.join("Broken.zip"), b"PK\x03\x04 and nothing else")?;
+        self.go(folder.clone()).await?;
+
+        self.choose("Summer trip.zip", "Extract", "archive-menu").await?;
+        self.job("the extraction", 5, "3 files extracted").await?;
+        ensure(names(&folder.join("Summer trip")) == ["Beach.txt", "Hotel"], "The files are not in their folder")?;
+        let shown = |ui: &SearchBar| ui.get_first().rows.iter().any(|row| row.name == "Summer trip" && row.folder);
+        ui_wait(self.ui, "the new folder", shown).await?;
+        self.shot("archive-extracted").await?;
+
+        self.choose("Summer trip.zip", "Extract", "").await?;
+        let id = self.job("the question about names", 4, "").await?;
+        self.shot("archive-name-taken").await?;
+        on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_transfer_action(id, 4)).await?;
+        self.job("both folders", 5, "3 files extracted").await?;
+        ensure(folder.join("Summer trip (2)/Hotel/Map.txt").exists(), "Keep both did not keep both")?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        until("the undo", || !folder.join("Summer trip (2)").exists()).await?;
+
+        self.choose("Old backup.zip", "Extract here", "").await?;
+        let id = self.job("the question about size", 8, "100 times").await?;
+        self.shot("archive-huge").await?;
+        ensure(!folder.join("disk.img").exists(), "It went on without an answer")?;
+        on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_transfer_action(id, 8)).await?;
+        ui_wait(self.ui, "the progress", |ui| ui.global::<FileDesk>().get_transfers().row_data(0).is_some_and(|job| job.portion > 0.1)).await?;
+        // Paused, so it cannot finish before the cancel.
+        on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_transfer_action(id, 0)).await?;
+        self.shot("archive-progress").await?;
+        let asked = Instant::now();
+        on_ui(self.ui, move |ui| ui.global::<FileDesk>().invoke_transfer_action(id, 1)).await?;
+        until("the cancel", || !names(&folder).iter().any(|name| name.starts_with(".velocity-extract-"))).await?;
+        println!("Canceled in {:?}", asked.elapsed());
+        ensure(!folder.join("disk.img").exists(), "Cancel left a file")?;
+
+        self.choose("Summer trip.zip", "Test archive", "").await?;
+        self.job("the test", 5, "No problems found in 3 files").await?;
+        self.choose("Broken.zip", "Extract", "").await?;
+        self.job("the broken archive", 6, "1 problem").await?;
+        self.shot("archive-tested").await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("archive-tested-light").await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().set_transfers_open(false)).await?;
+        self.choose("Summer trip.zip", "Test archive", "archive-menu-light").await?;
+        self.job("the second test", 5, "No problems found in 3 files").await?;
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
+        on_ui(self.ui, |ui| ui.global::<FileDesk>().set_transfers_open(false)).await?;
+
+        // The archive window starts the same job in the main window.
+        let window = on_ui(self.ui, |ui| {
+            let window = crate::archives::acceptance_window();
+            window.upgrade().unwrap().set_dark(true);
+            ui.invoke_open_row(ui.get_first().rows.iter().position(|row| row.name == "Summer trip.zip").unwrap() as i32);
+            window
+        })
+        .await?;
+        let until_listed = Instant::now();
+        while !on_ui(&window, |ui| ui.get_browsing() && !ui.get_busy() && ui.get_rows().row_count() == 2).await? {
+            ensure(until_listed.elapsed() < Duration::from_secs(12), "The archive window did not open")?;
+            sleep(Duration::from_millis(30)).await;
+        }
+        let path = self.shots.join("archive-window.png");
+        sleep(Duration::from_millis(400)).await;
+        on_ui(&window, move |ui| {
+            if let Ok(picture) = ui.window().take_snapshot() {
+                let _ = image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8);
+            }
+            ui.invoke_unpack(false);
+        })
+        .await?;
+        self.job("the question from the archive window", 4, "").await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers_open()).await?, "The transfers stayed closed")
+    }
+
     async fn leave_session(&self) -> VelocityResult<()> {
         for name in ["Photos", "Studio", "Library"] {
             let folder = self.root.join(name);
@@ -726,6 +875,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(tags);
     stage!(favorites);
     stage!(toolbar);
+    stage!(archives);
     stage!(hard_places);
     stage!(large_folder);
     if only.contains("leave_session") {

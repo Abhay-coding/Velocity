@@ -21,14 +21,24 @@ pub(crate) use author::{append_zip, create as create_archive};
 pub(crate) fn valid_filename(name: &str) -> bool {
     !name.contains(['/', '\\']) && zip_reader::safe_name(name)
 }
+mod engines;
 mod system_reader;
+pub(crate) mod unpack;
 mod zip_reader;
 use member_index::{Hit, Index, Projects};
 use zip_reader::{Archive, Member};
 
 thread_local! {
     static BROWSER: RefCell<Option<(ArchiveWindow, Controller)>> = const { RefCell::new(None) };
+    static UNPACK: RefCell<Option<Unpacker>> = const { RefCell::new(None) };
     static EXTRACTION_RECEIPT: RefCell<Option<ReceiptHandler>> = const { RefCell::new(None) };
+}
+
+type Unpacker = std::rc::Rc<dyn Fn(PathBuf, bool)>;
+
+/// Whole archives run in the transfer queue of the main window.
+pub(crate) fn unpack_with(start: impl Fn(PathBuf, bool) + 'static) {
+    UNPACK.with_borrow_mut(|slot| *slot = Some(Rc::new(start)));
 }
 
 type ReceiptHandler = Arc<dyn Fn(crate::file_jobs::Receipt) + Send + Sync>;
@@ -303,6 +313,14 @@ impl Controller {
                     password.to_string(),
                     Some((destination, Some(expected))),
                 );
+            }
+        });
+        wire!(on_unpack, |this, ui, test| {
+            let start = UNPACK.with_borrow(Clone::clone);
+            let path = PathBuf::from(ui.get_location().as_str());
+            if let Some(start) = start.filter(|_| path.is_absolute() && this.view.borrow().project.is_none()) {
+                ui.set_status(if test { "Testing. The result appears in Transfers" } else { "Extracting. The progress is in Transfers" }.into());
+                start(path, test);
             }
         });
         wire!(on_choose_project, |this, ui| {

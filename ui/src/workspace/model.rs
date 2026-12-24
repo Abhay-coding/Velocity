@@ -969,7 +969,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
             let name = item.file_name().to_string_lossy().into_owned();
             // Running copies and undone files wait in these folders. Moving one would break redo.
             if kind.is_dir()
-                && [".velocity-copy-", ".velocity-undo-"]
+                && [".velocity-copy-", ".velocity-extract-", ".velocity-undo-"]
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
             {

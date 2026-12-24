@@ -17,6 +17,7 @@ use super::{
     context_menu::{Choice, Row},
     convert,
     file_commands::{delete_prompt, name_stem},
+    queue::Kind,
     transfers, Browser,
 };
 
@@ -167,6 +168,18 @@ impl SearchMenu {
                     .single_job(ui, "Creating a copy…", move |cancel| {
                         Ok((convert::run(&files, format, cancel)?, None))
                     });
+            }
+            Choice::Extract(shape) => {
+                self.notify(ui, "");
+                self.browser.unpack(ui, files, Kind::Extract(shape));
+            }
+            Choice::ExtractTo => {
+                self.notify(ui, "");
+                self.browser.unpack_elsewhere(ui, files);
+            }
+            Choice::TestArchive => {
+                self.notify(ui, "");
+                self.browser.unpack(ui, files, Kind::Test);
             }
             Choice::Properties => {
                 self.notify(ui, "");

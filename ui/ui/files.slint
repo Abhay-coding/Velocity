@@ -5,7 +5,7 @@ import { FileIcon } from "file-menu.slint";
 // state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled
 export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool }
 
-// action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder
+// action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder, 8 extract although it is huge
 export global FileDesk {
     in property <bool> job-running;
     in property <[TransferRow]> transfers;
@@ -94,7 +94,7 @@ export component TransferPanel inherits Rectangle {
         if FileDesk.transfers.length == 0: VerticalLayout {
             vertical-stretch: 1; alignment: center; spacing: 6px;
             Text { text: "No transfers yet"; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-alignment: center; }
-            Text { text: "Copies, moves and deletes appear here with their progress."; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: "Copies, moves, deletes and archives appear here with their progress."; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
         }
         if FileDesk.transfers.length > 0: ListView {
             vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off; accessible-label: "Transfers";
@@ -102,7 +102,7 @@ export component TransferPanel inherits Rectangle {
                 height: body.preferred-height + 8px;
                 Rectangle {
                     height: parent.height - 6px; y: 0px; border-radius: 9px; background: Theme.surface;
-                    border-width: 1px; border-color: job.state == 4 ? Theme.accent : Theme.rim;
+                    border-width: 1px; border-color: job.state == 4 || job.state == 8 ? Theme.accent : Theme.rim;
                 }
                 body := VerticalLayout {
                     x: 0px; y: 0px; width: parent.width;
@@ -125,8 +125,9 @@ export component TransferPanel inherits Rectangle {
                         if job.state == 4: Button { text: "Skip these"; compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
                         if job.state == 4: Button { text: "Replace"; accessible-name: "Replace. Existing files go to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
                         if job.retry: Button { text: "Try again"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
-                        if job.state <= 4: Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
-                        if job.state > 4 && job.reveal: Button { text: "Show folder"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
+                        if job.state == 8: Button { text: "Extract anyway"; compact: true; clicked => { FileDesk.transfer-action(job.id, 8); } }
+                        if job.state <= 4 || job.state == 8: Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
+                        if job.state > 4 && job.state < 8 && job.reveal: Button { text: "Show folder"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
                     }
                 }
             }

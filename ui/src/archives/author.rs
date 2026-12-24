@@ -148,7 +148,7 @@ pub(crate) fn create(
     }
     zip_reader::check_job(cancel, deadline)?;
     let target = crate::file_jobs::available_output(folder, basename.as_ref())?;
-    crate::file_jobs::publish(&output, &target)?;
+    crate::file_jobs::publish_fresh(&output, &target)?;
     Ok(target)
 }
 

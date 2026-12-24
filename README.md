@@ -79,7 +79,7 @@ Velocity can follow the Windows theme and accent color. It also supports high co
 | --- | --- |
 | Find a phrase | Search inside text and Markdown, and read text in screenshots with Windows OCR |
 | Clear out copies | Verify duplicates and tell hard links from separate copies |
-| Open an archive | Browse its contents and extract single files ([supported formats](docs/archive-capabilities.md)) |
+| Open an archive | Browse it, test it, or extract all of it or single files ([supported formats](docs/archive-capabilities.md)) |
 | Send a smaller file | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs, text and ZIPs offline, always as a separate copy |
 | Search an unplugged drive | Catalog it while connected and look up its filenames later |
 

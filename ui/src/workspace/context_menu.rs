@@ -1,7 +1,8 @@
 use super::{
     clipboard, convert, paint_marks, paint_pane, Action, Browser, Target, WorkspaceWindow,
 };
-use crate::{ExplorerCommand, FileCommand};
+use super::queue::Kind;
+use crate::{archives::unpack::Shape, ExplorerCommand, FileCommand};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
@@ -9,6 +10,9 @@ use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 pub(super) enum Choice {
     Options,
     Convert(convert::Format),
+    Extract(Shape),
+    ExtractTo,
+    TestArchive,
     File(FileCommand),
     /// 0 restore, 1 delete permanently, 2 empty the Recycle Bin.
     Bin(i32),
@@ -138,6 +142,9 @@ impl Browser {
                         Ok((convert::run(&files, format, cancel)?, None))
                     });
                 }
+                Choice::Extract(shape) => browser.unpack(&ui, files, Kind::Extract(shape)),
+                Choice::ExtractTo => browser.unpack_elsewhere(&ui, files),
+                Choice::TestArchive => browser.unpack(&ui, files, Kind::Test),
                 Choice::Open => ui.invoke_open_row(ui.get_selected_row()),
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::File(command) => ui.invoke_file_command(command),
@@ -242,8 +249,23 @@ impl Browser {
             let label = favorite_label(path);
             rows.insert(11, (Choice::Command(Action::Favorite), label, "favorite", true, false));
         }
+        let archives = local && !folder && files.iter().all(|file| crate::archives::supports(file));
+        if archives {
+            rows.insert(5, (Choice::Extract(Shape::Smart), "Extract", "extract", true, false));
+            if let Some(row) = rows.iter_mut().find(|row| matches!(row.0, Choice::Options)) {
+                (row.1, row.2, row.3) = ("Archive options", "archive", true);
+            }
+        }
         let submenu = rows.iter().position(|row| matches!(row.0, Choice::Options)).unwrap_or(0) as i32;
         let main = rows.len();
+        if archives {
+            rows.extend([
+                (Choice::Extract(Shape::Here), "Extract here", "extract", true, false),
+                (Choice::Extract(Shape::Folder), "Extract to a new folder", "new-folder", true, false),
+                (Choice::ExtractTo, "Extract to…", "reveal", true, false),
+                (Choice::TestArchive, "Test archive", "check", true, false),
+            ]);
+        }
         if editable && !folder {
             rows.extend(
                 convert::Format::options(files)

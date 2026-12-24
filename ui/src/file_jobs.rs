@@ -156,6 +156,19 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The same for files that were just written. A virus scanner can hold those for a moment.
+pub(crate) fn publish_fresh(source: &Path, target: &Path) -> io::Result<()> {
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Err(error) = publish(source, target) {
+        let busy = matches!(error.raw_os_error(), Some(5 | 32)) && target.symlink_metadata().is_err();
+        if !busy || std::time::Instant::now() > patience {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    Ok(())
+}
+
 fn rename_handle(file: &File, target: &Path) -> io::Result<()> {
     let before = Identity::read(file)?;
     rename_open_file(file, target)?;
@@ -225,6 +238,17 @@ pub(crate) struct Progress {
     pub checked: AtomicU64,
     pub files: AtomicU64,
     pub current: Mutex<String>,
+    pub question: Mutex<Question>,
+}
+
+/// Something a running job needs to know before it goes on.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Question {
+    #[default]
+    None,
+    /// An archive unpacks to this many bytes or more, which is far more than its own size.
+    Huge(u64),
+    Accepted,
 }
 
 /// Something that could not be transferred, and where it was meant to go.
@@ -527,6 +551,32 @@ pub(crate) struct Receipt {
     saved: Option<std::sync::Arc<tempfile::TempDir>>,
     undone: bool,
     new_folder: bool,
+    /// What a new folder held when it was made. It is only removed while that is still true.
+    contents: Option<u64>,
+}
+
+/// Names, sizes and dates below a folder as one number, the same in any order.
+fn contents_of(folder: &Path) -> io::Result<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut total = 0u64;
+    let mut pending = vec![folder.to_owned()];
+    while let Some(place) = pending.pop() {
+        for entry in fs::read_dir(&place)? {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            let path = entry.path();
+            let mut hash = DefaultHasher::new();
+            path.strip_prefix(folder).unwrap_or(&path).hash(&mut hash);
+            metadata.is_dir().hash(&mut hash);
+            if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                pending.push(path);
+            } else {
+                (metadata.len(), metadata.last_write_time()).hash(&mut hash);
+            }
+            total = total.wrapping_add(hash.finish());
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -702,6 +752,7 @@ pub(crate) fn transfer_with_options(
         saved: None,
         undone: false,
         new_folder: false,
+        contents: None,
     });
     Ok(Some((destination, receipt)))
 }
@@ -797,6 +848,33 @@ impl Receipt {
             saved: None,
             undone: false,
             new_folder: false,
+            contents: None,
+        })
+    }
+
+    /// Gives a finished file or folder its final name. Fails when the name is taken.
+    pub(crate) fn publish_new(source: &Path, target: &Path) -> Result<Self> {
+        let folder = source.symlink_metadata()?.is_dir();
+        let contents = if folder { Some(contents_of(source)?) } else { None };
+        publish_fresh(source, target)?;
+        Self::with_contents(target, contents)
+    }
+
+    /// For a folder that was just made and filled. Undo removes it while nothing in it has changed.
+    pub(crate) fn adopt(folder: &Path) -> Result<Self> {
+        Self::with_contents(folder, Some(contents_of(folder)?))
+    }
+
+    fn with_contents(target: &Path, contents: Option<u64>) -> Result<Self> {
+        Ok(Self {
+            source: target.to_owned(),
+            destination: target.to_owned(),
+            transfer: Transfer::Copy,
+            fingerprint: file_identity(target)?,
+            saved: None,
+            undone: false,
+            new_folder: false,
+            contents,
         })
     }
 
@@ -842,6 +920,13 @@ impl Receipt {
                 || (file.metadata()?.is_dir() && current.same_object(self.fingerprint)),
             "The file changed after the transfer"
         );
+        if let (Some(contents), false) = (self.contents, self.undone) {
+            ensure!(
+                contents_of(from)? == contents,
+                "Files in {} changed after they were extracted, so the folder stays",
+                from.display()
+            );
+        }
         rename_handle(&file, to)?;
         if matches!(self.transfer, Transfer::Move) {
             crate::workspace::moved(from, to);
@@ -1213,6 +1298,7 @@ fn rename_verified(
         saved: None,
         undone: false,
         new_folder: false,
+        contents: None,
     });
     Ok((target, receipt))
 }
@@ -1339,6 +1425,7 @@ pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
         saved: None,
         undone: false,
         new_folder: true,
+        contents: None,
     };
     Ok((target, receipt))
 }
@@ -1369,6 +1456,7 @@ pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf,
         saved: None,
         undone: false,
         new_folder: false,
+        contents: None,
     };
     Ok((target, receipt))
 }

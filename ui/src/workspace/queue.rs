@@ -11,7 +11,10 @@ use std::{
 
 use anyhow::ensure;
 
-use crate::file_jobs::{self, Conflict, Problem, Progress, Receipt, Transfer, TransferControl};
+use crate::{
+    archives::unpack::{self, Placed, Shape, Switches, Unpacked},
+    file_jobs::{self, Conflict, Problem, Progress, Question, Receipt, Transfer, TransferControl},
+};
 
 const AT_ONCE: usize = 2;
 const FINISHED: usize = 30;
@@ -21,6 +24,15 @@ pub(super) enum Kind {
     Copy,
     Move,
     Recycle,
+    Extract(Shape),
+    /// Reads archives to their end without writing anything.
+    Test,
+}
+
+impl Kind {
+    fn unpacks(self) -> bool {
+        matches!(self, Self::Extract(_) | Self::Test)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +99,8 @@ pub(super) struct Job {
     pub verify: bool,
     cut: Option<u32>,
     _hold: Option<tempfile::TempDir>,
+    /// Unpacked archives that wait for an answer about taken names.
+    unpacked: Vec<Unpacked>,
     cancel: Arc<AtomicBool>,
     sample: (Instant, u64),
 }
@@ -123,6 +137,18 @@ impl Job {
         self.paused.load(Ordering::Acquire)
     }
 
+    /// The size of an archive that needs a yes before it is unpacked further.
+    pub fn huge(&self) -> Option<u64> {
+        match *self.progress.question.lock().unwrap() {
+            Question::Huge(bytes) if !self.phase.finished() => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub fn asks(&self) -> bool {
+        self.phase == Phase::Asking || self.huge().is_some()
+    }
+
     pub fn can_retry(&self) -> bool {
         self.phase.finished() && (self.left > 0 || self.problems.iter().any(|problem| problem.retry))
     }
@@ -146,9 +172,24 @@ type Report = dyn Fn(Finished) + Send + Sync;
 pub(super) struct Queue {
     jobs: Mutex<Vec<Job>>,
     next: AtomicUsize,
+    /// Hidden folders that are being removed right now.
+    clearing: Arc<AtomicUsize>,
 }
 
 impl Queue {
+    /// Large folders take a while to remove, so the window does not wait for it.
+    fn discard(&self, unpacked: Vec<Unpacked>) {
+        if unpacked.is_empty() {
+            return;
+        }
+        let clearing = self.clearing.clone();
+        clearing.fetch_add(1, Ordering::AcqRel);
+        std::thread::spawn(move || {
+            drop(unpacked);
+            clearing.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
     pub fn read<T>(&self, view: impl FnOnce(&[Job]) -> T) -> T {
         view(&self.jobs.lock().unwrap())
     }
@@ -177,7 +218,8 @@ impl Queue {
         self.cancel_all();
         let limit = Instant::now() + Duration::from_secs(5);
         while Instant::now() < limit
-            && self.read(|jobs| jobs.iter().any(|job| matches!(job.phase, Phase::Counting | Phase::Running)))
+            && (self.clearing.load(Ordering::Acquire) > 0
+                || self.read(|jobs| jobs.iter().any(|job| matches!(job.phase, Phase::Counting | Phase::Running))))
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -185,11 +227,7 @@ impl Queue {
 
     pub fn add(self: &Arc<Self>, request: Request, runtime: &tokio::runtime::Handle, report: Arc<Report>) -> i32 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) as i32 + 1;
-        let items: Vec<_> = request
-            .paths
-            .into_iter()
-            .map(|source| Item { source, folder: None })
-            .collect();
+        let items: Vec<_> = request.paths.into_iter().map(|source| Item { source, folder: None }).collect();
         let job = Job {
             id,
             kind: request.kind,
@@ -213,6 +251,7 @@ impl Queue {
             verify: request.verify,
             cut: request.cut,
             _hold: request.hold,
+            unpacked: vec![],
             cancel: Arc::default(),
             sample: (Instant::now(), 0),
         };
@@ -256,23 +295,37 @@ impl Queue {
         self.jobs.lock().unwrap().iter_mut().find(|job| job.id == id).map(change)
     }
 
+    /// Lets a job go on that asked about its size.
+    pub fn accept(&self, id: i32) {
+        self.edit(id, |job| {
+            *job.progress.question.lock().unwrap() = Question::Accepted;
+            job.paused.store(false, Ordering::Release);
+        });
+    }
+
     pub fn pause(&self, id: i32) {
         self.edit(id, |job| {
+            if job.huge().is_some() {
+                return;
+            }
             job.paused.fetch_xor(true, Ordering::AcqRel);
             job.speed = 0.;
         });
     }
 
     pub fn cancel(&self, id: i32) {
-        self.edit(id, |job| {
+        let unpacked = self.edit(id, |job| {
             job.cancel.store(true, Ordering::Release);
             let idle = matches!(job.phase, Phase::Waiting | Phase::Asking);
             if idle {
                 job.phase = Phase::Canceled;
                 job.reported = true;
-                job.message = "Canceled before it started".into();
+                let ready = !job.unpacked.is_empty();
+                job.message = if ready { "Canceled. The extracted files were removed" } else { "Canceled before it started" }.into();
             }
+            if idle { std::mem::take(&mut job.unpacked) } else { vec![] }
         });
+        self.discard(unpacked.unwrap_or_default());
     }
 
     pub fn cancel_all(&self) {
@@ -366,6 +419,11 @@ impl Queue {
             receipts: vec![],
             ended: true,
         };
+        if kind.unpacks() {
+            let switches = Switches { cancel: cancel.clone(), pause: paused.clone(), progress: progress.clone() };
+            self.unpack(id, kind, items, folder.as_deref(), policy, &control, &switches, &problems, &mut outcome);
+            return outcome;
+        }
         let mut sources = HashSet::new();
         if kind != Kind::Copy {
             sources.extend(items.iter().filter_map(|item| item.source.parent().map(Path::to_owned)));
@@ -386,7 +444,7 @@ impl Queue {
                     job.phase = Phase::Asking;
                 });
                 outcome.ended = false;
-                outcome.message = "Some names are already in use. Choose what to do in Transfers".into();
+                outcome.message = TAKEN.into();
                 return outcome;
             }
         }
@@ -461,6 +519,179 @@ impl Queue {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn unpack(
+        &self,
+        id: i32,
+        kind: Kind,
+        items: Vec<Item>,
+        folder: Option<&Path>,
+        policy: Option<Conflict>,
+        control: &TransferControl<'_>,
+        switches: &Switches,
+        problems: &Mutex<Vec<Problem>>,
+        outcome: &mut Finished,
+    ) {
+        let canceled = || switches.cancel.load(Ordering::Acquire);
+        // Several selected parts of one archive are one job.
+        let mut seen = HashSet::new();
+        let items: Vec<_> = items
+            .into_iter()
+            .map(|item| Item { source: unpack::lead(&item.source), ..item })
+            .filter(|item| seen.insert(item.source.clone()))
+            .collect();
+        self.edit(id, |job| {
+            if job.unpacked.is_empty() && job.done == 0 {
+                job.title = title(kind, &items, folder);
+                job.total = items.len();
+                job.left = items.len();
+            }
+        });
+        let shape = match kind {
+            Kind::Extract(shape) => Some(shape),
+            _ => None,
+        };
+        let failed = |item: &Item, place: &Path, error: &anyhow::Error| {
+            let (source, folder, retry) = (item.source.clone(), place.into(), !unpack::locked(error));
+            problems.lock().unwrap().push(Problem { source, folder, reason: format!("{error:#}"), retry });
+        };
+        let place_of = |item: &Item| {
+            let beside = item.source.parent().unwrap_or(&item.source);
+            item.folder.as_deref().or(folder).unwrap_or(beside).to_owned()
+        };
+        // Look at every archive before anything is written.
+        let mut plans = Vec::new();
+        let (mut work, mut taken) = (0, 0);
+        let mut needed = std::collections::HashMap::<Option<u32>, (PathBuf, u64)>::new();
+        for item in items {
+            let place = place_of(&item);
+            if control.stopped() {
+                plans.push((item, place, None));
+                continue;
+            }
+            match unpack::forecast(&item.source, shape.map(|shape| (place.as_path(), shape)), switches) {
+                Ok(forecast) => {
+                    work += forecast.work;
+                    taken += forecast.taken;
+                    let volume = shape.and_then(|_| file_jobs::volume_of(&place));
+                    needed.entry(volume).or_insert((place.clone(), 0)).1 += forecast.needed.unwrap_or(0);
+                    plans.push((item, place, forecast.needed));
+                }
+                Err(_) if canceled() => plans.push((item, place, None)),
+                Err(error) => failed(&item, &place, &error),
+            }
+        }
+        let back = |plans: Vec<(Item, PathBuf, Option<u64>)>| plans.into_iter().map(|(item, ..)| item).collect::<Vec<_>>();
+        if policy.is_none() && taken > 0 && !canceled() {
+            self.edit(id, |job| {
+                job.problems.append(&mut problems.lock().unwrap());
+                job.items = back(plans);
+                job.conflicts = taken;
+                job.phase = Phase::Asking;
+            });
+            outcome.ended = false;
+            outcome.message = TAKEN.into();
+            return;
+        }
+        let full = shape.and_then(|_| {
+            needed.values().find_map(|(place, bytes)| {
+                let free = file_jobs::free_space(place)?;
+                (*bytes > free).then(|| {
+                    let (bytes, free) = (crate::format_bytes(*bytes), crate::format_bytes(free));
+                    format!("Not enough space. The files need {bytes} and the drive has {free} free")
+                })
+            })
+        });
+        if let Some(message) = full {
+            self.edit(id, |job| {
+                job.items = back(plans);
+                job.message = message;
+            });
+            self.close(id, problems, outcome);
+            return;
+        }
+        let mut waiting = self.edit(id, |job| {
+            job.bytes = work;
+            job.phase = Phase::Running;
+            job.left = plans.len();
+            std::mem::take(&mut job.unpacked)
+        }).unwrap_or_default();
+        let mut placed = Placed::default();
+        let mut undecided = Vec::new();
+        let mut settle = |unpacked: Unpacked, placed: &mut Placed| {
+            if policy.is_none() && unpacked.taken() > 0 {
+                undecided.push(unpacked);
+                return;
+            }
+            // Only a name that was taken in the last moment is still open here.
+            if let Err(error) = unpacked.place(policy.unwrap_or(Conflict::KeepBoth), control, placed) {
+                let source = unpacked.folder().to_owned();
+                problems.lock().unwrap().push(Problem { folder: source.clone(), source, reason: format!("{error:#}"), retry: false });
+            }
+        };
+        for unpacked in waiting.drain(..) {
+            settle(unpacked, &mut placed);
+        }
+        let mut plans = plans.into_iter();
+        while let Some((item, place, size)) = plans.next() {
+            if control.stopped() {
+                self.edit(id, |job| job.items = std::iter::once(item).chain(back(plans.collect())).collect());
+                break;
+            }
+            let result = match shape {
+                Some(shape) => unpack::unpack(&item.source, &place, shape, size, switches),
+                None => Ok(unpack::test(&item.source, size, switches)),
+            };
+            let result = result.and_then(|mut end| match end.failure.take() {
+                // What could be read from a damaged archive is still worth having.
+                Some(error) if canceled() || file_jobs::drive_lost(&error) => Err(error),
+                failure => {
+                    problems.lock().unwrap().append(&mut end.problems);
+                    if let Some(unpacked) = end.unpacked {
+                        settle(unpacked, &mut placed);
+                    }
+                    failure.map_or(Ok(()), Err)
+                }
+            });
+            let lost = result.as_ref().is_err_and(file_jobs::drive_lost);
+            if canceled() || lost {
+                self.edit(id, |job| {
+                    job.items = std::iter::once(item).chain(back(plans.collect())).collect();
+                    if let (true, Err(error)) = (lost, &result) {
+                        job.message = format!("Stopped. The drive is full or unavailable · {error:#}");
+                    }
+                });
+                break;
+            }
+            if let Err(error) = &result {
+                failed(&item, &place, error);
+            }
+            self.edit(id, |job| {
+                job.done += usize::from(result.is_ok());
+                job.left = job.left.saturating_sub(1);
+            });
+        }
+        outcome.arrived = placed.arrived;
+        outcome.receipts = placed.receipts;
+        let asks = !undecided.is_empty() && !canceled();
+        if asks {
+            let taken = undecided.iter().map(Unpacked::taken).sum();
+            self.edit(id, |job| {
+                job.problems.append(&mut problems.lock().unwrap());
+                job.skipped += placed.skipped;
+                job.conflicts = taken;
+                job.unpacked = undecided;
+                job.phase = Phase::Asking;
+            });
+            outcome.ended = false;
+            outcome.message = TAKEN.into();
+            return;
+        }
+        drop(undecided);
+        self.edit(id, |job| job.skipped += placed.skipped);
+        self.close(id, problems, outcome);
+    }
+
     fn prepare(&self, id: i32, kind: Kind, items: &[Item], folder: Option<&Path>, control: &TransferControl<'_>) -> anyhow::Result<()> {
         let place = items.iter().find_map(|item| item.folder.as_deref()).or(folder);
         let volume = place.and_then(file_jobs::volume_of);
@@ -533,18 +764,37 @@ impl Queue {
                 Phase::Done
             };
             let stopped = std::mem::take(&mut job.message);
-            let mut parts = if job.kind == Kind::Recycle {
-                vec![format!("{} sent to the Windows Recycle Bin", job.done)]
-            } else {
-                vec![format!("{} completed", job.done), format!("{} skipped", job.skipped), format!("{failed} failed")]
+            let files = job.progress.files.load(Ordering::Relaxed);
+            let plural = |count: u64, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
+            let mut parts = match job.kind {
+                Kind::Recycle => vec![format!("{} sent to the Windows Recycle Bin", job.done)],
+                Kind::Extract(_) => vec![format!("{} extracted", plural(files, "file"))],
+                Kind::Test if job.phase == Phase::Done => vec![format!("No problems found in {}", plural(files, "file"))],
+                Kind::Test => vec![format!("{} right", plural(files, "file"))],
+                _ => vec![format!("{} completed", job.done), format!("{} skipped", job.skipped), format!("{failed} failed")],
             };
+            if job.kind.unpacks() {
+                if job.phase == Phase::Canceled {
+                    parts.clear();
+                }
+                if job.skipped > 0 {
+                    parts.push(format!("{} left out, because the name is taken", job.skipped));
+                }
+                if failed > 0 {
+                    parts.push(plural(failed as u64, "problem"));
+                }
+            }
             if job.kind == Kind::Recycle && failed > 0 {
                 parts.push(format!("{failed} failed"));
             }
             if job.left > 0 {
-                parts.push(format!("{} not started", job.left));
+                parts.push(match job.kind {
+                    Kind::Extract(_) => format!("{} not extracted", plural(job.left as u64, "archive")),
+                    Kind::Test => format!("{} not tested", plural(job.left as u64, "archive")),
+                    _ => format!("{} not started", job.left),
+                });
             }
-            if undoable > 0 && undoable < job.done {
+            if undoable > 0 && undoable < job.done && !job.kind.unpacks() {
                 parts.push(format!("{undoable} can be undone"));
             }
             if !stopped.is_empty() {
@@ -576,6 +826,8 @@ fn conflicts(item: &Item, folder: Option<&Path>, control: &TransferControl<'_>) 
         && !item.source.parent().is_some_and(|parent| super::clipboard::same_folder(parent, folder))
 }
 
+const TAKEN: &str = "Some names are already in use. Choose what to do in Transfers";
+
 fn title(kind: Kind, items: &[Item], folder: Option<&Path>) -> String {
     let what = match items {
         [item] => item.source.file_name().unwrap_or(item.source.as_os_str()).to_string_lossy().into_owned(),
@@ -585,6 +837,9 @@ fn title(kind: Kind, items: &[Item], folder: Option<&Path>) -> String {
     match (kind, place) {
         (Kind::Copy, Some(place)) => format!("Copy {what} to {place}"),
         (Kind::Move, Some(place)) => format!("Move {what} to {place}"),
+        (Kind::Extract(_), Some(place)) => format!("Extract {what} to {place}"),
+        (Kind::Extract(_), None) => format!("Extract {what}"),
+        (Kind::Test, _) => format!("Test {what}"),
         _ => format!("Move {what} to the Recycle Bin"),
     }
 }
@@ -653,6 +908,57 @@ mod tests {
         assert_eq!(fs::read(to.join("a.txt")).unwrap(), b"old");
         assert_eq!(fs::read(to.join("a (2).txt")).unwrap(), b"new");
         assert_eq!(end.receipts.len(), 2);
+    }
+
+    fn left_over(folder: &Path) -> usize {
+        fs::read_dir(folder).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with(".velocity-")).count()
+    }
+
+    #[test]
+    fn archives_ask_about_taken_names_before_or_after_unpacking() {
+        // A tar file only tells its names while it is read, so its files wait in the hidden folder.
+        for (kind, ready) in [("zip", 0), ("tar", 1)] {
+            let bench = Bench::new();
+            let to = bench.folder("to");
+            let archive = bench.root.path().join(format!("trip.{kind}"));
+            fs::write(&archive, unpack::tests::pack_files(kind, &[("trip/a.txt", b"new"), ("trip/b.txt", b"b")])).unwrap();
+            fs::create_dir(to.join("trip")).unwrap();
+            fs::write(to.join("trip/a.txt"), "old").unwrap();
+            let id = bench.start(Kind::Extract(Shape::Smart), vec![archive.clone()], &to, None);
+            assert!(!bench.end().ended);
+            bench.queue.read(|jobs| assert_eq!((jobs[0].phase, jobs[0].conflicts), (Phase::Asking, 1), "{kind}"));
+            assert_eq!(left_over(&to), ready, "{kind}");
+            bench.queue.decide(id, Conflict::Skip);
+            bench.go();
+            let end = bench.end();
+            assert!(end.message.starts_with("2 files extracted · 1 left out"), "{kind}: {}", end.message);
+            assert_eq!((fs::read(to.join("trip/a.txt")).unwrap(), fs::read(to.join("trip/b.txt")).unwrap()), (b"old".to_vec(), b"b".to_vec()));
+            assert_eq!((left_over(&to), end.receipts.len()), (0, 1), "{kind}");
+
+            let id = bench.start(Kind::Extract(Shape::Smart), vec![archive], &to, None);
+            assert!(!bench.end().ended);
+            bench.queue.cancel(id);
+            bench.queue.shut_down();
+            assert_eq!(left_over(&to), 0, "{kind}");
+            assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn tests_and_broken_archives_say_what_happened() {
+        let bench = Bench::new();
+        let to = bench.folder("to");
+        let (good, bad) = (bench.root.path().join("good.7z"), bench.root.path().join("bad.zip"));
+        fs::write(&good, unpack::tests::pack_files("7z", &[("a.txt", b"a"), ("b.txt", b"b")])).unwrap();
+        fs::write(&bad, b"PK\x03\x04 and nothing else").unwrap();
+        bench.start(Kind::Test, vec![good.clone()], &to, None);
+        assert_eq!(bench.end().message, "No problems found in 2 files");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        bench.start(Kind::Extract(Shape::Smart), vec![bad.clone(), good], &to, None);
+        let end = bench.end();
+        assert!(end.message.starts_with("2 files extracted · 1 problem"), "{}", end.message);
+        assert_eq!(fs::read(to.join("good/b.txt")).unwrap(), b"b");
+        bench.queue.read(|jobs| assert_eq!(jobs.last().unwrap().problems[0].source, bad));
     }
 
     #[test]

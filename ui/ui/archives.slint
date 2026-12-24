@@ -46,6 +46,8 @@ export component ArchiveWindow inherits VelocityWindow {
     callback member-to-shelf(int);
     callback extract-row(int, string);
     callback extract-to-workspace(int, string);
+    // Unpacks the whole archive, or only checks it.
+    callback unpack(bool);
     callback choose-project();
     callback open-project(int);
     callback remove-project();
@@ -81,6 +83,8 @@ export component ArchiveWindow inherits VelocityWindow {
         HorizontalLayout {
             spacing: 7px;
             Text { text: browsing ? "Archive browser" : "Archive search"; color: Theme.ink; font-weight: 600; font-size: 20px; vertical-alignment: center; horizontal-stretch: 1; }
+            if browsing: Button { text: "Extract all"; primary: true; enabled: !busy; clicked => { unpack(false); } }
+            if browsing: Button { text: "Test"; accessible-name: "Test archive"; quiet: true; enabled: !busy; clicked => { unpack(true); } }
             if browsing || location != "": Button { text: "Projects"; quiet: true; enabled: !busy; clicked => { show-projects(); } }
             if location != "": Button { text: "Refresh"; quiet: true; enabled: !busy; clicked => { refresh(); } }
             if !browsing && location != "": Button { text: "Remove project"; quiet: true; enabled: !busy; clicked => { remove-project(); } }
@@ -188,7 +192,7 @@ export component ArchiveWindow inherits VelocityWindow {
             if busy: Button { text: "Cancel"; clicked => { cancel(); } }
             if browsing && !busy: Button { text: "Preview"; accessible-name: "Preview member, Space"; enabled: can-use-member && (!encrypted || password.text != ""); clicked => { preview-row(selected, password.text); } }
             if browsing && !busy: Button { text: "Add to Shelf"; quiet: true; compact: true; enabled: can-use-member; clicked => { member-to-shelf(selected); } }
-            if browsing && !busy: Button { text: "Extract file"; primary: true; enabled: can-use-member && (!encrypted || password.text != ""); clicked => { extract-row(selected, password.text); } }
+            if browsing && !busy: Button { text: "Extract file"; enabled: can-use-member && (!encrypted || password.text != ""); clicked => { extract-row(selected, password.text); } }
             if browsing && !busy && workspace-destination != "": Button { text: "Extract to workspace"; compact: true; enabled: can-use-member && (!encrypted || password.text != ""); accessible-name: "Extract to " + workspace-destination; clicked => { extract-to-workspace(selected, password.text); } }
         }
     }
