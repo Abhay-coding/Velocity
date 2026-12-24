@@ -19,14 +19,14 @@ component Entry inherits HorizontalLayout {
     in property <string> name;
     in property <string> note;
     spacing: 10px;
-    Text { text: name; width: 150px * Theme.text-scale; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; }
-    Text { text: note; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; wrap: word-wrap; }
+    Text { text: name; width: 150px * Theme.text-scale; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; }
+    Text { text: note; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
 }
 
 export component ExplorerSheet inherits Sheet {
     callback closed();
     title: "File Explorer menu";
-    wanted-width: 520px; wanted-height: 372px;
+    wanted-width: 520px; wanted-height: 338px;
     close => { ExplorerMenu.open = false; closed(); }
     VerticalLayout {
         vertical-stretch: 1; spacing: 8px; alignment: start;
