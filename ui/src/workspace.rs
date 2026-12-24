@@ -42,6 +42,7 @@ mod duplicates;
 mod explorer_habits;
 mod favorites;
 mod file_commands;
+mod found;
 mod handed;
 mod model;
 mod photos;
@@ -1522,6 +1523,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
                 Some(summary) => summary.text().into(),
                 None => "".into(),
             },
+            extracted: pane.archive.as_ref().is_some_and(|summary| summary.extracted.is_some()),
             editable: pane.archive.as_ref().is_some_and(|summary| summary.opened.editable),
             chosen: pane.archive.as_ref().map_or(0, |_| visit.marks.count().max(usize::from(selected.is_some()))) as i32,
             lock: pane.lock.as_ref().map_or(0, |lock| lock.stage as i32),

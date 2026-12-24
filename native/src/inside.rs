@@ -165,11 +165,13 @@ impl Inside {
         }
     }
 
-    /// Every file with its path, date and size, for the ones whose name has one of these endings.
-    pub fn files(&self, extensions: &[&str]) -> Vec<(PathBuf, u64, u64)> {
+    /// The files in archives below these folders whose name has one of these endings, with date and size.
+    /// An unknown size is the largest number there is.
+    pub fn files(&self, folders: &[PathBuf], extensions: &[&str]) -> Vec<(PathBuf, u64, u64)> {
+        let Ok(scope) = Term::scopes(folders.iter().map(PathBuf::as_path)) else { return Vec::new() };
         let kind = Term::Extension(extensions.iter().map(|extension| (*extension).to_owned()).collect());
         (0..self.len())
-            .filter(|&index| kind.allows_name(self.names.get(index)))
+            .filter(|&index| kind.allows_name(self.names.get(index)) && self.matches(&scope, index, ""))
             .map(|index| (self.path(index), u64::from(self.places[index].modified), self.sizes[index]))
             .collect()
     }

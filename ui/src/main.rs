@@ -3,6 +3,7 @@
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
@@ -66,10 +67,37 @@ struct SearchState {
     page: Vec<SearchResultItem>,
     highlights: Vec<Vec<NameSpan>>,
     paths: Vec<PathBuf>,
+    /// The archive of each path that lies in one.
+    archives: HashMap<PathBuf, PathBuf>,
     marks: commands::Marks,
     total: Option<usize>,
     query: Option<SearchQuery>,
     snapshot_revision: Option<u64>,
+}
+
+impl SearchState {
+    fn clear_rows(&mut self) {
+        self.page.clear();
+        self.highlights.clear();
+        self.paths.clear();
+        self.archives.clear();
+    }
+
+    /// The folder that a row stands for: itself, or the one that holds the file or its archive.
+    fn folder(&self, id: i32) -> Option<PathBuf> {
+        let (row, path) = self.page.get(id as usize).zip(self.paths.get(id as usize))?;
+        if row.is_directory { return Some(path.clone()); }
+        self.archives.get(path).unwrap_or(path).parent().map(Path::to_owned)
+    }
+}
+
+/// How a file in an archive is listed, such as `photos.zip › `.
+fn archive_label(archive: &Path) -> String {
+    let name = archive.file_name().unwrap_or_default().to_string_lossy();
+    let count = name.chars().count();
+    if count <= 36 { return format!("{name} › "); }
+    let end: String = name.chars().skip(count - 10).collect();
+    format!("{}…{end} › ", name.chars().take(24).collect::<String>())
 }
 
 fn file_icon_category(path: &Path) -> &'static str {
@@ -176,17 +204,19 @@ fn update_page(
         results.partial && results.snapshot_revision.is_some() && !results.results.is_empty(),
     );
     if offset == 0 {
-        state.page.clear();
-        state.highlights.clear();
-        state.paths.clear();
+        state.clear_rows();
     }
     for (index, result) in results.results.into_iter().enumerate() {
         let suggested = !result.suggested_name.is_empty();
-        if suggested { state.highlights.push(result.suggested_name); }
+        let label = result.archive.as_deref().map(archive_label).unwrap_or_default();
+        if suggested {
+            let label = (!label.is_empty()).then(|| NameSpan { text: label.clone(), matched: false });
+            state.highlights.push(label.into_iter().chain(result.suggested_name).collect());
+        }
         state.page.push(SearchResultItem {
             id: (offset + index) as i32,
             category: file_icon_category(&result.path).into(),
-            name: result.name.into(),
+            name: (label + &result.name).into(),
             suggested,
             match_note: result.event.map(|event| {
                 let action = match event.kind {
@@ -215,6 +245,7 @@ fn update_page(
                 .into(),
             is_directory: result.is_directory,
         });
+        if let Some(archive) = result.archive { state.archives.insert(result.path.clone(), archive); }
         state.paths.push(result.path);
     }
     locations::label_locations(&mut state.page, &state.paths);
@@ -228,7 +259,7 @@ async fn show_excerpts(
     (weak, state): (slint::Weak<SearchBar>, Arc<Mutex<SearchState>>),
     generation: i32,
     phrases: Vec<String>,
-    paths: Vec<PathBuf>,
+    paths: Vec<(PathBuf, Option<PathBuf>)>,
     start: usize,
     close: bool,
 ) {
@@ -285,9 +316,7 @@ fn receive_page(
         Err(err) => {
             if !ui.get_event_coverage().is_empty() {
                 ui.set_event_coverage("".into());
-                state.page.clear();
-                state.highlights.clear();
-                state.paths.clear();
+                state.clear_rows();
                 state.total = None;
                 state.snapshot_revision = None;
                 ui.set_can_load_more(false);
@@ -563,11 +592,7 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
-    let archive_settings = (!temporary)
-        .then(|| folder_setup::settings_path("archive-projects.toml"))
-        .transpose()?;
-    archives::initialize(runtime.handle().clone(), archive_settings)
-        .map_err(|error| VelocityError::Config(error.to_string()))?;
+    runtime.spawn_blocking(archives::tree::sweep);
     let shelf_settings = (!temporary)
         .then(|| folder_setup::settings_path("shelf.toml"))
         .transpose()?;
@@ -613,7 +638,6 @@ fn main() -> VelocityResult<()> {
         }
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
-        archives::apply_appearance(appearance);
         workspace::quick::apply_appearance(appearance);
     });
     ui.on_workspace_theme_changed(move |dark| {
@@ -630,11 +654,16 @@ fn main() -> VelocityResult<()> {
         native.clone(),
         (!temporary && native.is_some()).then(|| folder_setup::settings_path("search-preferences.toml")).transpose()?,
     );
+    let store = |name: &str| std::env::var_os("LOCALAPPDATA").filter(|_| !temporary)
+        .map(|local| PathBuf::from(local).join("Velocity").join(name));
+    let archived = native.clone().map(|native| {
+        let settings = (!temporary).then(|| folder_setup::settings_path("archive-projects.toml")).transpose()?;
+        Ok::<_, VelocityError>(archives::index::ArchiveIndex::open(native, settings, store("archives")))
+    }).transpose()?;
+    archives::index::wire(&ui, archived.clone());
     let content = native.clone().map(|native| {
         let settings = (!temporary).then(|| folder_setup::settings_path("content-search.toml")).transpose()?;
-        let folder = std::env::var_os("LOCALAPPDATA").filter(|_| !temporary)
-            .map(|local| PathBuf::from(local).join("Velocity").join("content"));
-        Ok::<_, VelocityError>(content_index::ContentIndex::open(native, settings, folder))
+        Ok::<_, VelocityError>(content_index::ContentIndex::open(native, settings, store("content"), archived.clone()))
     }).transpose()?;
     content_index::wire(&ui, content.clone());
     query_help::update(&ui, "", &assist, None);
@@ -649,12 +678,6 @@ fn main() -> VelocityResult<()> {
         ui.set_coverage(format!("{backend} · Starting").into());
     }
     let state = Arc::new(Mutex::new(SearchState::default()));
-    let archive_search = ui.as_weak();
-    ui.on_search_archive_members(move || {
-        if let Some(ui) = archive_search.upgrade() {
-            archives::show_projects(ui.get_dark());
-        }
-    });
     // Home, the index and folder tabs use one native window and one command palette.
     let home = ui.as_weak();
     ui.on_home_requested(move || {
@@ -727,7 +750,8 @@ fn main() -> VelocityResult<()> {
     let preview_timing = if config.ui.preview_enabled {
         let preview_state = state.clone();
         Some(preview::connect(&ui, &runtime, config.ui.preview_max_size_mb, move |id| {
-            preview_state.lock().unwrap().paths.get(id as usize).cloned()
+            let state = preview_state.lock().unwrap();
+            state.paths.get(id as usize).map(|path| (path.clone(), state.archives.get(path).cloned()))
         }))
     } else { None };
 
@@ -936,9 +960,7 @@ fn main() -> VelocityResult<()> {
         state.pending_open = None;
         let refresh_limit = refresh.then(|| state.page.len().max(max_results));
         if !refresh {
-            state.page.clear();
-            state.highlights.clear();
-            state.paths.clear();
+            state.clear_rows();
             state.marks = commands::Marks::default();
             commands::paint_search_marks(&ui, &state);
             state.total = None;
@@ -1104,7 +1126,7 @@ fn main() -> VelocityResult<()> {
             };
             match outcome {
                 Ok(SearchCompletion::Page(page)) => {
-                    let paths = page.results.iter().map(|row| row.path.clone()).collect();
+                    let paths = page.results.iter().map(|row| (row.path.clone(), row.archive.clone())).collect();
                     deliver_page(Ok(page), true);
                     show_excerpts(excerpts, generation, phrases, paths, 0, close).await;
                 }
@@ -1167,7 +1189,7 @@ fn main() -> VelocityResult<()> {
                 }
                 result => result.map(|page| (page, offset)),
             };
-            let paths = outcome.as_ref().map(|(page, _)| page.results.iter().map(|row| row.path.clone()).collect()).unwrap_or_default();
+            let paths = outcome.as_ref().map(|(page, _)| page.results.iter().map(|row| (row.path.clone(), row.archive.clone())).collect()).unwrap_or_default();
             let start = outcome.as_ref().map_or(0, |(_, start)| *start);
             let excerpts = (weak.clone(), page_state.clone());
             let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -1199,6 +1221,7 @@ fn main() -> VelocityResult<()> {
         let detail_refresh = std::cell::Cell::new(Instant::now());
         let assist = assist.clone();
         let content = content.clone();
+        let archived = archived.clone();
         let folder_browser = browser.clone();
         timer.start(
             slint::TimerMode::Repeated,
@@ -1274,6 +1297,7 @@ fn main() -> VelocityResult<()> {
                 assist.show_locations(&ui, &status.roots.iter().filter(|root| root.state != RootState::Skipped).map(|root| root.root.clone()).collect::<Vec<_>>());
                 let open_folder = folder_browser.active_folder().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
                 if ui.get_open_folder() != open_folder.as_str() { ui.set_open_folder(open_folder.into()); }
+                if let Some(archived) = &archived { archives::index::show(&ui, archived); }
                 let content_files = content.as_ref().map_or(0, |content| content_index::show(&ui, content));
                 // New dates, sizes or contents only matter to searches that depend on them.
                 let details = (status.metadata_revision, content_files);
@@ -1420,9 +1444,18 @@ fn main() -> VelocityResult<()> {
             let result = {
                 let state = state.lock().unwrap();
                 state.paths.get(id as usize).zip(state.page.get(id as usize))
-                    .map(|(path, row)| (path.clone(), row.is_directory))
+                    .map(|(path, row)| (path.clone(), row.is_directory, state.archives.get(path).cloned()))
             };
-            if let (Some(ui), Some((path, directory))) = (weak.upgrade(), result) {
+            if let (Some(ui), Some((path, directory, archive))) = (weak.upgrade(), result) {
+                if let Some(archive) = archive {
+                    assist.remember(&ui, &query_help::combine(&ui.get_query_text(), &ui.get_visual_filters()));
+                    if parent {
+                        folder_browser.found_command(&ui, commands::Action::OpenContaining, &[], Some(&path), &HashMap::from([(path.clone(), archive)]));
+                    } else {
+                        folder_browser.open_found(&ui, archive, path);
+                    }
+                    return;
+                }
                 if std::fs::symlink_metadata(&path)
                     .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
                 {
@@ -1469,9 +1502,12 @@ fn main() -> VelocityResult<()> {
     ui.on_details_requested(move |id| {
         let id = id as usize;
         let Some(ui) = weak.upgrade() else { return };
-        let Some(path) = details_state.lock().unwrap().paths.get(id).cloned() else {
-            return;
+        let path = {
+            let state = details_state.lock().unwrap();
+            // The index knows all there is about files in archives.
+            state.paths.get(id).filter(|path| !state.archives.contains_key(*path)).cloned()
         };
+        let Some(path) = path else { return };
         let generation = ui.get_search_generation();
         let (weak, state) = (weak.clone(), details_state.clone());
         handle.spawn(async move {

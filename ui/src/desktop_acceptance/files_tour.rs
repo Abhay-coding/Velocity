@@ -722,6 +722,57 @@ impl Tour<'_> {
         on_ui(self.ui, |ui| ui.global::<FileDesk>().get_transfers().row_data(0).unwrap().id).await
     }
 
+    /// Files in archives among the results of the main search.
+    async fn found(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Travel");
+        std::fs::create_dir_all(&folder)?;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join("Summer trip with everyone 2025 complete.zip"))?);
+        for (name, text) in [("Hotel/Harbour booking.txt", "Two nights by the harbour.\nBreakfast is included."), ("Hotel/Harbour map.md", "# The way to the harbour"), ("Beach.txt", "sand")] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).map_err(|error| failure(&error.to_string()))?;
+            std::io::Write::write_all(&mut zip, text.as_bytes())?;
+        }
+        zip.finish().map_err(|error| failure(&error.to_string()))?;
+        std::fs::write(folder.join("Harbour tickets.txt"), "Pier 4")?;
+        std::env::set_var("VELOCITY_ARCHIVE_FOLDER", &folder);
+        on_ui(self.ui, |ui| {
+            ui.invoke_show_home();
+            ui.invoke_restore_search("harbour".into(), 0);
+            ui.invoke_show_filter("archives".into(), "Inside archives".into());
+        })
+        .await?;
+        ui_wait(self.ui, "the plain file only", |ui| !ui.get_searching() && ui.get_search_results().row_count() == 1).await?;
+        self.shot("found-off").await?;
+        on_ui(self.ui, |ui| ui.invoke_archives_action(9, 0)).await?;
+        ui_wait(self.ui, "the files in the archive", |ui| !ui.get_searching() && ui.get_search_results().row_count() == 3 && ui.get_archives_status().starts_with("3 files in 1 archive · ")).await?;
+        self.shot("found").await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("found-light").await?;
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(560., 520.))).await?;
+        self.shot("found-narrow").await?;
+        on_ui(self.ui, |ui| {
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+            ui.set_dark(true);
+            ui.invoke_show_filter("archives".into(), "Inside archives".into());
+            ui.invoke_toggle_command_preview();
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.invoke_focus_search()).await?;
+        for _ in 0..4 {
+            if on_ui(self.ui, |ui| ui.get_detail().name.ends_with("› Harbour booking.txt")).await? { break; }
+            on_ui(self.ui, |ui| press(&ui, slint::platform::Key::DownArrow)).await?;
+            sleep(Duration::from_millis(100)).await;
+        }
+        ui_wait(self.ui, "the preview", |ui| ui.get_quick_ready() && ui.get_quick_preview().text.contains("Breakfast is included")).await?;
+        self.shot("found-preview").await?;
+        on_ui(self.ui, |ui| ui.invoke_toggle_command_preview()).await?;
+        on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Menu)).await?;
+        self.shot("found-menu").await?;
+        on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Escape)).await?;
+        on_ui(self.ui, |ui| ui.invoke_archives_action(3, 0)).await?;
+        ui_wait(self.ui, "only the plain file again", |ui| !ui.get_searching() && ui.get_search_results().row_count() == 1).await?;
+        Ok(())
+    }
+
     async fn archives(&self) -> VelocityResult<()> {
         let folder = self.root.join("Archives");
         std::fs::create_dir_all(&folder)?;
@@ -1126,6 +1177,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(archives);
     stage!(compressing);
     stage!(explorer_menu);
+    stage!(found);
     stage!(hard_places);
     stage!(large_folder);
     if only.contains("leave_session") {

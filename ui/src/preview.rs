@@ -66,6 +66,8 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 struct Request {
     path: PathBuf,
+    /// Set for a file that has to be unpacked first.
+    archive: Option<PathBuf>,
     label: String,
     cancelled: Arc<AtomicBool>,
 }
@@ -427,16 +429,27 @@ impl PaintTiming {
     }
 }
 
+/// Takes a file out of its archive, or says why there is no preview.
+fn archived(archive: &Path, request: &Request, limit: u64) -> Result<crate::archives::index::Taken, String> {
+    use crate::archives::{index, unpack};
+    let switches = unpack::Switches { cancel: request.cancelled.clone(), ..unpack::Switches::default() };
+    index::take(archive, &request.path, &switches, limit).map_err(|error| {
+        if unpack::locked(&error) { "This file needs a password. Open it to enter one".into() } else { format!("No preview · {error:#}") }
+    })
+}
+
 pub(crate) fn connect(
     ui: &SearchBar,
     runtime: &Runtime,
     max_size_mb: u64,
-    resolve: impl Fn(i32) -> Option<PathBuf> + 'static,
+    resolve: impl Fn(i32) -> Option<(PathBuf, Option<PathBuf>)> + 'static,
 ) -> Rc<PaintTiming> {
     let (send, mut receive) = watch::channel::<Option<Arc<Request>>>(None);
     let window = ui.as_weak();
     runtime.spawn(async move {
         let mut jobs = JoinSet::new();
+        // A document or a video is read again while it is shown.
+        let kept = Arc::new(std::sync::Mutex::new(None));
         while receive.changed().await.is_ok() {
             while jobs.try_join_next().is_some() {}
             // Keep a slot available for the next selection while an old decoder finishes.
@@ -450,13 +463,21 @@ pub(crate) fn connect(
             if request.cancelled.load(Ordering::Acquire) {
                 continue;
             }
-            let window = window.clone();
+            let (window, kept) = (window.clone(), kept.clone());
             jobs.spawn_blocking(move || {
-                let Some(loaded) =
-                    load(&request.path, max_size_mb * 1024 * 1024, &request.cancelled)
-                else {
-                    return;
+                let limit = max_size_mb * 1024 * 1024;
+                let loaded = match &request.archive {
+                    None => load(&request.path, limit, &request.cancelled),
+                    Some(archive) => match archived(archive, &request, limit) {
+                        Ok(taken) => {
+                            let loaded = load(&taken.path, limit, &request.cancelled);
+                            *kept.lock().unwrap() = Some(taken);
+                            loaded
+                        }
+                        Err(message) => Some(Loaded::details(message, None)),
+                    },
                 };
+                let Some(loaded) = loaded else { return };
                 let _ = window.upgrade_in_event_loop(move |ui| {
                     if request.cancelled.load(Ordering::Acquire)
                         || ui.get_preview_path() != request.label.as_str()
@@ -518,11 +539,12 @@ pub(crate) fn connect(
             if cancelled.load(Ordering::Acquire) || ui.get_preview_path() != label {
                 return;
             }
-            let Some(path) = resolve(ui.get_detail().id) else {
+            let Some((path, archive)) = resolve(ui.get_detail().id) else {
                 return;
             };
             send.send_replace(Some(Arc::new(Request {
                 path,
+                archive,
                 label: label.to_string(),
                 cancelled,
             })));

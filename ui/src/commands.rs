@@ -1087,16 +1087,19 @@ pub(crate) fn wire_search(
                 Target::Action(action) if action.file() => action,
                 _ => return,
             };
-            let (paths, cursor) = {
+            let (paths, cursor, archives) = {
                 let state = state.lock().unwrap();
                 let cursor = state.paths.get(ui.get_detail().id as usize);
                 let paths = state.marks.paths(
                     |path| state.paths.iter().any(|candidate| candidate == path),
                     cursor.map(PathBuf::as_path),
                 );
-                (paths, cursor.cloned())
+                (paths, cursor.cloned(), state.archives.clone())
             };
             if paths.is_empty() {
+                return;
+            }
+            if browser.found_command(ui, action, &paths, cursor.as_deref(), &archives) {
                 return;
             }
             if action == Action::AddToShelf {

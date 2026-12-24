@@ -46,11 +46,6 @@ pub(super) struct Member {
 pub(super) struct Stamp(u64, SystemTime, u64);
 
 impl Archive {
-    /// The archive is one file and has not changed.
-    pub fn is(&self, stamp: Stamp) -> bool {
-        matches!(self.volumes.as_slice(), [(_, known)] if *known == stamp)
-    }
-
     /// Nothing has written to the archive since it was read.
     pub fn current(&self) -> bool {
         volumes(&self.path).is_ok_and(|volumes| volumes == self.volumes)
@@ -67,10 +62,6 @@ impl Archive {
 }
 
 impl Stamp {
-    pub fn size(self) -> u64 {
-        self.0
-    }
-
     fn from_metadata(metadata: &Metadata) -> io::Result<Self> {
         Ok(Self(
             metadata.len(),
@@ -91,11 +82,6 @@ pub(super) struct Archive {
 
 pub(super) fn available(metadata: &Metadata) -> bool {
     metadata.file_attributes() & UNAVAILABLE == 0
-}
-
-pub(super) fn is_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
 }
 
 pub(super) fn stamp(path: &Path) -> Option<Stamp> {

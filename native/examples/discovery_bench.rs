@@ -2,6 +2,8 @@
 //!
 //! cargo run --release -p velocity-native --example discovery_bench -- prepare <folder> <entries>
 //! cargo run --release -p velocity-native --example discovery_bench -- run <folder> <entries>
+//!
+//! With VELOCITY_ARCHIVES=1000 the search also covers that many archives with 500 files each.
 use std::{
     fs,
     io::Write,
@@ -10,7 +12,7 @@ use std::{
 };
 
 use velocity_core::{IndexProvider, SearchQuery};
-use velocity_native::FolderProvider;
+use velocity_native::{FolderProvider, Inside, InsideFile, Listing};
 
 const WORDS: [&str; 40] = [
     "budget", "report", "invoice", "meeting", "notes", "holiday", "photo", "design", "draft",
@@ -73,8 +75,33 @@ fn query(text: &str, offset: usize) -> SearchQuery {
         rank: velocity_core::index_provider::Ranking::Newest,
         only: None,
         close: 0,
-        inside: false,
+        inside: true,
     }
+}
+
+/// Archives are read in rounds, as the app does it.
+fn add_archives(provider: &FolderProvider, root: &Path, count: usize) {
+    let started = Instant::now();
+    for first in (0..count).step_by(100) {
+        let listings = (first..count.min(first + 100)).map(|archive| Listing {
+            archive: root.join(format!("{}-{archive:05}.zip", WORDS[mix(archive as u64) as usize % 40])),
+            modified: 1,
+            size: 1,
+            files: (0..500).map(|index| {
+                let seed = mix((archive * 500 + index) as u64 + 1);
+                InsideFile {
+                    name: format!("{}/{}-{}-{:07}.{}", WORDS[index / 50], WORDS[seed as usize % 40], WORDS[(seed >> 8) as usize % 40], archive * 500 + index, EXTENSIONS[(seed >> 16) as usize % 16]),
+                    size: Some(seed % 100_000),
+                    modified: Some(1_700_000_000 + seed % 50_000_000),
+                }
+            }).collect(),
+        }).collect();
+        let (next, full): (Inside, bool) = provider.inside().with(|_| true, listings, usize::MAX);
+        assert!(!full);
+        provider.set_inside(std::sync::Arc::new(next));
+    }
+    let inside = provider.inside();
+    println!("archives={} names={} bytes={:.1}MB build={:.2}s", inside.archives(), inside.len(), inside.bytes() as f64 / 1048576., started.elapsed().as_secs_f64());
 }
 
 #[cfg(windows)]
@@ -152,7 +179,7 @@ async fn main() {
         println!("prepared {count} entries in {:.1}s", started.elapsed().as_secs_f64());
         return;
     }
-    let provider = FolderProvider::new(vec![folder], &[]).unwrap();
+    let provider = FolderProvider::new(vec![folder.clone()], &[]).unwrap();
     let before = process::cpu_us();
     provider.initialize().await.unwrap();
     let (private, peak) = process::memory();
@@ -161,6 +188,11 @@ async fn main() {
         provider.status().indexed_entries, started.elapsed().as_secs_f64(),
         (process::cpu_us() - before) as f64 / 1e6, private as f64 / 1048576., peak as f64 / 1048576.
     );
+    if let Some(archives) = std::env::var("VELOCITY_ARCHIVES").ok().and_then(|count| count.parse().ok()) {
+        add_archives(&provider, &folder, archives);
+        let (private, peak) = process::memory();
+        println!("with archives private={:.1}MB peak={:.1}MB", private as f64 / 1048576., peak as f64 / 1048576.);
+    }
     let year = "modified:2026-01-01..2026-12-31";
     let cases = [
         ("one common word", "report".to_owned(), 0),

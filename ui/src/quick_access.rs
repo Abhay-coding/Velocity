@@ -158,21 +158,7 @@ impl QuickAccess {
         let pin = access.clone();
         ui.on_pin_selected(move |id| {
             let Some(ui) = weak_ui.upgrade() else { return };
-            let folder = {
-                let search = search.lock().unwrap();
-                let Some((row, path)) = search
-                    .page
-                    .get(id as usize)
-                    .zip(search.paths.get(id as usize))
-                else {
-                    return;
-                };
-                if row.is_directory {
-                    Some(path.clone())
-                } else {
-                    path.parent().map(Path::to_owned)
-                }
-            };
+            let folder = search.lock().unwrap().folder(id);
             if let Some(folder) = folder.filter(|path| path.to_str().is_some()) {
                 let mut next = pin.history.borrow().clone();
                 if next.pins.contains(&folder) {

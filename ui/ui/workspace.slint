@@ -1379,7 +1379,7 @@ export component WorkspaceShell inherits Rectangle {
         }
         if BatchDialog.open: BatchRename { closed => { focus-list(); } }
         if CopyFinder.open: CopySheet { closed => { focus-list(); } }
-        if FileDesk.question != "": Question { closed => { focus-list(); } }
+        if FileDesk.question != "" && browsing: Question { closed => { focus-list(); } }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);
             clicked => { close-menus(); focus-list(); }

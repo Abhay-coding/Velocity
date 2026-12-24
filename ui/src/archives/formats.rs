@@ -30,6 +30,12 @@ const DOCUMENTS: [&str; 17] = [
     "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "potx", "odt", "ods", "odp", "odg", "epub", "xps", "exe", "dll",
 ];
 
+/// Endings of the archives whose names the main search can show. Program packages and comic books
+/// are left out, because their parts mean nothing on their own.
+pub(super) const SEARCHED: [&str; 17] = [
+    "zip", "zipx", "7z", "rar", "iso", "cab", "tar", "tgz", "tbz", "tbz2", "txz", "tzst", "gz", "bz2", "xz", "zst", "001",
+];
+
 fn extension(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }

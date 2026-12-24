@@ -1,10 +1,11 @@
 //! Archives open in tabs like folders. What lies in them has a path that goes on behind the archive,
 //! such as `D:\old.zip\docs\letter.txt`, and never reaches Windows.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
+    time::{Duration, Instant},
 };
 
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -12,8 +13,9 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::{
     archives::{
         edit::Change,
+        shown,
         tree::{self, Locked, Opened, Spot},
-        unpack::{Pick, Shape, Switches},
+        unpack::{self, Pick, Shape, Switches},
         Secret,
     },
     format_bytes, plural, FileCommand, FileDesk, WorkspaceWindow,
@@ -35,12 +37,18 @@ pub(super) struct Summary {
     pub opened: Arc<Opened>,
     /// Where the archive lies in the outer one. Empty for the outer one.
     pub lead: String,
+    /// A folder beside the archive with the same names and sizes.
+    pub extracted: Option<PathBuf>,
 }
 
 impl Summary {
     pub fn text(&self) -> String {
         let top = &self.opened.nodes[0];
-        let mut parts = vec![plural(top.files, "file")];
+        let mut parts = Vec::new();
+        if let Some(folder) = &self.extracted {
+            parts.push(format!("Already extracted? {} has the same names and sizes", super::folder_name(folder)));
+        }
+        parts.push(plural(top.files, "file"));
         match top.size {
             Some(size) => {
                 parts.push(format!("{} unpacked", format_bytes(size)));
@@ -122,11 +130,6 @@ pub(super) fn trouble(error: &io::Error) -> String {
     }
 }
 
-/// The path that stands for a place in an archive.
-fn shown(archive: &Path, inside: &str) -> PathBuf {
-    inside.split('/').filter(|name| !name.is_empty()).fold(archive.to_owned(), |path, name| path.join(name))
-}
-
 /// The place in the archive that a path stands for.
 fn inside(archive: &Path, path: &Path) -> String {
     path.strip_prefix(archive).map(|rest| rest.to_string_lossy().replace('\\', "/")).unwrap_or_default()
@@ -177,6 +180,51 @@ fn row(opened: &Opened, node: usize, path: PathBuf, parent: Option<String>) -> E
     entry
 }
 
+/// The folder beside the archive that extracting it would have made, if it still holds all its files.
+fn extracted(path: &Path, opened: &Opened) -> Option<PathBuf> {
+    // Opening an archive must not wait for a slow drive.
+    let until = Instant::now() + Duration::from_millis(200);
+    let beside = path.parent()?;
+    let own = match opened.nodes[0].children[..] {
+        [only] if opened.nodes[only as usize].folder => Some((beside.join(&*opened.nodes[only as usize].name), only as usize)),
+        _ => None,
+    };
+    let (folder, _) = own.into_iter().chain([(beside.join(unpack::stem(path)), 0)]).find(|(folder, node)| {
+        opened.nodes[*node].files > 0 && folder.symlink_metadata().is_ok_and(|found| found.is_dir()) && holds(folder, opened, *node, until)
+    })?;
+    Some(folder)
+}
+
+/// All files of an archive folder are in this folder with the same sizes. More files may be there.
+fn holds(folder: &Path, opened: &Opened, node: usize, until: Instant) -> bool {
+    let mut pending = vec![(folder.to_owned(), node)];
+    while let Some((folder, node)) = pending.pop() {
+        let children = &opened.nodes[node].children;
+        if children.is_empty() {
+            continue;
+        }
+        let Ok(items) = std::fs::read_dir(&folder) else { return false };
+        // Windows gives the sizes together with the names.
+        let mut found = HashMap::new();
+        for item in items.flatten() {
+            if Instant::now() > until {
+                return false;
+            }
+            let Ok(about) = item.metadata() else { continue };
+            found.insert(item.file_name().to_string_lossy().to_lowercase(), (about.is_dir(), about.len()));
+        }
+        for &child in children {
+            let node = &opened.nodes[child as usize];
+            match found.get(&node.name.to_lowercase()) {
+                Some((true, _)) if node.folder => pending.push((folder.join(&*node.name), child as usize)),
+                Some((false, size)) if !node.folder && node.size == Some(*size) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
 pub(super) fn list(request: &ReadRequest, path: &Path, place: &str) -> io::Result<Listing> {
     let switches = Switches { cancel: request.cancelled.clone(), ..Switches::default() };
     let spot = tree::visit(path, place, &switches).map_err(as_io)?;
@@ -210,6 +258,7 @@ pub(super) fn list(request: &ReadRequest, path: &Path, place: &str) -> io::Resul
         }
     }
     model::sort(&mut entries, request.descending, &request.layout);
+    let extracted = place.is_empty().then(|| extracted(path, opened)).flatten();
     let mut siblings = Vec::new();
     if request.layout.mode == ViewMode::Columns && spot.node != 0 {
         let above = tree::visit(path, tree::split(place).0, &switches).map_err(as_io)?;
@@ -217,7 +266,7 @@ pub(super) fn list(request: &ReadRequest, path: &Path, place: &str) -> io::Resul
         let folders = above.opened.nodes[above.node].children.iter().map(|&child| child as usize).filter(|&child| above.opened.nodes[child].folder);
         siblings = folders.map(|child| row(&above.opened, child, base.join(&*above.opened.nodes[child].name), None)).collect();
     }
-    Ok(Listing { entries, partial, siblings, archive: Some(Summary { opened: spot.opened, lead: spot.lead }) })
+    Ok(Listing { entries, partial, siblings, archive: Some(Summary { extracted, opened: spot.opened, lead: spot.lead }) })
 }
 
 /// An archive pane and what is selected in it.
@@ -384,6 +433,11 @@ impl Browser {
     }
 
     fn archive_action(&self, ui: &WorkspaceWindow, action: i32) {
+        if action == 4 {
+            let folder = self.archive_here().and_then(|here| here.summary.extracted);
+            if let Some(folder) = folder { self.open_tab(ui, folder, true); }
+            return;
+        }
         let Some(here) = self.archive_here() else { return };
         match action {
             0 => self.extract_here(ui, &here, Kind::Extract(Shape::Smart)),
@@ -534,9 +588,13 @@ impl Browser {
         if here.chosen.is_empty() {
             return ui.set_action_notice("Select files or folders first".into());
         }
-        if !self.unlocked(ui, &here, After::Copy) {
-            return;
+        if self.unlocked(ui, &here, After::Copy) {
+            self.copy_ready(ui, here);
         }
+    }
+
+    /// Unpacks the chosen files to a place of their own and puts them on the clipboard.
+    pub(super) fn copy_ready(&self, ui: &WorkspaceWindow, here: Here) {
         let folder = match tempfile::Builder::new().prefix(crate::archives::HOLD).tempdir() {
             Ok(folder) => folder,
             Err(error) => return ui.set_action_notice(format!("Could not copy these files · {error}").into()),

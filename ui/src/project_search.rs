@@ -129,18 +129,10 @@ pub(crate) fn wire(
             None
         } else {
             let state = state.lock().unwrap();
-            let Some((row, path)) = state
-                .page
-                .get(id as usize)
-                .zip(state.paths.get(id as usize))
-            else {
+            if state.paths.get(id as usize).is_none() {
                 return;
-            };
-            if row.is_directory {
-                Some(path.clone())
-            } else {
-                path.parent().map(Path::to_owned)
             }
+            state.folder(id)
         };
         set_scope(&ui, &selection_scope, folder);
         ui.invoke_refresh_search();

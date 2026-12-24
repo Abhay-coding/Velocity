@@ -42,6 +42,13 @@ pub(super) fn slow(path: &Path) -> bool {
     WINDOWS.contains(&extension(path).as_str())
 }
 
+/// The largest file of its kind that is read.
+pub(super) fn most(path: &Path) -> u64 {
+    let extension = extension(path);
+    let document = extension == "epub" || OFFICE.contains(&extension.as_str()) || WINDOWS.contains(&extension.as_str());
+    if document { MAX_DOCUMENT } else { MAX_TEXT_FILE }
+}
+
 /// Where a line of the text is, in the words people use for that kind of file.
 pub(super) fn place(path: &Path, text: &str, line: usize) -> Option<String> {
     let extension = extension(path);

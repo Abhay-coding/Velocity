@@ -666,6 +666,11 @@ pub(crate) struct Placed {
 }
 
 impl Unpacked {
+    /// Where the files are until they get their place.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }

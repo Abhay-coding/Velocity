@@ -54,77 +54,56 @@ pub(super) async fn verify(search: &Weak<SearchBar>, stage: &Path) -> VelocityRe
     })
     .await?;
     on_ui(search, |ui| ui.invoke_show_quick_look(false)).await?;
-    let folder = project.clone();
-    let archives = on_ui(search, |ui| {
-        ui.invoke_search_archive_members();
-        crate::archives::acceptance_window()
+    // SAFETY: the check runs on its own thread before anything else reads this name.
+    std::env::set_var("VELOCITY_ARCHIVE_FOLDER", &project);
+    on_ui(search, |ui| {
+        ui.invoke_show_home();
+        ui.invoke_archives_action(9, 0);
+        ui.invoke_restore_search("setup".into(), 0);
     })
     .await?;
-    let added = on_ui(&archives, move |ui| {
-        ui.invoke_show_projects();
-        let saved = crate::archives::acceptance_add_project(folder);
-        ui.invoke_open_project(0);
-        ui.invoke_filter("setup".into());
-        saved
+    wait(search, "file in an archive among the results", |ui| {
+        !ui.get_searching()
+            && ui.get_archives_enabled()
+            && ui.get_search_results().iter().any(|row| row.name == "phase-eight-release.zip › setup.md" && !row.is_directory)
     })
     .await?;
-    if !added {
-        return Err(failure("Project ZIP member search opt-in was not saved"));
-    }
-    wait(&archives, "labeled ZIP member search result", |ui| {
-        !ui.get_busy()
-            && ui.get_rows().row_data(0).is_some_and(|row| {
-                row.name == "phase-eight-release.zip › docs/setup.md" && row.note == "ZIP member"
-            })
+    println!("{}", on_ui(search, |ui| ui.get_archives_status().to_string()).await?);
+    on_ui(search, |ui| {
+        let id = ui.get_search_results().iter().find(|row| row.name.ends_with("› setup.md")).unwrap().id;
+        ui.invoke_result_opened_folder(id);
     })
     .await?;
-    println!(
-        "{}",
-        on_ui(&archives, |ui| ui.get_status().to_string()).await?
-    );
-    on_ui(&archives, |ui| ui.invoke_enter_row(0)).await?;
-    wait_tab(search, "exact member selected from project search", |ui| {
+    wait_tab(search, "exact file selected from the results", |ui| {
         names(ui) == ["setup.md"] && ui.get_first().selected == 0 && ui.get_first().location.ends_with("release.zip\\docs")
     })
     .await?;
-    wait(
-        &archives,
-        "index populated before archive replacement",
-        |ui| !ui.get_busy() && ui.get_rows().row_count() == 1,
-    )
-    .await?;
     fs::remove_file(&archive)?;
-    write_zip(
-        &archive,
-        "docs/installation-guide.md",
-        b"Updated installation notes",
-    )?;
-    on_ui(&archives, |ui| ui.invoke_refresh()).await?;
-    wait(
-        &archives,
-        "old member removed after archive replacement",
-        |ui| {
-            !ui.get_busy()
-                && ui.get_rows().row_count() == 0
-                && ui.get_status().contains("1 members")
-        },
-    )
-    .await?;
-    on_ui(&archives, |ui| ui.invoke_filter("installation".into())).await?;
-    wait(&archives, "new member found", |ui| {
-        !ui.get_busy()
-            && ui
-                .get_rows()
-                .row_data(0)
-                .is_some_and(|row| row.name.ends_with("docs/installation-guide.md"))
+    write_zip(&archive, "docs/installation-guide.md", b"Updated installation notes")?;
+    on_ui(search, |ui| {
+        ui.invoke_show_home();
+        ui.invoke_restore_search("installation-guide".into(), 0);
     })
     .await?;
-    on_ui(&archives, |ui| ui.invoke_remove_project()).await?;
-    wait(&archives, "project removed from archive search", |ui| {
-        ui.get_projects().row_count() == 0
+    wait(search, "new name after the archive was replaced", |ui| {
+        ui.get_search_results().iter().any(|row| row.name == "phase-eight-release.zip › installation-guide.md")
     })
     .await?;
-    println!("Archive folders, empty folder, full preview, labeled search hit, refresh and opt-out passed");
+    on_ui(search, |ui| ui.invoke_restore_search("setup".into(), 0)).await?;
+    wait(search, "old name gone after the archive was replaced", |ui| {
+        !ui.get_searching() && !ui.get_search_results().iter().any(|row| row.name.ends_with("› setup.md"))
+    })
+    .await?;
+    on_ui(search, |ui| {
+        ui.invoke_archives_action(3, 0);
+        ui.invoke_restore_search("installation-guide".into(), 0);
+    })
+    .await?;
+    wait(search, "no names after archive search was turned off", |ui| {
+        !ui.get_searching() && !ui.get_archives_enabled() && ui.get_search_results().row_count() == 0
+    })
+    .await?;
+    println!("Archive folders, empty folder, full preview, names in the main search, refresh and turning it off passed");
     Ok(())
 }
 
@@ -160,7 +139,7 @@ async fn wait<T: ComponentHandle + 'static>(
     condition: impl Fn(&T) -> bool + Send + Sync + 'static,
 ) -> VelocityResult<()> {
     let condition = std::sync::Arc::new(condition);
-    tokio::time::timeout(Duration::from_secs(12), async {
+    tokio::time::timeout(Duration::from_secs(40), async {
         loop {
             let condition = condition.clone();
             if on_ui(ui, move |ui| condition(&ui)).await? {

@@ -72,6 +72,8 @@ struct Settings {
 struct ResultRow {
     display: DiscoveryRow,
     target: Option<(PathBuf, Identity)>,
+    /// The name of a file in the archive that is the target.
+    member: Option<String>,
     drive: Option<catalog::DriveId>,
 }
 
@@ -94,6 +96,7 @@ impl ResultRow {
                 openable: true,
             },
             target: Some((hit.path, hit.identity)),
+            member: None,
             drive: None,
         }
     }
@@ -461,8 +464,9 @@ impl Discovery {
                 move |cancel| {
                     let report = duplicates::review(&root, &query, cancel)?;
                     let status = format!(
-                        "{} groups · {} read · {} skipped{}",
+                        "{} groups{} · {} read · {} skipped{}",
                         report.groups.len(),
+                        if report.archives > 0 { format!(" · {} checked", crate::plural(report.archives, "archive")) } else { String::new() },
                         crate::format_bytes(report.read),
                         report.skipped,
                         if report.partial {
@@ -496,6 +500,27 @@ impl Discovery {
                                     openable: true,
                                 },
                                 target: Some((item.path, item.identity)),
+                                member: None,
+                                drive: None,
+                            });
+                        }
+                        for item in group.archived {
+                            let path = crate::archives::shown(&item.archive, &item.name);
+                            hits.push(ResultRow {
+                                display: DiscoveryRow {
+                                    title: format!("{} › {}", display_name(&item.archive), display_name(&path)).into(),
+                                    path: path.display().to_string().into(),
+                                    detail: format!(
+                                        "Group {} · In an archive, same size and checksum · {}",
+                                        group_id + 1,
+                                        crate::format_bytes(group.size)
+                                    )
+                                    .into(),
+                                    snippet: "".into(),
+                                    openable: true,
+                                },
+                                target: Some((item.archive, item.identity)),
+                                member: Some(item.name),
                                 drive: None,
                             });
                         }
@@ -655,6 +680,7 @@ impl Discovery {
                                 openable: hit.online.is_some(),
                             },
                             target: hit.online,
+                            member: None,
                             drive: Some(hit.drive),
                         }
                     })
@@ -690,7 +716,7 @@ impl Discovery {
         &self,
         ui: &DiscoveryWindow,
         message: &str,
-        work: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Arc<AtomicBool>) -> Result<T> + Send + 'static,
         finish: impl FnOnce(&Discovery, &DiscoveryWindow, T) + Send + 'static,
     ) {
         self.clear(ui, false);
@@ -747,11 +773,16 @@ impl Discovery {
         let Some(ResultRow {
             target: Some((path, expected)),
             drive,
+            member,
             ..
         }) = row
         else {
             return;
         };
+        if member.is_some() {
+            crate::archives::open(path, member);
+            return;
+        }
         let weak = ui.as_weak();
         self.workers.spawn_blocking(move || {
             let result = (|| {

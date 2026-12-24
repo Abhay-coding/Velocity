@@ -530,6 +530,69 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!(desk.ui.get_detail().name, "x.txt");
 
     archives_feel_like_folders(&desk, &browser, root.path());
+    results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
+}
+
+fn results_in_archives_work_like_files(desk: &Desk, browser: &Browser, root: &Path, search: &Arc<Mutex<crate::SearchState>>) {
+    let place = root.join("found");
+    fs::create_dir(&place).unwrap();
+    let (archive, locked) = (place.join("notes.zip"), place.join("quiet.zip"));
+    zip(&archive, &[("docs/letter.txt", b"Dear reader"), ("docs/plan.txt", b"first"), ("other.txt", b"other")], None);
+    zip(&locked, &[("secret.txt", b"quiet")], Some("sun"));
+    let (letter, plan, secret) = (archive.join("docs").join("letter.txt"), archive.join("docs").join("plan.txt"), locked.join("secret.txt"));
+    let archives = super::found::Archives::from([(letter.clone(), archive.clone()), (plan.clone(), archive.clone()), (secret.clone(), locked.clone())]);
+    let way = super::found::Way::Beside;
+    let files = desk.ui.global::<crate::FileDesk>();
+    desk.ui.invoke_show_home();
+    desk.ui.set_browsing(false);
+
+    // The menu offers what an archive allows. With other files in the choice, only what suits both.
+    let actions = |chosen: &[std::path::PathBuf]| browser.found_rows(&desk.ui, chosen, &archives).iter().map(|row| row.1).collect::<Vec<_>>();
+    assert_eq!(actions(&[letter.clone()]), ["Open", "Preview", "Show in the archive", "Extract", "Extract to…", "Copy", "Add to Shelf", "Copy path", "Copy filename"]);
+    assert_eq!(actions(&[letter.clone(), place.join("plain.txt")]), ["Copy path", "Copy filename"]);
+
+    // Enter opens the file, and an edit can go back into the archive while the results stay.
+    let before = super::handed::OPENED.lock().unwrap().len();
+    browser.open_found(&desk.ui, archive.clone(), letter.clone());
+    desk.until("the opened result", |_| super::handed::OPENED.lock().unwrap().len() > before);
+    let copy = super::handed::OPENED.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), b"Dear reader");
+    fs::write(&copy, "Dear reader, more").unwrap();
+    desk.until("the offer to save it", |ui| ui.global::<crate::FileDesk>().get_question() == "letter.txt was changed. Save it back into notes.zip?");
+    assert!(!desk.ui.get_browsing());
+    files.invoke_answer(true);
+    let saved = || zip::ZipArchive::new(fs::File::open(&archive).unwrap()).ok()
+        .and_then(|mut zipped| std::io::read_to_string(zipped.by_name("docs/letter.txt").ok()?).ok());
+    desk.until("the saved file", |_| saved().as_deref() == Some("Dear reader, more"));
+    desk.idle();
+
+    // Copy and paste, and extract beside the archive.
+    clipboard::put(&[], false).unwrap();
+    browser.extract_found(&desk.ui, vec![letter.clone(), plan.clone()], &archives, super::found::Way::Copy);
+    desk.until("the files to paste", |_| clipboard::get().ok().flatten().is_some_and(|(paths, _)| paths.len() == 2 && paths.iter().all(|path| path.is_file())));
+    browser.extract_found(&desk.ui, vec![plan.clone()], &archives, way);
+    desk.until("the extracted result", |_| place.join("plan.txt").exists());
+    assert_eq!(fs::read(place.join("plan.txt")).unwrap(), b"first");
+    assert!(!place.join("other.txt").exists());
+    desk.idle();
+
+    // A locked file leads to the archive, which asks.
+    browser.open_found(&desk.ui, locked.clone(), secret.clone());
+    desk.until("the locked archive", |ui| ui.get_browsing() && ui.get_first().location.ends_with("quiet.zip"));
+
+    // What would change an archive is refused with a reason.
+    let state = {
+        let mut state = search.lock().unwrap();
+        *state = Default::default();
+        state.page.push(crate::SearchResultItem { name: "notes.zip › plan.txt".into(), ..Default::default() });
+        state.paths.push(plan.clone());
+        state.archives.insert(plan.clone(), archive.clone());
+        state.folder(0)
+    };
+    assert_eq!(state, Some(place.clone()));
+    assert!(browser.found_command(&desk.ui, crate::commands::Action::OpenContaining, &[], Some(&plan), &archives));
+    desk.until("the file in its folder", |ui| ui.get_first().location.ends_with("notes.zip\\docs") && desk.chosen() == ["plan.txt"]);
+    assert!(!browser.found_command(&desk.ui, crate::commands::Action::CopyPath, &[plan], None, &archives));
 }
 
 fn zip(path: &Path, files: &[(&str, &[u8])], password: Option<&str>) {
@@ -692,6 +755,22 @@ fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     desk.until("the unlocked file", |_| home.join("secret.txt").exists());
     assert_eq!(fs::read(home.join("secret.txt")).unwrap(), b"quiet");
     desk.idle();
+
+    // A folder with the same files is pointed out, and one that lost a file is not.
+    let copy = home.join("trip");
+    let again = |what: &str, extracted: bool| {
+        desk.open(&away);
+        desk.ui.invoke_enter_address(archive.to_string_lossy().into_owned().into());
+        desk.until(what, |ui| ready(ui) && ui.get_first().archive.ready && ui.get_first().archive.extracted == extracted);
+    };
+    again("nothing extracted yet", false);
+    files.invoke_archive_action(0, 0);
+    desk.until("the extracted folder", |_| copy.join("beach.txt").exists());
+    desk.idle();
+    again("the extracted folder found", true);
+    assert!(desk.ui.get_first().archive.summary.starts_with("Already extracted? trip has the same names and sizes · 4 files"), "{}", desk.ui.get_first().archive.summary);
+    fs::write(copy.join("docs").join("letter.txt"), "x").unwrap();
+    again("a changed file", false);
 
     // Space shows a file without extracting it.
     desk.ui.set_preview_enabled(true);

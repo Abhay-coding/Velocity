@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use velocity_core::query_syntax::{tokenize, Operator};
 use velocity_native::FolderProvider;
 
-use crate::{folder_setup, preview::windows_text::WindowsText, SearchBar};
+use crate::{archives::{index::{self as inside, ArchiveIndex}, unpack::{self, Pick, Shape, Switches}}, folder_setup, preview::windows_text::WindowsText, SearchBar};
 
 mod extract;
 mod meaning;
@@ -46,6 +46,12 @@ const MAX_CLOSE: usize = 50;
 const SAME_WORDS: f32 = 0.5;
 /// The most time Windows may spend on reading one file.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// Documents that are unpacked together, and the most room they take for a moment.
+const TOGETHER: usize = 500;
+const TOGETHER_BYTES: u64 = 256 * 1024 * 1024;
+/// The most time for unpacking them, and the largest one that is unpacked to show its line.
+const UNPACK_LIMIT: Duration = Duration::from_secs(120);
+const MAX_SHOWN_MEMBER: u64 = 64 * 1024 * 1024;
 /// Changes are collected for this long between updates.
 const PAUSE: Duration = Duration::from_secs(8);
 
@@ -70,6 +76,8 @@ pub(crate) struct Status {
 
 pub(crate) struct ContentIndex {
     provider: Arc<FolderProvider>,
+    /// Knows the files in archives while that search is on.
+    archives: Option<Arc<ArchiveIndex>>,
     settings_path: Option<PathBuf>,
     folder: Option<PathBuf>,
     settings: Mutex<Settings>,
@@ -79,6 +87,8 @@ pub(crate) struct ContentIndex {
     status: Mutex<Status>,
     /// A worker stops when this moves past the value it started with.
     run: AtomicU64,
+    /// Ends the unpacking that belongs to the run.
+    halt: Mutex<Arc<AtomicBool>>,
     /// Goes up whenever the searchable contents change.
     changes: AtomicU64,
     /// Held while parts are saved or deleted, so neither can undo the other.
@@ -87,14 +97,14 @@ pub(crate) struct ContentIndex {
 }
 
 impl ContentIndex {
-    pub fn open(provider: Arc<FolderProvider>, settings_path: Option<PathBuf>, folder: Option<PathBuf>) -> Arc<Self> {
+    pub fn open(provider: Arc<FolderProvider>, settings_path: Option<PathBuf>, folder: Option<PathBuf>, archives: Option<Arc<ArchiveIndex>>) -> Arc<Self> {
         let settings = settings_path.as_deref().and_then(|path| fs::read_to_string(path).ok())
             .and_then(|text| toml::from_str::<Settings>(&text).ok()).unwrap_or_default();
         let index = Arc::new(Self {
-            provider, settings_path, folder,
+            provider, archives, settings_path, folder,
             settings: Mutex::new(settings.clone()),
             parts: RwLock::default(), unreadable: Mutex::default(), status: Mutex::default(),
-            run: AtomicU64::new(0), changes: AtomicU64::new(0), storage: Mutex::default(), wake: Default::default(),
+            run: AtomicU64::new(0), halt: Mutex::default(), changes: AtomicU64::new(0), storage: Mutex::default(), wake: Default::default(),
         });
         if settings.enabled {
             index.start();
@@ -153,6 +163,7 @@ impl ContentIndex {
 
     pub fn stop(&self) {
         self.run.fetch_add(1, Ordering::AcqRel);
+        self.halt.lock().unwrap().store(true, Ordering::Release);
         self.wake();
     }
 
@@ -163,6 +174,7 @@ impl ContentIndex {
 
     fn start(self: &Arc<Self>) {
         let run = self.run.fetch_add(1, Ordering::AcqRel) + 1;
+        std::mem::take(&mut *self.halt.lock().unwrap()).store(true, Ordering::Release);
         let index = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("velocity-content-index".into()).spawn(move || {
             use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
@@ -175,7 +187,9 @@ impl ContentIndex {
                 let status = index.provider.status();
                 let settings = index.settings();
                 let state = (status.revision, status.metadata_revision, settings.folders, settings.related);
-                if status.searchable && !status.scanning && seen.as_ref() != Some(&state) {
+                // Without the saved names it would look as if every archive had gone.
+                let named = index.archives.as_ref().is_none_or(|archives| archives.loaded());
+                if named && status.searchable && !status.scanning && seen.as_ref() != Some(&state) {
                     index.update(run);
                     seen = Some(state);
                 }
@@ -208,13 +222,21 @@ impl ContentIndex {
     /// Read files that are new or changed and forget the ones that are gone.
     fn update(&self, run: u64) {
         let folders = self.settings().folders;
-        let wanted: HashMap<_, _> = self.provider.files_in(&folders, &extract::extensions())
+        let mut wanted: HashMap<_, _> = self.provider.files_in(&folders, &extract::extensions())
             .into_iter().filter(|(path, ..)| path.to_str().is_some())
             .map(|(path, modified, size)| (path, (modified, size))).collect();
+        // Files with an unknown or impossible size are left out before anything is unpacked.
+        let archives = self.provider.inside();
+        wanted.extend(archives.files(&folders, &extract::extensions()).into_iter()
+            .filter(|(path, _, size)| *size <= extract::most(path))
+            .map(|(path, modified, size)| (path, (modified, size))));
+        let related = self.settings().related;
         let mut known = HashSet::new();
         for part in self.parts.read().unwrap().iter().rev() {
             for (index, doc) in part.docs.iter().enumerate() {
-                let current = wanted.get(&doc.path) == Some(&(doc.modified, doc.size));
+                // Meanings are added by reading a file again, which for an archive means unpacking it here.
+                let again = related && part.meanings().is_none() && archives.archive_of(&doc.path).is_some();
+                let current = wanted.get(&doc.path) == Some(&(doc.modified, doc.size)) && !again;
                 if part.live(index) && !(current && known.insert(doc.path.clone())) {
                     doc.dead.store(true, Ordering::Relaxed);
                 }
@@ -232,18 +254,39 @@ impl ContentIndex {
             builder.meanings = self.settings().related.then(Meanings::default);
             builder
         };
+        let mut packed: HashMap<PathBuf, Vec<(PathBuf, (u64, u64))>> = HashMap::new();
+        let mut queue: Vec<(PathBuf, (u64, u64), Option<PathBuf>)> = Vec::new();
+        for (path, seen) in waiting {
+            match archives.archive_of(&path) {
+                Some(archive) => packed.entry(archive.to_owned()).or_default().push((path, seen)),
+                None => queue.push((path, seen, None)),
+            }
+        }
+        drop(archives);
+        let mut left = queue.len() + packed.values().map(Vec::len).sum::<usize>();
+        let mut packed = packed.into_iter().flat_map(|(archive, files)| together(files).into_iter().map(move |files| (archive.clone(), files)));
         let mut builder = fresh();
-        let mut left = waiting.len();
+        let mut hold = None;
         let mut reader = WindowsText::new(READ_LIMIT);
         self.report(left, false, false);
-        for (path, (modified, size)) in waiting {
+        let mut queue = queue.into_iter();
+        loop {
             if self.stopped(run) { return; }
+            let Some((path, (modified, size), copy)) = queue.next() else {
+                // Everything from the last archive is read, so its copies can go.
+                hold.take();
+                let Some((archive, files)) = packed.next() else { break };
+                let (folder, files) = self.take_out(&archive, files);
+                hold = folder;
+                queue = files.into_iter();
+                continue;
+            };
             if self.memory() + builder.bytes > MAX_MEMORY {
                 self.keep(builder, run);
                 self.report(left, true, true);
                 return;
             }
-            match extract::text(&path, &mut reader) {
+            match extract::text(copy.as_deref().unwrap_or(&path), &mut reader) {
                 Ok(text) => builder.add(path, modified, size, &text),
                 Err(error) => {
                     tracing::debug!(%error, "Left a document out of the content index");
@@ -260,6 +303,33 @@ impl ContentIndex {
         let full = !self.learn(run);
         self.tidy(run);
         if !self.stopped(run) { self.report(0, full, true); }
+    }
+
+    /// Unpacks documents of one archive for a moment. What could not be unpacked leads to a missing file.
+    #[allow(clippy::type_complexity)]
+    fn take_out(&self, archive: &Path, files: Vec<(PathBuf, (u64, u64))>) -> (Option<(unpack::Unpacked, tempfile::TempDir)>, Vec<(PathBuf, (u64, u64), Option<PathBuf>)>) {
+        let names: Vec<_> = files.iter().map(|(path, _)| inside::inside(archive, path).unwrap_or_default()).collect();
+        let pick = Arc::new(Pick::new(names.iter().cloned()));
+        let switches = Switches {
+            cancel: self.halt.lock().unwrap().clone(), until: Some(std::time::Instant::now() + UNPACK_LIMIT),
+            only: Some(pick.clone()), ..Switches::default()
+        };
+        let bytes = files.iter().map(|(_, (_, size))| size).sum();
+        let taken = (|| {
+            let folder = tempfile::Builder::new().prefix(crate::archives::HOLD).tempdir()?;
+            let outcome = unpack::unpack(archive, folder.path(), Shape::Here, Some(bytes), &switches)?;
+            anyhow::Ok(outcome.unpacked.map(|unpacked| (unpacked, folder)))
+        })();
+        let hold = taken.unwrap_or_else(|error| {
+            tracing::debug!(%error, "Left the documents of an archive out of the content index");
+            None
+        });
+        let places: HashMap<_, _> = pick.places().collect();
+        let files = files.into_iter().zip(names).map(|((path, seen), name)| {
+            let copy = hold.as_ref().zip(places.get(&name)).map(|((unpacked, _), place)| unpacked.root().join(place));
+            (path, seen, copy)
+        }).collect();
+        (hold, files)
     }
 
     /// Read files again that were indexed before finding by meaning was turned on.
@@ -377,6 +447,20 @@ impl ContentIndex {
     }
 }
 
+/// Splits the documents of one archive into groups that can be unpacked together.
+fn together(files: Vec<(PathBuf, (u64, u64))>) -> Vec<Vec<(PathBuf, (u64, u64))>> {
+    let mut groups: Vec<Vec<_>> = Vec::new();
+    let mut bytes = 0;
+    for file in files {
+        let size = file.1 .1;
+        match groups.last_mut().filter(|group| group.len() < TOGETHER && bytes + size <= TOGETHER_BYTES) {
+            Some(group) => { group.push(file); bytes += size; }
+            None => { groups.push(vec![file]); bytes = size; }
+        }
+    }
+    groups
+}
+
 /// The closest files to `text` as closeness, part and file. Two things count: what a
 /// file is about, and which words of the request it has. Rare words, such as names, count most.
 fn rank(parts: &[Arc<Segment>], text: &str, cancel: &AtomicBool) -> Vec<(f32, usize, usize)> {
@@ -485,12 +569,12 @@ pub(crate) fn phrases(query: &str) -> Vec<String> {
 }
 
 /// The matching line of each file, for as many files as two seconds allow.
-pub(crate) async fn excerpts(paths: Vec<PathBuf>, phrase: String, close: bool) -> Vec<(usize, PathBuf, String)> {
+pub(crate) async fn excerpts(paths: Vec<(PathBuf, Option<PathBuf>)>, phrase: String, close: bool) -> Vec<(usize, PathBuf, String)> {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let mut reader = WindowsText::new(Duration::from_secs(1));
         paths.into_iter().enumerate().take_while(|_| started.elapsed() < Duration::from_secs(2))
-            .filter_map(|(index, path)| excerpt(&path, &phrase, close, &mut reader).map(|text| (index, path, text))).collect()
+            .filter_map(|(index, (path, archive))| excerpt((&path, archive.as_deref()), &phrase, close, &mut reader).map(|text| (index, path, text))).collect()
     }).await.unwrap_or_default()
 }
 
@@ -597,16 +681,23 @@ fn matching(part: &Segment, wanted: &[String]) -> Vec<u32> {
 static SHOWN: Mutex<Vec<(PathBuf, fs::Metadata, Arc<str>)>> = Mutex::new(Vec::new());
 const MAX_SHOWN: usize = 8 * 1024 * 1024;
 
-fn shown(path: &Path, reader: &mut WindowsText) -> Option<Arc<str>> {
-    if !extract::slow(path) {
+fn shown((path, archive): (&Path, Option<&Path>), reader: &mut WindowsText) -> Option<Arc<str>> {
+    if archive.is_none() && !extract::slow(path) {
         return extract::text(path, reader).ok().map(Arc::from);
     }
-    let now = fs::symlink_metadata(path).ok()?;
+    let now = fs::symlink_metadata(archive.unwrap_or(path)).ok()?;
     let mut kept = SHOWN.lock().unwrap();
     kept.retain(|(name, then, _)| name != path || (then.len(), then.modified().ok()) == (now.len(), now.modified().ok()));
     if let Some((.., text)) = kept.iter().find(|item| item.0 == path) { return Some(text.clone()); }
     drop(kept);
-    let text: Arc<str> = extract::text(path, reader).ok()?.into();
+    let text: Arc<str> = match archive {
+        None => extract::text(path, reader).ok()?.into(),
+        Some(archive) => {
+            let switches = Switches { until: Some(std::time::Instant::now() + Duration::from_secs(2)), ..Switches::default() };
+            let taken = inside::take(archive, path, &switches, MAX_SHOWN_MEMBER).ok()?;
+            extract::text(&taken.path, reader).ok()?.into()
+        }
+    };
     let mut kept = SHOWN.lock().unwrap();
     kept.push((path.to_owned(), now, text.clone()));
     while kept.iter().map(|item| item.2.len()).sum::<usize>() > MAX_SHOWN { kept.remove(0); }
@@ -615,9 +706,9 @@ fn shown(path: &Path, reader: &mut WindowsText) -> Option<Arc<str>> {
 
 /// The first line that holds the phrase, read from the file as it is now. With `close`,
 /// a file without the phrase shows the line that is nearest in meaning.
-pub(crate) fn excerpt(path: &Path, text: &str, close: bool, reader: &mut WindowsText) -> Option<String> {
+pub(crate) fn excerpt((path, archive): (&Path, Option<&Path>), text: &str, close: bool, reader: &mut WindowsText) -> Option<String> {
     let wanted: Vec<_> = words(text).collect();
-    let body = shown(path, reader)?;
+    let body = shown((path, archive), reader)?;
     let exact = body.lines().enumerate().find(|(_, line)| {
         let line: Vec<_> = words(line).collect();
         line.windows(wanted.len().max(1)).any(|window| window.iter().zip(&wanted).enumerate().all(|(index, (left, right))| {
@@ -718,7 +809,7 @@ mod tests {
         let provider = Arc::new(FolderProvider::new(vec![files.path().to_owned()], &[]).unwrap());
         provider.initialize().await.unwrap();
         let (settings, folder) = (store.path().join("content.toml"), store.path().join("content"));
-        let index = ContentIndex::open(provider.clone(), Some(settings.clone()), Some(folder.clone()));
+        let index = ContentIndex::open(provider.clone(), Some(settings.clone()), Some(folder.clone()), None);
         let never = AtomicBool::new(false);
         assert!(index.search("invoice", &never).is_none(), "off by default");
         assert!(!folder.exists());
@@ -741,7 +832,7 @@ mod tests {
         provider.reindex().await.unwrap();
         settle(&|| hits("invoice") == [chosen.join("e.txt")] && hits("shopping") == [chosen.join("a.txt")] && hits("holiday").is_empty());
         // A second start reads the saved index.
-        let again = ContentIndex::open(provider.clone(), Some(settings), Some(folder.clone()));
+        let again = ContentIndex::open(provider.clone(), Some(settings), Some(folder.clone()), None);
         let started = std::time::Instant::now();
         while again.search("invoice", &never).unwrap().is_empty() {
             assert!(started.elapsed() < Duration::from_secs(20));
@@ -776,15 +867,62 @@ mod tests {
         assert!(!folder.exists());
     }
 
+    #[tokio::test]
+    async fn finds_words_in_documents_that_are_in_archives() {
+        let (files, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let archive = files.path().join("papers.zip");
+        let pack = |files: &[(&str, &str)]| {
+            let mut out = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            for (name, text) in files {
+                out.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+            }
+            out.finish().unwrap();
+        };
+        pack(&[("2024/invoice.txt", "first line\nThe payment terms are net 30"), ("plan.md", "holiday plans"), ("app.exe", "payment")]);
+        fs::write(files.path().join("a.txt"), "payment").unwrap();
+        let provider = Arc::new(FolderProvider::new(vec![files.path().to_owned()], &[]).unwrap());
+        provider.initialize().await.unwrap();
+        let archives = ArchiveIndex::open(provider.clone(), None, None);
+        let index = ContentIndex::open(provider.clone(), None, None, Some(archives.clone()));
+        let folders = vec![files.path().to_owned()];
+        index.change(Settings { enabled: true, related: false, folders: folders.clone() }).unwrap();
+        let never = AtomicBool::new(false);
+        let settle = |what: &str, check: &dyn Fn() -> bool| {
+            let started = std::time::Instant::now();
+            while !check() {
+                assert!(started.elapsed() < Duration::from_secs(30), "{what}: {:?} {:?}", index.status(), archives.status());
+                index.wake();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let hits = |text: &str| { let mut found = index.search(text, &never).unwrap(); found.sort(); found };
+        settle("the plain file only", &|| hits("payment") == [files.path().join("a.txt")] && index.status().files == 1);
+        archives.change(inside::Settings { enabled: true, folders }).unwrap();
+        let invoice = archive.join("2024").join("invoice.txt");
+        settle("the document in the archive", &|| hits("payment terms") == [invoice.clone()] && hits("holiday") == [archive.join("plan.md")]);
+        assert_eq!(hits("payment").len(), 2, "programs are not read");
+        let mut reader = WindowsText::new(Duration::ZERO);
+        assert_eq!(excerpt((&invoice, Some(&archive)), "payment terms", false, &mut reader).unwrap(), "Line 2 · The payment terms are net 30");
+        // Meanings are added to documents in archives too.
+        index.change(Settings { related: true, ..index.settings() }).unwrap();
+        settle("the meaning", &|| index.close("bill to pay", &never).contains_key(&invoice));
+        assert_eq!(hits("payment terms"), [invoice.clone()]);
+        archives.change(inside::Settings { enabled: false, ..archives.settings() }).unwrap();
+        settle("nothing from archives any more", &|| hits("payment") == [files.path().join("a.txt")] && hits("holiday").is_empty());
+        archives.stop();
+        index.stop();
+    }
+
     #[test]
     fn shows_the_line_that_matched() {
         let folder = tempfile::tempdir().unwrap();
         let mut reader = WindowsText::new(Duration::ZERO);
         let path = folder.path().join("a.txt");
         fs::write(&path, "one\ntwo\nThe Payment terms are net 30").unwrap();
-        assert_eq!(excerpt(&path, "payment ter", false, &mut reader).unwrap(), "Line 3 · The Payment terms are net 30");
-        assert!(excerpt(&path, "missing", false, &mut reader).is_none());
-        assert_eq!(excerpt(&path, "invoice due", true, &mut reader).unwrap(), "Similar, line 3 · The Payment terms are net 30");
+        assert_eq!(excerpt((&path, None), "payment ter", false, &mut reader).unwrap(), "Line 3 · The Payment terms are net 30");
+        assert!(excerpt((&path, None), "missing", false, &mut reader).is_none());
+        assert_eq!(excerpt((&path, None), "invoice due", true, &mut reader).unwrap(), "Similar, line 3 · The Payment terms are net 30");
     }
 
     #[test]
@@ -882,19 +1020,19 @@ mod tests {
         let text = extract::text(&at("a.pdf"), &mut reader).unwrap();
         assert!(text.contains("Minutes of the meeting.") && text.matches('\x0c').count() == 2, "{text:?}");
         assert_eq!(extract::text(&at("Größe 東京.PDF"), &mut reader).unwrap().trim(), "Second file");
-        assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 3 · The payment terms are net 30.");
-        assert_eq!(excerpt(&at("a.pdf"), "pay the bill", true, &mut reader).unwrap(), "Similar, page 3 · The payment terms are net 30.");
+        assert_eq!(excerpt((&at("a.pdf"), None), "payment terms", false, &mut reader).unwrap(), "Page 3 · The payment terms are net 30.");
+        assert_eq!(excerpt((&at("a.pdf"), None), "pay the bill", true, &mut reader).unwrap(), "Similar, page 3 · The payment terms are net 30.");
         // Word often saved RTF with a .doc name. Accents arrive intact.
         fs::write(at("d.doc"), br"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}\f0 Gr\'f6\'dfe\par The payment terms are net 30.\par}").unwrap();
         assert_eq!(extract::text(&at("d.doc"), &mut reader).unwrap(), "Größe\nThe payment terms are net 30.\n\n");
-        assert_eq!(excerpt(&at("d.doc"), "payment terms", false, &mut reader).unwrap(), "The payment terms are net 30.");
+        assert_eq!(excerpt((&at("d.doc"), None), "payment terms", false, &mut reader).unwrap(), "The payment terms are net 30.");
         for (name, body) in [("e.ppt", &b"PK\x03\x04 not old"[..]), ("f.xls", b""), ("g.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 damaged")] {
             fs::write(at(name), body).unwrap();
             assert!(extract::text(&at(name), &mut reader).is_err(), "{name}");
         }
         // A changed file is read again.
         fs::write(at("a.pdf"), pdf(&["Payment terms are now net 60 days."])).unwrap();
-        assert_eq!(excerpt(&at("a.pdf"), "payment terms", false, &mut reader).unwrap(), "Page 1 · Payment terms are now net 60 days.");
+        assert_eq!(excerpt((&at("a.pdf"), None), "payment terms", false, &mut reader).unwrap(), "Page 1 · Payment terms are now net 60 days.");
     }
 
     /// Prints where `VELOCITY_TEXT_PHRASE` is in each file of the folder `VELOCITY_TEXT_TRIAL`.
@@ -907,7 +1045,7 @@ mod tests {
         for file in fs::read_dir(folder).unwrap().flatten() {
             let started = std::time::Instant::now();
             let letters = extract::text(&file.path(), &mut reader).map(|text| text.chars().count());
-            println!("{:<16} {:>6.1} ms {letters:?} {:?}", file.file_name().to_string_lossy(), started.elapsed().as_secs_f64() * 1e3, excerpt(&file.path(), &phrase, false, &mut reader));
+            println!("{:<16} {:>6.1} ms {letters:?} {:?}", file.file_name().to_string_lossy(), started.elapsed().as_secs_f64() * 1e3, excerpt((&file.path(), None), &phrase, false, &mut reader));
         }
     }
 
@@ -948,7 +1086,7 @@ mod tests {
         provider.initialize().await.unwrap();
         let before = used();
         let started = std::time::Instant::now();
-        let index = ContentIndex::open(provider, Some(store.path().join("content.toml")), Some(store.path().join("content")));
+        let index = ContentIndex::open(provider, Some(store.path().join("content.toml")), Some(store.path().join("content")), None);
         index.change(Settings { enabled: true, related: false, folders: vec![files.path().to_owned()] }).unwrap();
         while !index.status().ready { std::thread::sleep(Duration::from_millis(20)); }
         let after = used();

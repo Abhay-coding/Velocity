@@ -221,7 +221,7 @@ export component Question inherits Rectangle {
 }
 
 // lock: 0 open, 1 needs a password, 2 checks it, 3 it was wrong
-export struct ArchiveView { shown: bool, ready: bool, summary: string, editable: bool, chosen: int, lock: int, lock-text: string }
+export struct ArchiveView { shown: bool, ready: bool, extracted: bool, summary: string, editable: bool, chosen: int, lock: int, lock-text: string }
 
 export component ArchiveBar inherits Rectangle {
     in property <ArchiveView> view;
@@ -242,6 +242,10 @@ export component ArchiveBar inherits Rectangle {
             Button {
                 text: "Extract to…"; accessible-name: "Extract to a folder of your choice"; compact: true; enabled: view.ready;
                 clicked => { FileDesk.archive-action(slot, 1); }
+            }
+            if view.extracted: Button {
+                text: "Open extracted folder"; accessible-name: "Open the folder that has the same files"; compact: true; quiet: true; hide-caption: narrow;
+                glyph: FileIcon.path("folder"); clicked => { FileDesk.archive-action(slot, 4); }
             }
             Rectangle { horizontal-stretch: 1; }
             if view.editable: Button {

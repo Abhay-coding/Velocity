@@ -1,7 +1,6 @@
-import { FileDesk } from "files.slint";
+import { FileDesk, Question, TransferPanel } from "files.slint";
 import { FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ExplorerCommand, FileCommand } from "file-menu.slint";
-export { ArchiveWindow, ArchiveRow } from "archives.slint";
 export { ShelfWindow, ShelfRow } from "shelf.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
@@ -647,6 +646,11 @@ export component SearchBar inherits VelocityWindow {
     in property <string> content-status;
     // 0 adds a folder, 1 removes one, 2 changes finding by meaning, 3 turns it off.
     callback content-action(int, int);
+    in property <bool> archives-enabled;
+    in property <[string]> archives-folders: [];
+    in property <string> archives-status;
+    // 0 adds a folder, 1 removes one, 2 turns it on again, 3 turns it off.
+    callback archives-action(int, int);
     property <bool> narrow-hints: query != "" && !failed && active-filter-count + operator-suggestions.length + search-suggestions.length == 0;
     property <bool> show-query-row: native-backend && !needs-folder && !launcher-view && (query != "" || visual-filters != "");
     // 1 is the order menu and 2 the location menu.
@@ -802,7 +806,6 @@ export component SearchBar inherits VelocityWindow {
     callback result-opened(int);
     callback result-opened-folder(int);
     callback browse-result(int);
-    callback search-archive-members();
     callback find-in-files();
     callback show-browsing-workspace();
     callback open-home-folder(string);
@@ -1209,10 +1212,15 @@ export component SearchBar inherits VelocityWindow {
                     horizontal-stretch: 1; overflow: elide;
                     accessible-live-region: polite;
                 }
-                Button {
-                    text: root.roomy ? "Search archives" : "Archives"; accessible-name: "Search archive members"; quiet: true; compact: true;
+                if native-backend && !needs-folder && !launcher-view: Button {
+                    text: root.roomy ? "Search archives" : "Archives"; accessible-name: "Search inside archives"; quiet: true; compact: true;
+                    active: filters-open && filter-kind == "archives";
                     glyph: root.roomy ? "M 1 2 H 15 V 5 H 1 Z M 2 5 V 14 H 14 V 5 M 6 8 H 10" : "";
-                    clicked => { search-archive-members(); } }
+                    clicked => {
+                        if filters-open && filter-kind == "archives" { close-filter(); }
+                        else { show-filter("archives", "Inside archives"); }
+                    }
+                }
                 if wide: Button {
                     text: "Find in files"; quiet: true; compact: true;
                     glyph: root.roomy ? "M 9 15 H 3 V 1 H 9 L 13 5 V 7 M 9 1 V 5 H 13 M 14 11 A 2.5 2.5 0 1 1 9 11 A 2.5 2.5 0 1 1 14 11 M 13.3 13 L 15.5 15.2" : "";
@@ -1302,6 +1310,7 @@ export component SearchBar inherits VelocityWindow {
                     Button { text: "Exclude"; compact: true; active: filter-kind == "exclude"; clicked => { open-filter("exclude", self.text); } }
                     Button { text: "Modified"; compact: true; active: filter-kind == "modified"; clicked => { open-filter("modified", self.text); } }
                     Button { text: "Text inside files"; compact: true; active: filter-kind == "content"; clicked => { open-filter("content", self.text); } }
+                    if native-backend: Button { text: "Inside archives"; compact: true; active: filter-kind == "archives"; clicked => { open-filter("archives", self.text); } }
                 }
             }
             if filters-open && filter-kind != "" && !launcher-view: VerticalLayout {
@@ -1349,7 +1358,34 @@ export component SearchBar inherits VelocityWindow {
                         }
                     }
                 }
-                if filter-kind != "type" && (filter-kind != "modified" || date-entry-open) && (filter-kind != "content" || content-enabled): HorizontalLayout {
+                if filter-kind == "archives": HorizontalLayout {
+                    height: max(36px, 34px * Theme.text-scale);
+                    spacing: 6px;
+                    Text {
+                        text: archives-enabled ? archives-status :
+                            "Off. Turn it on to find files inside ZIP, 7z, RAR, TAR, ISO and CAB archives. Velocity reads their file names in the folders you choose and keeps the list on this PC.";
+                        color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; vertical-alignment: center;
+                        horizontal-stretch: 1; accessible-live-region: polite;
+                    }
+                    if !archives-enabled && archives-folders.length > 0: Button { text: "Turn on"; primary: true; clicked => { archives-action(2, 0); } }
+                    if !archives-enabled && archives-folders.length == 0: Button { text: "Choose a folder"; primary: true; clicked => { archives-action(0, 0); } }
+                    if archives-enabled || archives-folders.length > 0: Button { text: "Add folder"; clicked => { archives-action(0, 0); } }
+                    if archives-enabled: Button {
+                        text: "Turn off"; quiet: true; accessible-name: "Stop searching inside archives and delete the list";
+                        clicked => { archives-action(3, 0); }
+                    }
+                }
+                if filter-kind == "archives" && archives-folders.length > 0: ScrollView {
+                    height: max(30px, 28px * Theme.text-scale);
+                    HorizontalLayout {
+                        alignment: start; spacing: 5px;
+                        for folder[index] in archives-folders: Button {
+                            text: folder + "  ×"; compact: true; accessible-name: "Stop searching archives in " + folder;
+                            clicked => { archives-action(1, index); }
+                        }
+                    }
+                }
+                if filter-kind != "archives" && filter-kind != "type" && (filter-kind != "modified" || date-entry-open) && (filter-kind != "content" || content-enabled): HorizontalLayout {
                     height: max(36px, 34px * Theme.text-scale);
                     alignment: start;
                     spacing: 6px;
@@ -2554,6 +2590,18 @@ export component SearchBar inherits VelocityWindow {
     if PackDialog.open: PackSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
+    }
+    // A job may need a password or a choice while the results are shown.
+    if !browsing && (FileDesk.transfers-open || FileDesk.transfers-asking > 0): TransferPanel {
+        width: min(root.width - 20px, max(430px, 380px * Theme.text-scale));
+        height: min(root.height - 60px, max(330px, 300px * Theme.text-scale));
+        x: root.width - self.width - 14px;
+        y: root.height - self.height - max(46px, 40px * Theme.text-scale);
+        close => { FileDesk.transfers-open = false; result-keys.focus(); }
+    }
+    if FileDesk.question != "" && !browsing: Question {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { result-keys.focus(); }
     }
     if ExplorerMenu.open: ExplorerSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;

@@ -17,6 +17,7 @@ use super::{
     context_menu::{Choice, Row},
     convert,
     file_commands::{delete_prompt, name_stem},
+    found::{Archives, Way},
     queue::Kind,
     transfers, Browser,
 };
@@ -34,6 +35,8 @@ struct Targets {
     cursor: Option<PathBuf>,
     files: Vec<PathBuf>,
     folder: bool,
+    /// The chosen files that lie in archives.
+    archives: Archives,
 }
 
 impl Browser {
@@ -64,13 +67,19 @@ impl Browser {
         let (this, weak) = (menu.clone(), ui.as_weak());
         ui.on_result_command(move |command| {
             if let Some(ui) = weak.upgrade() {
-                this.run(&ui, command, this.targets(&ui).files);
+                let Targets { files, archives, .. } = this.targets(&ui);
+                this.run(&ui, command, files, &archives);
             }
         });
         let (this, weak) = (menu.clone(), ui.as_weak());
         ui.global::<crate::FileDesk>().on_drag_results(move || {
             if let Some(ui) = weak.upgrade() {
-                super::drag::begin(&ui, this.targets(&ui).files);
+                let targets = this.targets(&ui);
+                if targets.archives.is_empty() {
+                    super::drag::begin(&ui, targets.files);
+                } else {
+                    this.notify(&ui, "Use Extract or Copy for files in archives");
+                }
             }
         });
         let (this, weak) = (menu.clone(), ui.as_weak());
@@ -103,11 +112,8 @@ impl SearchMenu {
             .iter()
             .zip(&state.paths)
             .any(|(row, path)| row.is_directory && files.contains(path));
-        Targets {
-            cursor,
-            files,
-            folder,
-        }
+        let archives = files.iter().filter_map(|file| Some((file.clone(), state.archives.get(file)?.clone()))).collect();
+        Targets { cursor, files, folder, archives }
     }
 
     fn prepare(&self, ui: &WorkspaceWindow) {
@@ -121,6 +127,12 @@ impl SearchMenu {
             }
         }
         let targets = self.targets(ui);
+        if !targets.archives.is_empty() {
+            let rows = self.browser.found_rows(ui, &targets.files, &targets.archives);
+            self.browser.show_menu(ui, &rows, 0, -1, rows.len());
+            *self.open.borrow_mut() = Some((targets, rows));
+            return;
+        }
         let reveal = targets.cursor.as_deref().and_then(Path::parent).is_some();
         let (rows, submenu, main) = self.browser.file_rows(
             ui,
@@ -140,9 +152,11 @@ impl SearchMenu {
     }
 
     fn choose(&self, ui: &WorkspaceWindow, choice: Choice, targets: Targets) {
-        let Targets { cursor, files, .. } = targets;
+        let Targets { cursor, files, archives, .. } = targets;
         match choice {
-            Choice::File(command) => self.run(ui, command, files),
+            Choice::File(command) => self.run(ui, command, files, &archives),
+            Choice::Inside(to) => self.browser.extract_found(ui, files, &archives, if to == 1 { Way::Elsewhere } else { Way::Beside }),
+            Choice::Command(action) if action != Action::Preview && self.browser.found_command(ui, action, &files, cursor.as_deref(), &archives) => {}
             Choice::Open | Choice::Command(Action::Preview) => {
                 // A refresh can move the row under an open menu.
                 let id = {
@@ -216,11 +230,11 @@ impl SearchMenu {
                     }
                 });
             }
-            Choice::Bin(_) | Choice::Inside(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
+            Choice::Bin(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
         }
     }
 
-    fn run(&self, ui: &WorkspaceWindow, command: FileCommand, files: Vec<PathBuf>) {
+    fn run(&self, ui: &WorkspaceWindow, command: FileCommand, files: Vec<PathBuf>, archives: &Archives) {
         let copying = matches!(command, FileCommand::Copy | FileCommand::Cut);
         if !copying && ui.get_transfer_busy() {
             self.notify(ui, "A file operation is still running");
@@ -230,6 +244,14 @@ impl SearchMenu {
         match command {
             FileCommand::Undo => ui.invoke_file_command(FileCommand::Undo),
             _ if files.is_empty() => {}
+            FileCommand::Copy if !archives.is_empty() && archives.len() == files.len() => {
+                self.browser.extract_found(ui, files, archives, Way::Copy);
+            }
+            _ if !archives.is_empty() => self.notify(ui, if archives.len() < files.len() {
+                "Choose files in archives and other files separately"
+            } else {
+                "Show the file in its archive first to change it"
+            }),
             FileCommand::Copy | FileCommand::Cut => {
                 self.browser
                     .put_on_clipboard(ui, files, matches!(command, FileCommand::Cut));
