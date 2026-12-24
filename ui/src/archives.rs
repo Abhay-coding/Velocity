@@ -24,6 +24,7 @@ mod secret;
 mod zipfile;
 pub(crate) use formats::{opens, recognises};
 pub(crate) use secret::Secret;
+pub(crate) use zipfile::small as small_zip;
 
 pub(crate) fn valid_filename(name: &str) -> bool {
     !name.contains(['/', '\\']) && browse::safe_name(name)

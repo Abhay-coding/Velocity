@@ -4,12 +4,13 @@
 //! were stored, drops entries with equal names and does not read split sets.
 use std::{
     collections::HashSet,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{ensure, Context, Result};
+use flate2::{write::DeflateEncoder, Compression};
 
 use super::{
     disc::Disc,
@@ -576,6 +577,28 @@ pub(super) fn data_start(file: &mut (impl Read + Seek), record: &Record) -> Resu
     ensure!(header.starts_with(&LOCAL.to_le_bytes()), DAMAGED);
     let length = |at: usize| u64::from(u16::from_le_bytes([header[at], header[at + 1]]));
     Ok(record.offset + 30 + length(26) + length(28))
+}
+
+/// Makes a small ZIP in memory, such as the inside of a Word document.
+pub(crate) fn small(parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut records = Vec::new();
+    for (name, data) in parts {
+        let mut pack = DeflateEncoder::new(Vec::new(), Compression::default());
+        pack.write_all(data)?;
+        let packed = pack.finish()?;
+        let mut record = Record::new(name, data.len() as u64, 0, None);
+        record.method = DEFLATED;
+        record.crc = crc32fast::hash(data);
+        record.packed = packed.len() as u64;
+        record.offset = out.len() as u64;
+        out.extend(record.local(false));
+        out.extend(packed);
+        records.push(record);
+    }
+    let end = ending(records.iter(), out.len() as u64, &[]);
+    out.extend(end);
+    Ok(out)
 }
 
 /// Whether two names are the same for Windows.

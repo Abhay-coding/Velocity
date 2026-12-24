@@ -9,7 +9,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
-use zip::{write::SimpleFileOptions, ZipWriter};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Format {
@@ -224,23 +223,20 @@ fn word(text: &str, out: &mut File) -> Result<()> {
             || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))),
         "Invalid text characters"
     );
-    let mut zip = ZipWriter::new(out);
-    let opt = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    zip.start_file("[Content_Types].xml", opt)?;
-    zip.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#)?;
-    zip.start_file("_rels/.rels", opt)?;
-    zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#)?;
-    zip.start_file("word/document.xml", opt)?;
-    zip.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#)?;
+    let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let links = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let mut body = String::from(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#);
     for line in text.trim_start_matches('\u{feff}').lines() {
-        write!(
-            zip,
-            r#"<w:p><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-            quick_xml::escape::escape(line)
-        )?;
+        body += r#"<w:p><w:r><w:t xml:space="preserve">"#;
+        body += &quick_xml::escape::escape(line);
+        body += "</w:t></w:r></w:p>";
     }
-    zip.write_all(b"</w:body></w:document>")?;
-    zip.finish()?;
+    body += "</w:body></w:document>";
+    out.write_all(&crate::archives::small_zip(&[
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", links),
+        ("word/document.xml", body.as_bytes()),
+    ])?)?;
     Ok(())
 }
 
