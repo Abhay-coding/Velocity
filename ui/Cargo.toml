@@ -11,6 +11,7 @@ desktop-acceptance = []
 velocity-core = { path = "../core" }
 velocity-everything = { path = "../es-cli", optional = true }
 velocity-native = { path = "../native" }
+velocity-screens = { path = "../screens" }
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
 windows-core = "0.58"
@@ -48,7 +49,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 
 [build-dependencies]
 embed-resource = "3.0.12"
-slint-build = { workspace = true }
 
 [dev-dependencies]
 # Only the tests write RAR files.

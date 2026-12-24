@@ -54,7 +54,7 @@ mod workspace;
 #[cfg(feature = "desktop-acceptance")]
 mod desktop_acceptance;
 
-slint::include_modules!();
+use velocity_screens::*;
 type WorkspaceWindow = SearchBar;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(30);

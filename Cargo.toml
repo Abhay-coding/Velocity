@@ -6,6 +6,7 @@ members = [
     "es-cli",
     "mft",
     "native",
+    "screens",
 ]
 exclude = ["vendor"]
 
@@ -18,6 +19,10 @@ i-slint-renderer-femtovg = { path = "vendor/i-slint-renderer-femtovg" }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# The generated window code is half of the app and does no heavy work.
+[profile.release.package.velocity-screens]
+opt-level = "s"
 
 [workspace.dependencies]
 slint = { version = "1.5", features = ["backend-winit", "renderer-software", "std"] }
