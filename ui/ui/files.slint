@@ -93,16 +93,18 @@ component PasswordPrompt inherits VerticalLayout {
 
 export component TransferPanel inherits Rectangle {
     callback close();
-    background: Theme.chrome; border-radius: 12px; border-width: 1px; border-color: Theme.line; clip: true;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+    // Fills a window of its own.
+    in property <bool> bare;
+    background: bare ? transparent : Theme.chrome; border-radius: bare ? 0px : 12px; border-width: bare ? 0px : 1px; border-color: Theme.line; clip: true;
+    drop-shadow-blur: bare ? 0px : 18px; drop-shadow-offset-y: bare ? 0px : 6px; drop-shadow-color: bare ? transparent : Theme.shadow;
     TouchArea { }
     keys := FocusScope {
         key-pressed(event) => { if event.text == Key.Escape { close(); return accept; } return reject; }
     }
     init => { keys.focus(); }
     VerticalLayout {
-        padding: 10px; spacing: 6px;
-        HorizontalLayout {
+        padding: bare ? 0px : 10px; spacing: 6px;
+        if !bare: HorizontalLayout {
             vertical-stretch: 0; spacing: 6px;
             Text { text: "Transfers"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
             Button { text: "Clear finished"; compact: true; quiet: true; enabled: FileDesk.transfers.length > FileDesk.transfers-active; clicked => { FileDesk.transfer-action(0, 6); } }

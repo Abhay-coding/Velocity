@@ -223,7 +223,7 @@ pub(super) struct Finished {
     pub ended: bool,
 }
 
-type Report = dyn Fn(Finished) + Send + Sync;
+pub(super) type Report = dyn Fn(Finished) + Send + Sync;
 
 #[derive(Default)]
 pub(super) struct Queue {

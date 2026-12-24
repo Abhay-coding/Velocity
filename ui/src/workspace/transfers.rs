@@ -139,7 +139,7 @@ fn time_left(seconds: u64) -> String {
     }
 }
 
-fn row(job: &Job) -> TransferRow {
+pub(super) fn row(job: &Job) -> TransferRow {
     let paused = job.is_paused() && !job.phase.finished();
     let mut detail = match job.phase {
         _ if job.huge().is_some() => {
@@ -218,11 +218,21 @@ fn row(job: &Job) -> TransferRow {
     }
 }
 
-/// Shows the queue in one window. Rows change in place, so a button keeps its press while numbers move.
 fn paint_queue(ui: &WorkspaceWindow, state: &State) {
     let desk = ui.global::<FileDesk>();
-    let (rows, summary, portion, active, asking) = state.queue.read(|jobs| {
-        let rows: Vec<_> = jobs.iter().rev().map(row).collect();
+    let asked = desk.get_transfers_asking();
+    paint_jobs(&desk, &state.queue, |_| true);
+    if desk.get_transfers_asking() > asked {
+        desk.set_transfers_open(true);
+    }
+    state.paint(ui);
+}
+
+/// Shows some jobs in one window. Rows change in place, so a button keeps its press while numbers move.
+pub(super) fn paint_jobs(desk: &FileDesk<'_>, queue: &Queue, shown: impl Fn(i32) -> bool) {
+    let (rows, summary, portion, active, asking) = queue.read(|jobs| {
+        let jobs: Vec<_> = jobs.iter().filter(|job| shown(job.id)).collect();
+        let rows: Vec<_> = jobs.iter().rev().map(|job| row(job)).collect();
         let busy: Vec<_> = jobs.iter().filter(|job| !job.phase.finished()).collect();
         let asking = busy.iter().filter(|job| job.asks()).count();
         let summary = match busy.as_slice() {
@@ -251,11 +261,31 @@ fn paint_queue(ui: &WorkspaceWindow, state: &State) {
     desk.set_transfer_summary(summary.into());
     desk.set_transfer_portion(portion);
     desk.set_transfers_active(active as i32);
-    if asking as i32 > desk.get_transfers_asking() {
-        desk.set_transfers_open(true);
-    }
     desk.set_transfers_asking(asking as i32);
-    state.paint(ui);
+}
+
+/// The buttons that only concern the queue. False for the others.
+pub(super) fn act(queue: &Queue, id: i32, action: i32) -> bool {
+    match action {
+        0 => queue.pause(id),
+        1 => queue.cancel(id),
+        2 => queue.retry(id),
+        3 => queue.decide(id, Conflict::Skip),
+        4 => queue.decide(id, Conflict::KeepBoth),
+        5 => queue.decide(id, Conflict::Replace),
+        6 => queue.clear_finished(),
+        8 => queue.accept(id),
+        _ => return false,
+    }
+    true
+}
+
+/// Archives of a search can lie in different folders. Then every archive keeps to its own.
+pub(super) fn unpacking(archives: Vec<PathBuf>, kind: Kind, secret: Secret) -> Request {
+    let mut places = archives.iter().map(|path| path.parent());
+    let first = places.next().flatten().map(PathBuf::from);
+    let folder = first.filter(|first| kind != Kind::Test && places.all(|place| place == Some(first.as_path())));
+    Request { secret, ..Request::new(kind, archives, folder) }
 }
 
 impl Browser {
@@ -285,11 +315,7 @@ impl Browser {
 
     /// Extracts archives beside themselves, or tests them.
     pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind, secret: Secret) {
-        // Results of a search can lie in different folders. Then every archive keeps to its own.
-        let mut places = archives.iter().map(|path| path.parent());
-        let first = places.next().flatten().map(PathBuf::from);
-        let folder = first.filter(|first| kind != Kind::Test && places.all(|place| place == Some(first.as_path())));
-        self.enqueue(ui, Request { secret, ..Request::new(kind, archives, folder) });
+        self.enqueue(ui, unpacking(archives, kind, secret));
     }
 
     pub(super) fn unpack_elsewhere(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>) {
@@ -326,7 +352,7 @@ impl Browser {
     }
 
     /// Repaints a few times a second while work is running, and stops by itself.
-    fn watch_transfers(&self) {
+    pub(super) fn watch_transfers(&self) {
         self.paint_transfers();
         let this = self.clone();
         TICK.with(|timer| {
@@ -341,7 +367,7 @@ impl Browser {
         });
     }
 
-    fn report(&self, ui: &WorkspaceWindow) -> Arc<dyn Fn(Finished) + Send + Sync> {
+    pub(super) fn report(&self, ui: &WorkspaceWindow) -> Arc<dyn Fn(Finished) + Send + Sync> {
         let (weak, primary) = (ui.as_weak(), self.primary.clone());
         let (state, jobs) = (self.state.clone(), self.services.transfers.clone());
         Arc::new(move |end: Finished| {
@@ -392,14 +418,7 @@ impl Browser {
     fn transfer_action(&self, ui: &WorkspaceWindow, id: i32, action: i32) {
         let queue = self.services.transfers.queue.clone();
         match action {
-            0 => queue.pause(id),
-            1 => queue.cancel(id),
-            2 => queue.retry(id),
-            3 => queue.decide(id, Conflict::Skip),
-            4 => queue.decide(id, Conflict::KeepBoth),
-            5 => queue.decide(id, Conflict::Replace),
-            6 => queue.clear_finished(),
-            8 => queue.accept(id),
+            _ if act(&queue, id, action) => {}
             9 => {
                 if let Some(request) = queue.originals(id) {
                     self.enqueue(ui, request);

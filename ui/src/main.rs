@@ -33,6 +33,7 @@ mod desktop_appearance;
 mod discovery;
 mod disk_usage;
 mod downloads;
+mod explorer_menu;
 mod file_jobs;
 mod folder_setup;
 mod hotkey;
@@ -438,14 +439,21 @@ fn main() -> VelocityResult<()> {
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-worker")) {
         return preview::run_worker(args).map_err(|error| VelocityError::Config(error.to_string()));
     }
+    if explorer_menu::dispatch().map_err(|error| VelocityError::Config(error.to_string()))? {
+        return Ok(());
+    }
     let startup = integration::dispatch().map_err(|e| VelocityError::Config(e.to_string()))?;
     if matches!(startup, integration::Startup::Handled) {
         return Ok(());
     }
     // Velopack calls these hooks synchronously and continues once we exit.
     // Launching Velocity never checks, downloads or applies a package.
+    let hook = std::env::args_os().nth(1);
+    if hook.as_deref() == Some(std::ffi::OsStr::new("--veloapp-uninstall")) {
+        explorer_menu::uninstall();
+    }
     if matches!(
-        std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str),
+        hook.as_deref().and_then(std::ffi::OsStr::to_str),
         Some("--veloapp-install" | "--veloapp-obsolete" | "--veloapp-updated" | "--veloapp-uninstall")
     ) {
         return Ok(());
@@ -607,6 +615,7 @@ fn main() -> VelocityResult<()> {
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
         archives::apply_appearance(appearance);
+        workspace::quick::apply_appearance(appearance);
     });
     ui.on_workspace_theme_changed(move |dark| {
         workspace::for_each_detached(|window| window.set_dark(dark));
@@ -1579,7 +1588,15 @@ fn main() -> VelocityResult<()> {
     commands.global_shortcut(ui.get_hotkey_hint().as_str());
 
     info!("Starting Velocity Search");
+    if !temporary {
+        explorer_menu::repair();
+        browser.take_orders(&ui);
+    }
     let opened_folder = matches!(startup, integration::Startup::Folder(_));
+    let opened_archive = match &startup {
+        integration::Startup::Archive(path) => Some(path.clone()),
+        _ => None,
+    };
     ui.show()?;
     ui.global::<FileDesk>().invoke_window_shown();
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
@@ -1592,6 +1609,9 @@ fn main() -> VelocityResult<()> {
     }
     browser.resume(&ui, !opened_folder);
     window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
+    if let Some(archive) = opened_archive {
+        archives::open(archive, ui.get_dark());
+    }
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
         .map(|run| run.start(&ui, &runtime))

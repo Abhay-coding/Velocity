@@ -23,6 +23,7 @@ use windows::Win32::{
 pub enum Startup {
     Desktop,
     Folder(PathBuf),
+    Archive(PathBuf),
     Handled,
 }
 
@@ -33,6 +34,13 @@ enum Request {
         scope: Option<PathBuf>,
     },
     Folder(PathBuf),
+    Archive(PathBuf),
+}
+
+/// What another start asked this one to show.
+pub(crate) enum Show {
+    Folder(PathBuf),
+    Archive(PathBuf),
 }
 
 fn logon(pid: u32) -> Result<u64> {
@@ -59,7 +67,7 @@ fn logon(pid: u32) -> Result<u64> {
     }
 }
 
-fn endpoint() -> Result<String> {
+pub(crate) fn endpoint() -> Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     std::env::current_exe()?.hash(&mut hash);
@@ -70,7 +78,8 @@ fn endpoint() -> Result<String> {
     ))
 }
 
-fn verify_peer(pipe: &impl AsRawHandle, server: bool) -> Result<()> {
+/// The other side runs as the same user. Returns its process.
+pub(crate) fn verify_peer(pipe: &impl AsRawHandle, server: bool) -> Result<u32> {
     let mut pid = 0;
     let handle = HANDLE(pipe.as_raw_handle());
     unsafe {
@@ -84,7 +93,7 @@ fn verify_peer(pipe: &impl AsRawHandle, server: bool) -> Result<()> {
         logon(pid)? == logon(std::process::id())?,
         "Different Windows logon"
     );
-    Ok(())
+    Ok(pid)
 }
 
 pub fn dispatch() -> Result<Startup> {
@@ -127,6 +136,7 @@ pub fn dispatch() -> Result<Startup> {
         Some("--search-folder") => {
             Request::Folder(std::path::absolute(args.next().context("Missing folder")?)?)
         }
+        Some("--open") => Request::Archive(std::path::absolute(args.next().context("Missing archive")?)?),
         _ => return Ok(Startup::Desktop),
     };
     ensure!(args.next().is_none(), "Unexpected arguments");
@@ -145,15 +155,18 @@ async fn send(request: Request) -> Result<Startup> {
                 tokio::time::sleep(Duration::from_millis(25)).await
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Request::Folder(folder) = request {
-                    return Ok(Startup::Folder(folder));
-                }
-                anyhow::bail!("Start Velocity with native search before running a query");
+                return match request {
+                    Request::Folder(folder) => Ok(Startup::Folder(folder)),
+                    Request::Archive(archive) => Ok(Startup::Archive(archive)),
+                    Request::Search { .. } => anyhow::bail!("Start Velocity with native search before running a query"),
+                };
             }
             Err(e) => return Err(e.into()),
         }
     };
-    verify_peer(&pipe, true)?;
+    let owner = verify_peer(&pipe, true)?;
+    // Windows only lets a program come to the front when the one in front allows it.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(owner) };
     let data = serde_json::to_vec(&request)?;
     ensure!(data.len() <= 65536, "Request too long");
     pipe.write_u32(data.len() as u32).await?;
@@ -185,9 +198,12 @@ pub fn listen(
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     let weak = ui.as_weak();
     slint::spawn_local(async move {
-        while let Some(path) = receiver.recv().await {
+        while let Some(wanted) = receiver.recv().await {
             let Some(ui) = weak.upgrade() else { break };
-            show_folder(&ui, &scope, path);
+            match wanted {
+                Show::Folder(path) => show_folder(&ui, &scope, path),
+                Show::Archive(path) => super::archives::open(path, ui.get_dark()),
+            }
         }
     })
     .expect("UI thread");
@@ -201,7 +217,7 @@ pub fn listen(
 async fn serve(
     engine: Arc<FolderProvider>,
     limit: usize,
-    sender: tokio::sync::mpsc::Sender<PathBuf>,
+    sender: tokio::sync::mpsc::Sender<Show>,
 ) -> Result<()> {
     let name = endpoint()?;
     let mut pipe = ServerOptions::new()
@@ -230,7 +246,7 @@ async fn handle(
     pipe: &mut NamedPipeServer,
     engine: &FolderProvider,
     limit: usize,
-    sender: &tokio::sync::mpsc::Sender<PathBuf>,
+    sender: &tokio::sync::mpsc::Sender<Show>,
 ) -> Result<Option<SearchResults>> {
     let size = pipe.read_u32().await?;
     ensure!(size <= 65536, "Request too long");
@@ -239,7 +255,12 @@ async fn handle(
     match serde_json::from_slice(&bytes)? {
         Request::Folder(path) => {
             ensure!(path.is_absolute(), "Expected an absolute folder");
-            sender.send(path).await?;
+            sender.send(Show::Folder(path)).await?;
+            Ok(None)
+        }
+        Request::Archive(path) => {
+            ensure!(path.is_absolute(), "Expected an absolute path");
+            sender.send(Show::Archive(path)).await?;
             Ok(None)
         }
         Request::Search { text, scope } => {

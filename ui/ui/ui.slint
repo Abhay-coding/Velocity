@@ -25,6 +25,8 @@ export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { PackDialog, PackSheet } from "pack.slint";
 export { PackDialog } from "pack.slint";
+import { ExplorerMenu, ExplorerSheet } from "explorer.slint";
+export { ExplorerMenu, JobsWindow } from "explorer.slint";
 import { MenuButton, RenameField, WorkspaceMenu, WorkspaceShell, WorkspaceTab, WorkspaceRow, WorkspacePane, WorkspaceCrumb, WorkspacePlace } from "workspace.slint";
 export { WorkspaceTab, WorkspaceRow, WorkspaceCrumb, WorkspacePane, WorkspacePlace, FolderView } from "workspace.slint";
 
@@ -2457,6 +2459,7 @@ export component SearchBar inherits VelocityWindow {
                     text: "Manage folders"; quiet: true; compact: true;
                     clicked => { folders-open = true; }
                 }
+                if folders-open: Button { text: "File Explorer menu"; quiet: true; clicked => { ExplorerMenu.show(); } }
                 if native-backend && folders-open: Button {
                     text: low-impact-indexing ? "Low impact on" : "Low impact off";
                     quiet: true;
@@ -2551,6 +2554,10 @@ export component SearchBar inherits VelocityWindow {
     if PackDialog.open: PackSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
+    }
+    if ExplorerMenu.open: ExplorerSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }
     CommandPalette { width: root.width; height: root.height; }
 }

@@ -44,6 +44,7 @@ mod file_commands;
 mod model;
 mod photos;
 mod places;
+pub(crate) mod quick;
 mod queue;
 mod recycle_bin;
 mod rename_batch;
@@ -182,6 +183,7 @@ impl Browser {
         browser.wire_transfers(ui);
         browser.wire_dialogs(ui);
         browser.wire_packing(ui);
+        crate::explorer_menu::wire(ui);
         browser.wire_drag(ui);
         browser.wire_questions(ui);
         browser.wire_places(ui);
@@ -995,6 +997,7 @@ impl Browser {
                 Action::Up => ui.invoke_go_up(),
                 Action::Places => ui.invoke_toggle_places(),
                 Action::Toolbar => ui.global::<crate::BarDesk>().invoke_customize(),
+                Action::ExplorerMenu => ui.global::<crate::ExplorerMenu>().invoke_show(),
                 // The closing command list gives the focus back to the files first.
                 Action::Address | Action::Filter => {
                     let weak = ui.as_weak();

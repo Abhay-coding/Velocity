@@ -62,10 +62,11 @@ pub(crate) enum Action {
     Filter,
     Places,
     Toolbar,
+    ExplorerMenu,
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 48] = [
+    pub(crate) const ALL: [Self; 49] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -114,6 +115,7 @@ impl Action {
         Self::Filter,
         Self::Places,
         Self::Toolbar,
+        Self::ExplorerMenu,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -166,6 +168,7 @@ impl Action {
             Self::Filter => "Filter this folder",
             Self::Places => "Show or hide place names",
             Self::Toolbar => "Customize toolbar",
+            Self::ExplorerMenu => "File Explorer menu",
         }
     }
 
@@ -219,7 +222,7 @@ impl Action {
             Self::Up => "up",
             Self::Filter => "filter",
             Self::Places => "places",
-            Self::Toolbar => "options",
+            Self::Toolbar | Self::ExplorerMenu => "options",
             Self::Terminal | Self::PowerShell => "terminal",
             Self::Notepad | Self::CopyName => "text",
             Self::FindTab | Self::SearchTab | Self::Discovery => "search",
@@ -502,7 +505,7 @@ impl Context {
             Action::Tags => self.workspace && self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu => true,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
             // Search results take these too. The rest needs a folder.
@@ -1070,6 +1073,10 @@ pub(crate) fn wire_search(
                 }
                 Target::Action(Action::Discovery) => {
                     ui.invoke_find_in_files();
+                    return;
+                }
+                Target::Action(Action::ExplorerMenu) => {
+                    ui.global::<crate::ExplorerMenu>().invoke_show();
                     return;
                 }
                 Target::Folder(path) => {

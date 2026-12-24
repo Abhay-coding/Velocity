@@ -1,0 +1,95 @@
+import { Palette } from "std-widgets.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
+import { Label } from "field.slint";
+import { Sheet } from "batch.slint";
+import { FileDesk, Question, TransferPanel } from "files.slint";
+import { PackDialog, PackSheet } from "pack.slint";
+
+export global ExplorerMenu {
+    in-out property <bool> open;
+    in property <bool> on;
+    // Another copy of Velocity that has the menu now.
+    in property <string> elsewhere;
+    in property <string> problem;
+    callback show();
+    callback turn(bool);
+}
+
+component Entry inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> note;
+    spacing: 10px;
+    Text { text: name; width: 150px * Theme.text-scale; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; }
+    Text { text: note; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; wrap: word-wrap; }
+}
+
+export component ExplorerSheet inherits Sheet {
+    callback closed();
+    title: "File Explorer menu";
+    wanted-width: 520px; wanted-height: 372px;
+    close => { ExplorerMenu.open = false; closed(); }
+    VerticalLayout {
+        vertical-stretch: 1; spacing: 8px; alignment: start;
+        Text {
+            text: "Work with archives from File Explorer. Right-click files or folders and choose Velocity.";
+            color: Theme.ink; font-size: 13px * Theme.text-scale; wrap: word-wrap;
+        }
+        Rectangle {
+            background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim;
+            VerticalLayout {
+                padding: 12px; spacing: 7px;
+                Entry { name: "Smart extract"; note: "Unpacks beside the archive, without a mess of loose files"; }
+                Entry { name: "Extract to folder"; note: "Always makes a folder with the name of the archive"; }
+                Entry { name: "Open in Velocity"; note: "Looks inside. Velocity also appears in Open with"; }
+                Entry { name: "Compress to ZIP"; note: "Makes a ZIP beside the files"; }
+                Entry { name: "Compress…"; note: "Asks for format, password and parts"; }
+            }
+        }
+        Text {
+            text: "On Windows 11 it is under Show more options, or Shift + right-click. It is only for your account, and Velocity never becomes the default app for a file type by itself.";
+            color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            text: ExplorerMenu.problem != "" ? ExplorerMenu.problem : ExplorerMenu.on ? "The menu is on" : ExplorerMenu.elsewhere != "" ? "Another copy has the menu: " + ExplorerMenu.elsewhere : "The menu is off";
+            color: ExplorerMenu.problem != "" ? Theme.danger : Theme.muted;
+            font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+        }
+        Button {
+            text: ExplorerMenu.on ? "Turn off" : ExplorerMenu.elsewhere != "" ? "Use this copy" : "Turn on"; primary: !ExplorerMenu.on;
+            init => { self.focus-button(); }
+            clicked => { ExplorerMenu.turn(!ExplorerMenu.on); }
+        }
+    }
+}
+
+// Shows only the work that was started from File Explorer.
+export component JobsWindow inherits VelocityWindow {
+    title: FileDesk.transfer-summary == "" ? "Velocity" : FileDesk.transfer-summary + " · Velocity";
+    preferred-width: 500px; preferred-height: 230px;
+    min-width: 380px; min-height: 190px;
+    default-font-family: "Segoe UI";
+    in property <bool> dark: true;
+    // The work is done and nothing needs attention.
+    in property <bool> leaving;
+    callback leave();
+    function apply-theme() { Theme.dark = dark; Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { apply-theme(); }
+    changed dark => { apply-theme(); }
+    VerticalLayout {
+        padding: 10px; spacing: 8px;
+        TransferPanel { vertical-stretch: 1; bare: true; close => { leave(); } }
+        HorizontalLayout {
+            vertical-stretch: 0; spacing: 7px;
+            Text {
+                text: leaving ? "Done. This window closes by itself." : FileDesk.transfers-active > 0 ? "You can keep working in File Explorer." : "";
+                color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+            }
+            Button { text: "Close"; clicked => { leave(); } }
+        }
+    }
+    if PackDialog.open: PackSheet { x: 0px; y: 0px; width: root.width; height: root.height; }
+    if FileDesk.question != "": Question { }
+}
