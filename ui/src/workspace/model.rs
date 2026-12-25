@@ -186,6 +186,8 @@ impl Entry {
 pub(super) struct Listing {
     pub entries: Vec<Entry>,
     pub partial: bool,
+    /// How many hidden items were left out.
+    pub hidden: usize,
     pub siblings: Vec<Entry>,
     pub archive: Option<Summary>,
     /// Of the phone storage that is listed.
@@ -251,6 +253,7 @@ pub(super) struct Pane {
     pub entries: Vec<Entry>,
     pub siblings: Vec<Entry>,
     pub partial: bool,
+    pub hidden: usize,
     pub problem: String,
     /// What is known about the archive that this pane shows.
     pub archive: Option<Summary>,
@@ -278,6 +281,7 @@ impl Pane {
             entries: vec![],
             siblings: vec![],
             partial: false,
+            hidden: 0,
             problem: String::new(),
             archive: None,
             room: None,
@@ -609,6 +613,7 @@ impl Pane {
         }
         self.problem.clear();
         self.partial = false;
+        self.hidden = 0;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancelled.clone());
         ReadRequest {
@@ -821,6 +826,20 @@ impl Workspace {
         (slot == 0 || tab.split).then_some(slot)
     }
 
+    /// Every folder is read again when it is shown next.
+    pub fn forget_folders(&mut self) {
+        for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+            if !matches!(pane.view().location, Location::Folder { .. }) {
+                continue;
+            }
+            pane.started = false;
+            // A folder keeps its selected item in the list, which would keep a hidden one there.
+            if pane.selected().is_some_and(|index| pane.entries[index].row.dim) {
+                pane.history[pane.current].selected = None;
+            }
+        }
+    }
+
     pub fn complete(&mut self, key: ReadKey, listing: io::Result<Listing>) -> Option<usize> {
         let index = self.tabs.iter().position(|tab| tab.id == key.tab)?;
         let slot = self.tabs[index]
@@ -835,6 +854,7 @@ impl Workspace {
                 pane.entries = listing.entries;
                 pane.siblings = listing.siblings;
                 pane.partial = listing.partial;
+                pane.hidden = listing.hidden;
                 pane.archive = listing.archive;
                 pane.room = listing.room;
                 // An item that has left the folder must not stay in a hidden selection.
@@ -1040,6 +1060,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     crate::desktop_acceptance::hold_slow_listing(root, &request.cancelled);
     let mut entries = Vec::new();
     let mut partial = false;
+    let mut left_out = 0;
     let mut pending = vec![root.to_path_buf()];
     let mut scanned = 0usize;
     let terms: Vec<_> = request
@@ -1089,6 +1110,12 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
             let directory = kind.is_dir() || kind.is_symlink_dir();
             let metadata = item.metadata().ok();
             let path = item.path();
+            let (hidden, skip) = super::hidden::check(metadata.as_ref().map_or(0, |data| data.file_attributes()));
+            // Search and "Open containing folder" still lead to a hidden file.
+            if skip && request.view.selected.as_ref() != Some(&path) {
+                left_out += 1;
+                continue;
+            }
             if request.view.recursive
                 && kind.is_dir()
                 && metadata
@@ -1111,14 +1138,9 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 .and_then(|meta| meta.modified().ok())
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|time| time.as_secs());
-            entries.push(entry(
-                path,
-                name,
-                directory,
-                size,
-                modified,
-                request.view.recursive,
-            ));
+            let mut found = entry(path, name, directory, size, modified, request.view.recursive);
+            found.row.dim = hidden;
+            entries.push(found);
         }
     }
     sort(&mut entries, request.descending, &request.layout);
@@ -1148,6 +1170,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     Ok(Listing {
         entries,
         partial,
+        hidden: left_out,
         siblings,
         ..Listing::default()
     })
@@ -1242,6 +1265,7 @@ pub(super) fn entry(
         date_group: "".into(),
         date_sections: 0,
         marked: false,
+        dim: false,
         tags: 0,
         tag_names: "".into(),
         name: name.into(),

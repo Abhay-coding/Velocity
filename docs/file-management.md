@@ -84,6 +84,12 @@ Right-click a folder and choose **Add to favorites**. Right-click a favorite in 
 
 Velocity opens the tabs of the last session when it starts, with their views, selections and split panes. Tabs from separate windows come back in the main window. Turn this off with **Workspaces → Reopen tabs at the next start**. Named workspaces are saved separately.
 
+## Hidden items
+
+**View → Hidden items** or **Ctrl+H** shows or hides the files and folders that Windows marks as hidden. Shown ones look faded. While they are left out, the line under the files says how many there are. Until you use this option, Velocity follows the setting of File Explorer when it starts. Protected system files such as desktop.ini only show when File Explorer shows them.
+
+Copying, moving or deleting a folder always includes its hidden items, and searching still finds them.
+
 ## Toolbar and shortcuts
 
 Right-click the toolbar, or choose the dots at its end, to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**. Rest the pointer on any button to see what it does and its shortcut.

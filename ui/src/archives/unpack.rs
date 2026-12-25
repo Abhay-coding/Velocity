@@ -677,7 +677,7 @@ pub(crate) fn test(archive: &Path, measured: Option<u64>, switches: &Switches) -
     Outcome { unpacked: None, problems, failure }
 }
 
-pub(super) fn hide(folder: &Path) {
+pub(crate) fn hide(folder: &Path) {
     use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
     let name: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
     unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };

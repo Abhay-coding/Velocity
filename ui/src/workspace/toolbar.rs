@@ -154,6 +154,8 @@ impl Browser {
         desk.set_refresh_key(key(Action::Refresh));
         desk.set_address_key(key(Action::Address));
         desk.set_filter_key(key(Action::Filter));
+        desk.set_hidden_key(key(Action::HiddenItems));
+        desk.set_hidden_items(super::hidden::shown());
         desk.set_wide(wide as f32);
         desk.set_spaced(ids.iter().any(|id| id == SPACE));
         desk.set_items(ModelRc::new(VecModel::from(items)));

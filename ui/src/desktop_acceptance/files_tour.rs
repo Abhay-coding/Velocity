@@ -636,6 +636,31 @@ impl Tour<'_> {
         self.pick("Itinerary.txt").await
     }
 
+    async fn hidden_items(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Project");
+        for name in [".cache", "Drafts"] {
+            std::fs::create_dir_all(folder.join(name))?;
+        }
+        for name in ["Budget.xlsx", "Notes.txt", "~$Budget.xlsx"] {
+            std::fs::write(folder.join(name), name)?;
+        }
+        for name in [".cache", "~$Budget.xlsx"] {
+            crate::archives::unpack::hide(&folder.join(name));
+        }
+        if on_ui(self.ui, |ui| ui.global::<BarDesk>().get_hidden_items()).await? {
+            on_ui(self.ui, |ui| command(&ui, "Show or hide hidden items")).await?;
+        }
+        self.go(folder).await?;
+        ui_wait(self.ui, "the two plain files and the folder", |ui| ui.get_first().rows.row_count() == 3).await?;
+        self.click(613., 119.).await?;
+        self.shot("hidden-menu").await?;
+        on_ui(self.ui, |ui| ui.global::<BarDesk>().invoke_run("hidden_items".into())).await?;
+        ui_wait(self.ui, "the hidden items", |ui| ui.get_first().rows.row_count() == 5).await?;
+        self.click(700., 600.).await?;
+        self.shot("hidden-shown").await?;
+        on_ui(self.ui, |ui| ui.global::<BarDesk>().invoke_run("hidden_items".into())).await
+    }
+
     /// Resting the pointer on a button says what it does.
     async fn hints(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
@@ -1286,6 +1311,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(identical_files);
     stage!(tags);
     stage!(favorites);
+    stage!(hidden_items);
     stage!(hints);
     stage!(toolbar);
     stage!(archives);

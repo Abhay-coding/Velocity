@@ -48,6 +48,7 @@ mod model;
 mod phones;
 mod photos;
 mod devices;
+pub(crate) mod hidden;
 mod places;
 pub(crate) mod quick;
 mod queue;
@@ -383,6 +384,15 @@ impl Browser {
         let mut state = self.state.lock().unwrap();
         save_scroll(ui, &mut state);
         action(&mut state)
+    }
+
+    fn show_hidden(&self, ui: &WorkspaceWindow, shown: bool) {
+        if let Err(error) = self.commands.show_hidden(shown) {
+            return ui.set_action_notice(error.into());
+        }
+        // Every window has its own tabs.
+        self.each_window(|ui| ui.invoke_read_folders_again());
+        ui.set_action_notice(if shown { "Hidden items are shown" } else { "Hidden items are out of sight" }.into());
     }
 
     fn present(&self, ui: &WorkspaceWindow, refresh: Option<usize>) {
@@ -730,6 +740,10 @@ impl Browser {
         handle!(on_open_place, |this, ui, index| {
             this.open_place(&ui, index as usize);
         });
+        handle!(on_read_folders_again, |this, ui| {
+            this.state.lock().unwrap().forget_folders();
+            this.present(&ui, None);
+        });
         handle!(on_change_view, |this, ui, setting, value| {
             // A new thumbnail size only changes the layout. The files stay as they are.
             if setting == 6 {
@@ -1057,6 +1071,7 @@ impl Browser {
                 Action::Reveal => ui.invoke_show_other(),
                 Action::FolderSize => self.measure_folder(ui),
                 Action::FindCopies => self.find_copies(ui),
+                Action::HiddenItems => self.show_hidden(ui, !hidden::shown()),
                 Action::Cut => ui.invoke_file_command(FileCommand::Cut),
                 Action::Copy => ui.invoke_file_command(FileCommand::Copy),
                 Action::Paste => ui.invoke_file_command(FileCommand::Paste),
@@ -1537,8 +1552,9 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         } else {
             ""
         };
+        let hidden = if pane.hidden > 0 { format!(" · {} hidden", pane.hidden) } else { String::new() };
         format!(
-            "{scope} · {}{partial}{selection}",
+            "{scope} · {}{hidden}{partial}{selection}",
             crate::plural(count, "item")
         )
     };

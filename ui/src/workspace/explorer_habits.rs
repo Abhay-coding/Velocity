@@ -530,6 +530,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!(desk.ui.get_detail().name, "x.txt");
 
     archives_feel_like_folders(&desk, &browser, root.path());
+    hidden_items_come_and_go(&desk, &browser, root.path());
     phones_feel_like_folders(&desk, &browser, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
 }
@@ -782,6 +783,44 @@ fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     desk.until("the preview", |ui| ui.get_preview_ready() && ui.get_preview_data().text.contains("Dear reader"));
     desk.ui.invoke_show_quick_look(false);
     desk.ui.set_preview_enabled(false);
+}
+
+fn hidden_items_come_and_go(desk: &Desk, browser: &Browser, root: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    let folder = root.join("With hidden items");
+    std::fs::create_dir_all(folder.join("Secret folder")).unwrap();
+    for (name, attributes) in [("plain.txt", 0), ("secret.txt", FILE_ATTRIBUTE_HIDDEN), ("Secret folder", FILE_ATTRIBUTE_HIDDEN), ("desktop.ini", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)] {
+        let path = folder.join(name);
+        if !path.exists() {
+            std::fs::write(&path, name).unwrap();
+        }
+        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), if attributes == 0 { 0x80 } else { attributes }) }, 0);
+    }
+    let run = || desk.ui.global::<crate::BarDesk>().invoke_run("hidden_items".into());
+    let names = || {
+        let mut names = desk.names();
+        names.sort();
+        names
+    };
+    browser.commands.show_hidden(false).unwrap();
+    desk.ui.invoke_enter_address(folder.to_string_lossy().as_ref().into());
+    desk.until("only the plain file", |_| names() == ["plain.txt"]);
+    assert!(desk.ui.get_status().contains(" hidden"), "{}", desk.ui.get_status());
+    run();
+    desk.until("the hidden items", |_| names().contains(&"secret.txt".into()));
+    assert!(names().contains(&"Secret folder".into()));
+    assert!(desk.ui.get_first().rows.iter().all(|row| row.dim == (row.name != "plain.txt")));
+    assert!(desk.ui.global::<crate::BarDesk>().get_hidden_items());
+    // A selected hidden item goes away with the others.
+    let at = desk.ui.get_first().rows.iter().position(|row| row.name == "secret.txt").unwrap();
+    desk.ui.invoke_select_row(at as i32);
+    run();
+    desk.until("the plain file again", |_| names() == ["plain.txt"]);
+    // Opening a hidden folder by its address works all the same.
+    std::fs::write(folder.join("Secret folder/inside.txt"), "x").unwrap();
+    desk.ui.invoke_enter_address(folder.join("Secret folder").to_string_lossy().as_ref().into());
+    desk.until("the hidden folder", |_| names() == ["inside.txt"]);
 }
 
 fn phones_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {

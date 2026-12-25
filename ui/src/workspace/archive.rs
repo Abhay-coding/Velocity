@@ -270,7 +270,7 @@ pub(super) fn list(request: &ReadRequest, path: &Path, place: &str) -> io::Resul
         let folders = above.opened.nodes[above.node].children.iter().map(|&child| child as usize).filter(|&child| above.opened.nodes[child].folder);
         siblings = folders.map(|child| row(&above.opened, child, base.join(&*above.opened.nodes[child].name), None)).collect();
     }
-    Ok(Listing { entries, partial, siblings, archive: Some(Summary { extracted, opened: spot.opened, lead: spot.lead }), room: None })
+    Ok(Listing { entries, partial, hidden: 0, siblings, archive: Some(Summary { extracted, opened: spot.opened, lead: spot.lead }), room: None })
 }
 
 /// An archive pane and what is selected in it.

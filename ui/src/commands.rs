@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slint::{platform::Key, ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::workspace::hidden;
 use crate::{CommandItem, CommandState};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -38,6 +39,7 @@ pub(crate) enum Action {
     Reveal,
     FolderSize,
     FindCopies,
+    HiddenItems,
     Tags,
     Favorite,
     AddToShelf,
@@ -66,7 +68,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 49] = [
+    pub(crate) const ALL: [Self; 50] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -88,6 +90,7 @@ impl Action {
         Self::Reveal,
         Self::FolderSize,
         Self::FindCopies,
+        Self::HiddenItems,
         Self::Tags,
         Self::Favorite,
         Self::AddToShelf,
@@ -144,6 +147,7 @@ impl Action {
             Self::Reveal => "Show in other pane",
             Self::FolderSize => "Calculate folder size",
             Self::FindCopies => "Find identical files",
+            Self::HiddenItems => "Show or hide hidden items",
             Self::Tags => "Edit tags",
             Self::Favorite => "Add or remove favorite",
             Self::AddToShelf => "Add to Shelf",
@@ -191,6 +195,7 @@ impl Action {
             Self::Reveal => "Reveal",
             Self::FolderSize => "Folder size",
             Self::FindCopies => "Identical files",
+            Self::HiddenItems => "Hidden items",
             Self::Tags => "Tags",
             Self::Favorite => "Favorite",
             Self::Shelf => "Shelf",
@@ -229,6 +234,7 @@ impl Action {
             Self::VisitedFolders | Self::OpenWorkspace => "open",
             Self::SwitchPane => "convert",
             Self::Preview => "preview",
+            Self::HiddenItems => "eye",
             Self::CopyPath => "link",
             Self::OpenContaining | Self::DetachTab | Self::Reveal => "reveal",
             Self::Split => "split",
@@ -319,6 +325,7 @@ impl Action {
             Self::Address => "Ctrl+L",
             Self::Filter => "Ctrl+F",
             Self::Places => "F9",
+            Self::HiddenItems => "Ctrl+H",
             _ => "",
         }
     }
@@ -338,6 +345,9 @@ struct Preferences {
     /// Commands above the files, in order. Absent until it is changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     toolbar: Option<Vec<String>>,
+    /// Whether folders show hidden items. Absent while File Explorer decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hidden_items: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -383,6 +393,7 @@ impl Commands {
                 Err(error) => tracing::warn!(%error, "Could not read command shortcuts"),
             }
         }
+        hidden::start(settings.preferences.hidden_items);
         Self(Rc::new(RefCell::new(settings)), Rc::default())
     }
 
@@ -410,6 +421,14 @@ impl Commands {
     pub(crate) fn set_toolbar(&self, toolbar: Option<Vec<String>>) -> Result<(), String> {
         let next = Preferences { toolbar, ..self.0.borrow().preferences.clone() };
         self.0.borrow_mut().store(next)?;
+        self.changed();
+        Ok(())
+    }
+
+    pub(crate) fn show_hidden(&self, shown: bool) -> Result<(), String> {
+        let next = Preferences { hidden_items: Some(shown), ..self.0.borrow().preferences.clone() };
+        self.0.borrow_mut().store(next)?;
+        hidden::start(Some(shown));
         self.changed();
         Ok(())
     }

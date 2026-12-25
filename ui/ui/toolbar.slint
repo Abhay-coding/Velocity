@@ -12,7 +12,8 @@ export global BarDesk {
     in property <[BarItem]> items;
     // The current shortcuts of the buttons beside the address.
     in property <string> back-key; in property <string> forward-key; in property <string> up-key;
-    in property <string> refresh-key; in property <string> address-key; in property <string> filter-key;
+    in property <string> refresh-key; in property <string> address-key; in property <string> filter-key; in property <string> hidden-key;
+    in property <bool> hidden-items;
     // Width of every item with its caption, before text scaling.
     in property <float> wide;
     // One of the items is a flexible space.

@@ -11,7 +11,7 @@ import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, dim: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
 export struct WorkspacePlace { name: string, glyph: string, address: string, color: int }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
@@ -467,6 +467,7 @@ component PanePanel inherits Rectangle {
                                 width: 17px; height: 17px; x: 0px; y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
                                 folder: item.folder;
                                 category: item.category;
+                                opacity: item.dim ? 0.5 : 1;
                                 selected: index == pane.selected;
                             }
                             if item.marked: Text { width: parent.width; height: parent.height; text: "✓"; color: Theme.selection-ink; vertical-alignment: center; }
@@ -474,7 +475,7 @@ component PanePanel inherits Rectangle {
                         VerticalLayout {
                             horizontal-stretch: 1; alignment: center;
                             Text {
-                                text: item.name;
+                                text: item.name; opacity: item.dim ? 0.62 : 1;
                                 font-weight: index == pane.selected ? 600 : 400;
                                 color: index == pane.selected ? Theme.selection-ink : Theme.ink;
                                 font-size: 14px * Theme.text-scale; overflow: elide; vertical-alignment: center;
@@ -553,7 +554,7 @@ component PanePanel inherits Rectangle {
                                             // Small pictures keep their own size instead of being blown up.
                                             width: min(parent.width, thumbnail.width * 1phx); height: min(parent.height, thumbnail.height * 1phx);
                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                            source: thumbnail; image-fit: contain;
+                                            source: thumbnail; image-fit: contain; opacity: item.dim ? 0.5 : 1;
                                         }
                                         if thumbnail.width > 0 && item.marked: Rectangle {
                                             x: 2px; y: 2px; width: 20px * Theme.text-scale; height: self.width; border-radius: self.width / 2; background: Theme.accent;
@@ -571,12 +572,12 @@ component PanePanel inherits Rectangle {
                                             tile-dots := Dots { x: 4px; y: 3px; width: self.preferred-width; height: 9px; colors: item.tags; }
                                         }
                                         if thumbnail.width == 0 && !item.marked: EntryIcon {
-                                            width: pictures ? clamp(tile-width * 0.3, 30px, 72px) : 28px; height: self.width; folder: item.folder; category: item.category;
+                                            width: pictures ? clamp(tile-width * 0.3, 30px, 72px) : 28px; height: self.width; folder: item.folder; category: item.category; opacity: item.dim ? 0.5 : 1;
                                             selected: row-index == pane.selected;
                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                         }
                                     }
-                                    Text { text: item.name; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
+                                    Text { text: item.name; opacity: item.dim ? 0.62 : 1; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
                                     if item.group != "": Text { text: item.group; color: Theme.muted; font-size: 10px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
                                 }
                                 property <bool> ctrl;
@@ -810,6 +811,7 @@ export component WorkspaceShell inherits Rectangle {
     out property <string> selected-category: row-chosen ? current.rows[selected-row].category : "";
     out property <bool> selected-folder: row-chosen && current.rows[selected-row].folder;
     callback open-place(int);
+    callback read-folders-again();
     callback change-view(int, int);
     callback open-sibling(int, int);
     callback request-thumbnails(int, int, int);
@@ -1133,7 +1135,7 @@ export component WorkspaceShell inherits Rectangle {
                             quiet: true; compact: true; glyph: FileIcon.path(item.icon);
                             glyph-color: item.id == "new_folder" ? Theme.accent : Theme.icon;
                             hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
-                            active: item.id == "preview" && preview-shown;
+                            active: (item.id == "preview" && preview-shown) || (item.id == "hidden_items" && BarDesk.hidden-items);
                             enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder) || (item.id == "paste" && current.archive.editable)) && !(item.waits && FileDesk.job-running)
                                 && !(current.phone.shown && (item.id == "cut" || item.id == "rename" || item.id == "delete" || item.id == "reveal"))
                                 && !(current.archive.shown && (item.id == "cut" || (!current.archive.editable && (item.id == "rename" || item.id == "delete"))));
@@ -1538,6 +1540,7 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 if current.view.mode == 0: MenuButton { text: "Folder sizes"; accessible-name: "Show folder sizes in the Size column"; filter: true; active: current.view.folder-sizes; enabled: current.view.size && !current.computer && !current.phone.shown; clicked => { change-view(7, current.view.folder-sizes ? 0 : 1); } }
                 Rectangle { height: 1px; background: Theme.divider; }
+                MenuButton { text: "Hidden items"; tip: BarDesk.hidden-items ? "Hide them again" : "Show files and folders that Windows hides"; tip-key: BarDesk.hidden-key; filter: true; active: BarDesk.hidden-items; clicked => { bar-run("hidden_items"); } }
                 MenuButton { text: "Windows accent"; filter: true; active: Theme.windows-accent; clicked => { Theme.windows-accent = !Theme.windows-accent; } }
             }
         }
