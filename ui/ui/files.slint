@@ -221,29 +221,26 @@ export component Question inherits Rectangle {
     }
 }
 
-export struct PhoneView { shown: bool, ready: bool, summary: string, chosen: int }
+export struct PhoneView { shown: bool, summary: string, chosen: int }
 
 export component PhoneBar inherits Rectangle {
     in property <PhoneView> view;
     in property <int> slot;
-    height: max(38px, 34px * Theme.text-scale) + 19px * Theme.text-scale;
+    // The same height with and without the button, so rows stay under the pointer when one is selected.
+    height: max(38px, 34px * Theme.text-scale);
     accessible-role: groupbox; accessible-label: "Phone, " + view.summary;
-    VerticalLayout {
-        padding: 5px; padding-left: 9px; padding-right: 9px; spacing: 4px;
-        HorizontalLayout {
-            spacing: 6px;
-            Button {
-                text: view.chosen == 0 ? "Copy all to…" : view.chosen == 1 ? "Copy selected to…" : "Copy " + view.chosen + " selected to…";
-                accessible-name: self.text + " a folder on this PC";
-                primary: true; compact: true; glyph: FileIcon.path("copy"); enabled: view.ready;
-                clicked => { FileDesk.phone-action(slot, 0); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
+    HorizontalLayout {
+        padding: 5px; padding-left: 12px; padding-right: 9px; spacing: 8px;
         Text {
-            height: 15px * Theme.text-scale; text: view.summary;
+            text: view.summary; horizontal-stretch: 1; min-width: 0px;
             color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center;
             accessible-live-region: polite;
+        }
+        if view.chosen > 0: Button {
+            text: view.chosen == 1 ? "Copy to…" : "Copy " + view.chosen + " items to…";
+            accessible-name: self.text + " a folder on this PC";
+            primary: true; compact: true; glyph: FileIcon.path("copy");
+            clicked => { FileDesk.phone-action(slot, 0); }
         }
     }
 }

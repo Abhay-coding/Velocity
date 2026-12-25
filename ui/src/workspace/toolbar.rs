@@ -108,7 +108,12 @@ impl Browser {
             VIEW => (4, "View"),
             _ => (0, action(id).map_or("", Action::caption)),
         };
-        let mut item = BarItem { id: id.into(), kind, label: label.into(), hint: label.into(), icon: id.into(), caption: true, ..BarItem::default() };
+        let mut item = BarItem { id: id.into(), kind, label: label.into(), hint: label.into(), tip: label.into(), icon: id.into(), caption: true, ..BarItem::default() };
+        match id {
+            SORT => item.tip = "Choose how files are sorted".into(),
+            VIEW => item.tip = "Choose how files are shown".into(),
+            _ => {}
+        }
         if let Some(action) = action(id) {
             let key = self.commands.shortcut_label(action);
             if !key.is_empty() {
@@ -116,6 +121,7 @@ impl Browser {
             } else {
                 item.hint = action.name().into();
             }
+            (item.tip, item.key) = (action.name().into(), key);
             item.icon = action.icon().into();
             (item.needs, item.waits) = action.needs();
             item.caption = !matches!(action, Action::Cut | Action::Copy | Action::Paste | Action::Rename | Action::Delete);
@@ -141,6 +147,13 @@ impl Browser {
         rest.extend([DIVIDER.into(), SPACE.into()]);
         let unused: Vec<_> = rest.into_iter().map(|id| self.bar_item(&id)).collect();
         let desk = ui.global::<BarDesk>();
+        let key = |action| self.commands.shortcut_label(action);
+        desk.set_back_key(key(Action::Back));
+        desk.set_forward_key(key(Action::Forward));
+        desk.set_up_key(key(Action::Up));
+        desk.set_refresh_key(key(Action::Refresh));
+        desk.set_address_key(key(Action::Address));
+        desk.set_filter_key(key(Action::Filter));
         desk.set_wide(wide as f32);
         desk.set_spaced(ids.iter().any(|id| id == SPACE));
         desk.set_items(ModelRc::new(VecModel::from(items)));

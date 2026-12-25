@@ -417,6 +417,7 @@ export component SearchBar inherits VelocityWindow {
     in property <bool> preview-enabled <=> shell.preview-enabled;
     out property <length> header-height <=> shell.header-height;
     out property <length> sidebar-space <=> shell.sidebar-space;
+    property <length> tools-width <=> shell.tools-width;
     public function begin-browsing() { shell.begin-browsing(); }
     callback home-requested <=> shell.home-requested;
     in property <[WorkspaceTab]> tabs <=> shell.tabs;
@@ -1025,9 +1026,9 @@ export component SearchBar inherits VelocityWindow {
     HorizontalLayout {
         visible: !root.detached;
         x: root.sidebar-space; y: 0px; width: root.width - self.x; height: root.header-height;
-        padding-left: 10px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px; spacing: 7px;
+        padding-left: 10px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px; spacing: 4px;
         Rectangle {
-            width: 32px;
+            width: 35px;
             VelocityMark {
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                 width: 26px; height: 26px;
@@ -1037,7 +1038,7 @@ export component SearchBar inherits VelocityWindow {
             min-width: 0px; horizontal-stretch: 1;
             if root.browsing: Button {
                 y: (parent.height - self.height) / 2; width: parent.width; height: input.height;
-                text: "Search all indexed files"; fill-width: true; horizontal-stretch: 1;
+                text: "Search all indexed files"; tip: "Search every indexed drive"; fill-width: true; horizontal-stretch: 1;
                 align-left: true;
                 glyph: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
                 clicked => { focus-search(); }
@@ -1117,7 +1118,8 @@ export component SearchBar inherits VelocityWindow {
         VerticalLayout {
             alignment: center;
             Button {
-                text: root.dark ? "Light mode" : "Dark mode"; quiet: true; hide-caption: true;
+                text: root.dark ? "Light mode" : "Dark mode"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
+                tip: root.dark ? "Switch to light mode" : "Switch to dark mode";
                 glyph: root.dark ? "M 12 8 A 4 4 0 1 1 4 8 A 4 4 0 1 1 12 8 M 8 0 V 2 M 8 14 V 16 M 0 8 H 2 M 14 8 H 16 M 2 2 L 4 4 M 12 12 L 14 14 M 2 14 L 4 12 M 12 4 L 14 2" :
                     "M 12.5 11.5 A 5.7 5.7 0 1 1 6 2 A 5.5 5.5 0 0 0 12.5 11.5 Z";
                 clicked => { root.dark = !root.dark; if root.browsing { root.focus-list(); } else { input.focus-input(); } }
@@ -1126,21 +1128,27 @@ export component SearchBar inherits VelocityWindow {
         VerticalLayout {
             alignment: center;
             Button {
-                text: "Shortcut"; quiet: true; hide-caption: true;
-                glyph: "M 1 3 H 15 V 13 H 1 Z M 3 6 H 5 M 7 6 H 9 M 11 6 H 13 M 4 10 H 12";
+                text: "Shortcut"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
+                tip: "Change the shortcut that opens Velocity"; tip-key: hotkey-hint;
+                glyph: "M 2.5 3.5 H 13.5 Q 14.5 3.5 14.5 4.5 V 11.5 Q 14.5 12.5 13.5 12.5 H 2.5 Q 1.5 12.5 1.5 11.5 V 4.5 Q 1.5 3.5 2.5 3.5 Z M 4.5 6.5 H 4.6 M 8 6.5 H 8.1 M 11.5 6.5 H 11.6 M 5 9.8 H 11";
                 clicked => {
                     root.browsing = false; if shortcut-open { close-shortcut-settings(); }
                     else { open-shortcut-settings(); }
                 }
             }
         }
-        Button {
-            text: root.compact-mode ? "Expand" : "Compact"; quiet: true; compact: true;
-            accessible-name: root.compact-mode ? "Return to full window" : "Use compact launcher";
-            glyph: root.compact-mode ? "M 2 6 V 2 H 6 M 10 2 H 14 V 6 M 14 10 V 14 H 10 M 6 14 H 2 V 10" :
-                "M 1 2 H 15 V 14 H 1 Z M 4 5 H 12 V 8 H 4 Z";
-            hide-caption: search-width < 530px;
-            clicked => { toggle-compact(); }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.compact-mode ? "Expand" : "Compact"; quiet: true; compact: true;
+                accessible-name: root.compact-mode ? "Return to full window" : "Use compact launcher";
+                glyph: root.compact-mode ? "M 2 6 V 2 H 6 M 10 2 H 14 V 6 M 14 10 V 14 H 10 M 6 14 H 2 V 10" :
+                    "M 6 2 V 6 H 2 M 10 2 V 6 H 14 M 14 10 H 10 V 14 M 2 10 H 6 V 14";
+                hide-caption: search-width < 530px; min-height: 32px;
+                min-width: self.hide-caption ? 34px : max(self.plain-width, tools-width - 76px);
+                tip: root.compact-mode ? "Return to the full window" : "Shrink to a small search bar";
+                clicked => { toggle-compact(); }
+            }
         }
     }
     Rectangle {

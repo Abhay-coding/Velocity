@@ -636,6 +636,41 @@ impl Tour<'_> {
         self.pick("Itinerary.txt").await
     }
 
+    /// Resting the pointer on a button says what it does.
+    async fn hints(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(&folder)?;
+        self.go(folder).await?;
+        let point = |x: f32, y: f32| {
+            on_ui(self.ui, move |ui| {
+                let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            })
+        };
+        // Everything below the button, where only the hint can change the picture.
+        let below = |y: f32| {
+            on_ui(self.ui, move |ui| {
+                let picture = ui.window().take_snapshot().ok()?;
+                let row = ((y + 17.) * ui.window().scale_factor()) as usize * picture.width() as usize * 4;
+                Some(picture.as_bytes()[row..].to_vec())
+            })
+        };
+        for (name, x, y) in [
+            ("theme", 1021., 30.), ("shortcut", 1059., 30.), ("compact", 1125., 30.),
+            ("back", 256., 81.), ("forward-off", 292., 81.), ("up", 328., 81.), ("refresh", 364., 81.),
+            ("filter", 1023., 81.), ("tabs", 1066., 81.), ("commands", 1108., 81.), ("workspaces", 1151., 81.),
+            ("copy-off", 401., 119.), ("sort", 552., 119.),
+        ] {
+            point(700., 500.).await?;
+            sleep(Duration::from_millis(250)).await;
+            let before = below(y).await?;
+            point(x, y).await?;
+            sleep(Duration::from_millis(900)).await;
+            self.shot(&format!("hint-{name}")).await?;
+            ensure(below(y).await? != before, &format!("No text appeared for {name}"))?;
+        }
+        point(700., 500.).await
+    }
+
     async fn favorites(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
         std::fs::create_dir_all(folder.join("Contracts"))?;
@@ -803,6 +838,7 @@ impl Tour<'_> {
         ui_wait(self.ui, "the phone in This PC", |ui| ui.get_first().rows.iter().any(|row| row.name == "Demo phone")).await?;
         self.shot("phone-this-pc").await?;
         self.go(r"This PC\Demo phone\Internal storage".into()).await?;
+        ensure(on_ui(self.ui, |ui| ui.get_first().phone.chosen).await? == 0, "Something is selected in a new folder")?;
         self.shot("phone-storage").await?;
         self.go(r"This PC\Demo phone\Internal storage\DCIM\Camera".into()).await?;
         self.pick("20251224_100100.png").await?;
@@ -1250,6 +1286,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(identical_files);
     stage!(tags);
     stage!(favorites);
+    stage!(hints);
     stage!(toolbar);
     stage!(archives);
     stage!(compressing);

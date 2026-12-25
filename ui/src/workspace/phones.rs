@@ -141,9 +141,6 @@ pub(super) fn summary(path: &Path, room: Option<Room>) -> String {
 pub(super) struct Here {
     path: PathBuf,
     pub chosen: Vec<(PathBuf, bool)>,
-    all: Vec<PathBuf>,
-    /// The folder is still read, so `all` misses files.
-    early: bool,
 }
 
 impl Here {
@@ -152,7 +149,7 @@ impl Here {
         let chosen = pane.chosen_items();
         let folder = |path: &Path| pane.entries.iter().any(|entry| entry.row.folder && entry.path == path);
         let chosen = chosen.into_iter().map(|path| (folder(&path), path)).map(|(folder, path)| (path, folder)).collect();
-        Some(Self { path, chosen, all: pane.entries.iter().map(|entry| entry.path.clone()).collect(), early: pane.loading() })
+        Some(Self { path, chosen })
     }
 
     pub fn title(&self) -> String {
@@ -166,10 +163,8 @@ impl Here {
         }
     }
 
-    /// Copies the chosen items, or everything when nothing is chosen.
     pub fn request(&self, folder: Option<PathBuf>) -> Request {
-        let chosen: Vec<_> = self.chosen.iter().map(|(path, _)| path.clone()).collect();
-        Request::new(Kind::Import, if chosen.is_empty() { self.all.clone() } else { chosen }, folder)
+        Request::new(Kind::Import, self.chosen.iter().map(|(path, _)| path.clone()).collect(), folder)
     }
 }
 
@@ -217,8 +212,8 @@ impl Browser {
 
     pub(super) fn phone_action(&self, ui: &WorkspaceWindow, action: i32) {
         let Some(here) = self.phone_here() else { return };
-        if here.chosen.is_empty() && here.early {
-            return ui.set_action_notice("The phone is still listing its files".into());
+        if here.chosen.is_empty() {
+            return ui.set_action_notice("Select files or folders first".into());
         }
         match action {
             0 => match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to copy the files")) {
@@ -319,8 +314,7 @@ impl Browser {
 
     pub(super) fn phone_folder_menu(&self) -> Vec<Row> {
         vec![
-            (Choice::Phone(0), "Copy all to…", "reveal", true, false),
-            (Choice::File(FileCommand::SelectAll), "Select all", "select", true, true),
+            (Choice::File(FileCommand::SelectAll), "Select all", "select", true, false),
             (Choice::Refresh, "Refresh", "refresh", true, false),
         ]
     }

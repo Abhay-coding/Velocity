@@ -1298,7 +1298,8 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
     } else {
         entries.sort_by_cached_key(key);
     }
-    if layout.sort == SortBy::Modified && !layout.grouped {
+    // Drives and storages have no dates at all, so a heading would tell nothing.
+    if layout.sort == SortBy::Modified && !layout.grouped && entries.iter().any(|entry| entry.modified.is_some()) {
         let today = chrono::Local::now().date_naive();
         let mut last = "";
         let mut sections = 0;

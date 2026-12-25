@@ -708,6 +708,9 @@ export component WorkspaceShell inherits Rectangle {
     changed vertical-room => { reveal-tab(tab-to-reveal); }
     property <length> tab-height: max(31px, 26px * Theme.text-scale);
     property <length> tab-gap: 3px;
+    // The buttons after the search box and after the address are equally wide, so both boxes end at the same line.
+    out property <length> tools-width: 76px + 90px * Theme.text-scale;
+    property <length> tool-width: (tools-width - 12px) / 4;
     property <length> tab-room: max(0px, window-width - sidebar-space - 40px - new-tab-button.min-width - tabs-button.min-width -
         actions-button.min-width - workspaces-button.min-width);
     property <int> tabs-to-fit: clamp(tabs.length, 1, 3);
@@ -976,7 +979,7 @@ export component WorkspaceShell inherits Rectangle {
                 height: (single-toolbar ? 0px : tab-height + 4px) + max(32px, 28px * Theme.text-scale);
                 HorizontalLayout {
                     x: parent.width - self.width; y: 0px;
-                    width: single-toolbar ? 122px : parent.width;
+                    width: single-toolbar ? 3 * tool-width + 16px : parent.width;
                     spacing: 4px;
                     height: tab-height;
                     tab-clip := Rectangle {
@@ -1021,26 +1024,28 @@ export component WorkspaceShell inherits Rectangle {
                         clicked => { close-menus(); new-tab(); }
                     }
                     tabs-button := Button {
-                        text: "Tabs"; glyph: "M 1 3 H 15 V 13 H 1 Z M 6 3 V 13 M 1 8 H 6"; hide-caption: stacked || single-toolbar; filter: true; active: tab-menu; compact: true;
+                        text: "Tabs"; tip: "Open tabs and tab layout"; glyph: "M 1.5 13 V 4 Q 1.5 3 2.5 3 H 6.5 L 8 6 H 13.5 Q 14.5 6 14.5 7 V 12 Q 14.5 13 13.5 13 Z M 9 3 H 11.5 L 12.5 6";
+                        min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: stacked || single-toolbar; filter: true; active: tab-menu; compact: true;
                         clicked => { let show = !tab-menu; close-menus(); tab-menu = show; }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    actions-button := Button { text: "Actions"; hide-caption: single-toolbar || stacked; glyph: "M 2 7 H 3 V 8 H 2 Z M 7 7 H 8 V 8 H 7 Z M 12 7 H 13 V 8 H 12 Z"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
+                    if !single-toolbar: Rectangle { horizontal-stretch: 1; }
+                    actions-button := Button { text: "Actions"; tip: "All commands"; tip-key: "Ctrl+K"; min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: single-toolbar || stacked; glyph: "M 2.5 3.5 L 7 8 L 2.5 12.5 M 8.5 12.5 H 13.5"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
                     workspaces-button := Button {
-                        text: "Workspaces"; hide-caption: single-toolbar || stacked; glyph: "M 2 3 H 14 V 11 H 2 Z M 4 14 H 12"; filter: true; active: workspace-menu; compact: true;
+                        text: "Workspaces"; hide-caption: single-toolbar || stacked; glyph: "M 8 1.8 L 14.5 5.2 L 8 8.6 L 1.5 5.2 Z M 1.5 8.2 L 8 11.6 L 14.5 8.2 M 1.5 11 L 8 14.4 L 14.5 11"; filter: true;
+                        tip: "Saved workspaces"; min-width: single-toolbar ? tool-width : self.plain-width; active: workspace-menu; compact: true;
                         clicked => { if workspace-menu { close-menus(); } else { show-workspaces(); } }
                     }
                 }
                 HorizontalLayout {
                     x: 0px; y: single-toolbar ? 0px : tab-height + 4px;
-                    width: parent.width - (single-toolbar ? 126px : 0px);
-                    spacing: 3px;
+                    width: parent.width - (single-toolbar ? 3 * tool-width + 12px : 0px);
+                    spacing: 4px;
                     height: max(32px, 28px * Theme.text-scale);
-                    Button { text: "Back"; accessible-name: "Back"; glyph: "M 14 8 H 3 M 7 4 L 3 8 L 7 12"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
-                    Button { text: "Forward"; accessible-name: "Forward"; glyph: "M 2 8 H 13 M 9 4 L 13 8 L 9 12"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
-                    Button { text: "Up"; accessible-name: "Up"; glyph: "M 8 14 V 3 M 4 7 L 8 3 L 12 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
+                    Button { text: "Back"; accessible-name: "Back"; tip: "Go back"; tip-key: BarDesk.back-key; min-width: 32px; glyph: "M 14 8 H 3 M 7 4 L 3 8 L 7 12"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
+                    Button { text: "Forward"; accessible-name: "Forward"; tip: "Go forward"; tip-key: BarDesk.forward-key; min-width: 32px; glyph: "M 2 8 H 13 M 9 4 L 13 8 L 9 12"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
+                    Button { text: "Up"; accessible-name: "Up"; tip: "Go up one folder"; tip-key: BarDesk.up-key; min-width: 32px; glyph: "M 8 14 V 3 M 4 7 L 8 3 L 12 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
                     Button {
-                        text: "Refresh"; accessible-name: "Refresh folder or results";
+                        text: "Refresh"; accessible-name: "Refresh folder or results"; tip: self.accessible-name; tip-key: BarDesk.refresh-key; min-width: 32px;
                         glyph: "M 13 6 A 5.5 5.5 0 1 0 13 10 M 13 2 V 6 H 9";
                         hide-caption: true; compact: true; quiet: true;
                         clicked => { refresh(); }
@@ -1073,7 +1078,7 @@ export component WorkspaceShell inherits Rectangle {
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
                             Button {
-                                text: "Edit"; accessible-name: "Edit folder address"; compact: true; quiet: true; hide-caption: true;
+                                text: "Edit"; accessible-name: "Edit folder address"; tip: "Type a folder address"; tip-key: BarDesk.address-key; compact: true; quiet: true; hide-caption: true;
                                 glyph: "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
                                 clicked => { edit-address(); }
                             }
@@ -1093,7 +1098,9 @@ export component WorkspaceShell inherits Rectangle {
                     search-button := Button {
                         text: detached ? "Search" : "Filter"; quiet: true; compact: true;
                         accessible-name: detached ? "Return to Velocity Search" : "Filter this folder, Control F";
-                        glyph: "M 1 2 H 15 L 10 8 V 13 L 6 15 V 8 Z";
+                        tip: detached ? self.accessible-name : "Filter this folder"; tip-key: detached ? "" : BarDesk.filter-key;
+                        min-width: single-toolbar ? tool-width : self.plain-width;
+                        glyph: "M 1.5 2.5 H 14.5 L 9.8 8.2 V 12.5 L 6.2 14 V 8.2 Z";
                         hide-caption: stacked || single-toolbar;
                         clicked => {
                             close-menus();
@@ -1122,7 +1129,7 @@ export component WorkspaceShell inherits Rectangle {
                         if shown && item.kind == 1: BarDivider { }
                         if shown && item.kind == 2: Rectangle { horizontal-stretch: 1; }
                         if shown && item.kind == 0 && (item.id != "reveal" || split) && (item.id != "preview" || preview-enabled): Button {
-                            text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint;
+                            text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint; tip: item.tip; tip-key: item.key;
                             quiet: true; compact: true; glyph: FileIcon.path(item.icon);
                             glyph-color: item.id == "new_folder" ? Theme.accent : Theme.icon;
                             hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
@@ -1134,7 +1141,7 @@ export component WorkspaceShell inherits Rectangle {
                             context(x, y) => { close-menus(); BarDesk.customize(); }
                         }
                         if shown && item.kind >= 3: Button {
-                            text: item.label; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true;
+                            text: item.label; tip: item.tip; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true;
                             glyph: FileIcon.path(item.icon); hide-caption: command-bar.icons-only;
                             clicked => {
                                 let show = item.kind == 3 ? !sort-menu : !view-menu;

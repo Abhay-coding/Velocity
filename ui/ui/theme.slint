@@ -55,11 +55,52 @@ export component Glyph inherits Path {
     accessible-role: none;
 }
 
+// What the button under the pointer does, and where that button is in the window.
+global Hint {
+    in-out property <string> text;
+    in-out property <string> key;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+}
+
+component HintLabel inherits Rectangle {
+    in property <length> room-x;
+    in property <length> room-y;
+    property <bool> due;
+    property <length> key-room: Hint.key == "" ? 0px : key.preferred-width + 12px;
+    property <string> text: Hint.text;
+    changed text => { if text == "" { due = false; } }
+    // The words come after a short rest and leave by themselves, also when their button is gone.
+    Timer { interval: 450ms; running: Hint.text != "" && !due; triggered => { due = true; } }
+    Timer { interval: 6s; running: due; triggered => { Hint.text = ""; } }
+    visible: due && Hint.text != "";
+    width: min(380px * Theme.text-scale, room-x - 12px, words.preferred-width + key-room + 20px);
+    height: words.preferred-height + 12px;
+    x: clamp(Hint.x + (Hint.width - self.width) / 2, 6px, max(6px, room-x - self.width - 6px));
+    y: Hint.y + Hint.height + 6px + self.height > room-y ? Hint.y - self.height - 6px : Hint.y + Hint.height + 6px;
+    border-radius: 7px; border-width: 1px; border-color: Theme.line; background: Theme.chrome;
+    drop-shadow-blur: 12px; drop-shadow-offset-y: 3px; drop-shadow-color: #0005;
+    words := Text {
+        x: 10px; width: parent.width - 20px - key-room; height: parent.height;
+        text: Hint.text; color: Theme.ink; font-size: 12px * Theme.text-scale;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    key := Text {
+        x: parent.width - self.width - 10px; width: self.preferred-width; height: parent.height;
+        text: Hint.key; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; accessible-role: none;
+    }
+}
+
 // Hover opacity adapted from Adam Giebl's Uiverse button.
 // https://uiverse.io/adamgiebl/purple-wasp-14 (MIT, see THIRD-PARTY-NOTICES.md).
 export component Button inherits Rectangle {
     in property <string> text;
     in property <string> accessible-name: text;
+    // Shown while the pointer rests on the button. A caption that says it all needs none.
+    in property <string> tip: hide-caption || tab-style || accessible-name != text ? accessible-name : "";
+    in property <string> tip-key;
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <bool> filter;
@@ -82,7 +123,8 @@ export component Button inherits Rectangle {
     // A right click, or the menu key. The position is in the window.
     callback context(length, length);
 
-    min-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
+    out property <length> plain-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
+    min-width: plain-width;
     min-height: max(compact ? 28px : 30px, caption.preferred-height + 6px);
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -141,25 +183,26 @@ export component Button inherits Rectangle {
         accessible-role: none;
     }
 
-    if (hide-caption && glyph != "") || tab-style: Tooltip {
-        Rectangle {
-            width: min(380px, hint.preferred-width + 14px);
-            height: hint.preferred-height + 8px;
-            border-radius: 6px; border-width: 1px; border-color: Theme.line; background: Theme.chrome;
-            hint := Text {
-                x: 7px; width: parent.width - 14px; height: parent.height;
-                text: root.accessible-name; color: Theme.ink; font-size: 12px * Theme.text-scale;
-                vertical-alignment: center; overflow: elide;
-            }
+    touch := TouchArea {
+        // A button that is off still says what it is for.
+        enabled: root.enabled || root.tip != "";
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { focus.focus(); root.clicked(); } }
+        changed has-hover => { root.tell(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { Hint.text = ""; }
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
         }
     }
 
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { focus.focus(); root.clicked(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+    function tell() {
+        if touch.has-hover && tip != "" {
+            Hint.x = root.absolute-position.x; Hint.y = root.absolute-position.y;
+            Hint.width = root.width; Hint.height = root.height;
+            Hint.key = tip-key; Hint.text = tip;
+        } else if Hint.x == root.absolute-position.x && Hint.y == root.absolute-position.y {
+            // Otherwise the pointer is already on the next button.
+            Hint.text = "";
         }
     }
 
@@ -183,6 +226,8 @@ export component Button inherits Rectangle {
 export component VelocityWindow inherits Window {
     icon: @image-url("../assets/velocity.png");
     background: Theme.canvas;
+    @children
+    HintLabel { room-x: root.width; room-y: root.height; }
 }
 
 export component VelocityMark inherits Rectangle {

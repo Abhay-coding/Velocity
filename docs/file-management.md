@@ -24,7 +24,7 @@ Drag files between panes, tabs, folders, places and other apps. Dropping on the 
 
 Connect an Android phone with a cable, unlock it and choose **File transfer** in its USB notification. It appears in the sidebar under **This PC**, also when it is plugged in later, and leaves when it is unplugged. Drives and USB sticks are listed there too. Its folders open in tabs like any other, with sorting, the filter, subfolders, all views, breadcrumbs and thumbnails.
 
-- **Copy to…** above the list copies the selected items, or everything listed, to a folder on your PC. **Ctrl+C** and dragging work too, also into File Explorer.
+- Select files or folders and choose **Copy to…** above the list or in the right-click menu to copy them to a folder on your PC. **Ctrl+C** and dragging work too, also into File Explorer.
 - **Checked copies.** Each file is written to a hidden folder first and only appears under its name when its size is right. It keeps its date. Taken names are asked about, and copies can be paused, canceled and undone.
 - **A pulled cable** never leaves half a file. Finished files stay, and **Retry** in Transfers brings the others when the phone is back.
 - **Opening** a file makes a temporary read-only copy. To edit a file or look inside an archive, copy it to your PC first.
@@ -86,7 +86,7 @@ Velocity opens the tabs of the last session when it starts, with their views, se
 
 ## Toolbar and shortcuts
 
-Right-click the toolbar, or choose the dots at its end, to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**.
+Right-click the toolbar, or choose the dots at its end, to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**. Rest the pointer on any button to see what it does and its shortcut.
 
 Press **Ctrl+K** and choose **Keyboard shortcuts** to change the keys of a command, including Copy, Paste, Rename and Delete. A key can belong to one command only. **Restore all default shortcuts** at the end of that list resets every key. These keys cannot be changed: **Ctrl+K**, **Shift+F10**, **Ctrl+Tab**, **Ctrl+Shift+L**, and the keys that move the selection.
 

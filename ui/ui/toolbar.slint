@@ -6,10 +6,13 @@ import { FileIcon } from "file-menu.slint";
 
 // kind: 0 command, 1 divider, 2 space, 3 sort menu, 4 view menu
 // needs: 0 nothing, 1 a selected item, 2 an open folder, 3 a tab
-export struct BarItem { id: string, label: string, hint: string, icon: string, kind: int, needs: int, waits: bool, caption: bool }
+export struct BarItem { id: string, label: string, hint: string, tip: string, key: string, icon: string, kind: int, needs: int, waits: bool, caption: bool }
 
 export global BarDesk {
     in property <[BarItem]> items;
+    // The current shortcuts of the buttons beside the address.
+    in property <string> back-key; in property <string> forward-key; in property <string> up-key;
+    in property <string> refresh-key; in property <string> address-key; in property <string> filter-key;
     // Width of every item with its caption, before text scaling.
     in property <float> wide;
     // One of the items is a flexible space.

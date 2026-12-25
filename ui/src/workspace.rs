@@ -1571,7 +1571,6 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         bin: visit.location.is_bin(),
         phone: visit.location.phone().map_or_else(Default::default, |path| PhoneView {
             shown: true,
-            ready: !pane.loading() && !pane.entries.is_empty(),
             summary: phones::summary(path, pane.room).into(),
             chosen: visit.marks.count().max(usize::from(selected.is_some())) as i32,
         }),
