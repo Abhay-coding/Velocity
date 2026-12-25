@@ -701,6 +701,9 @@ impl Browser {
     }
 
     fn inspect_file(&self, ui: &WorkspaceWindow, kind: i32) {
+        if kind == 0 {
+            return self.show_properties(ui);
+        }
         match self.selected_files().into_iter().next() {
             Some(path) => self.inspect_path(ui, path, kind),
             None => ui.set_action_notice("Select an item first".into()),

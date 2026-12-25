@@ -51,7 +51,12 @@ pub fn label_locations(rows: &mut [SearchResultItem], paths: &[PathBuf]) {
             .or_default()
             .push(index);
     }
-    for group in by_name.values().filter(|group| group.len() > 1) {
+    for group in by_name.values() {
+        // Only the whole location of files with the same name tells them apart.
+        if let [index] = group[..] {
+            rows[index].place = brief(&rows[index].location).into();
+            continue;
+        }
         let parent = |index: usize| paths[index].parent().unwrap_or(&paths[index]);
         let mut suffixes = Suffix::default();
         for &index in group {
@@ -67,9 +72,25 @@ pub fn label_locations(rows: &mut [SearchResultItem], paths: &[PathBuf]) {
     }
 }
 
+/// The last two folders of a location, for a column that has no room for all of it.
+fn brief(location: &str) -> String {
+    let mut cuts = location.trim_end_matches('\\').rmatch_indices('\\').skip(1);
+    match cuts.next() {
+        // The name of a drive or server says enough by itself.
+        Some((cut, _)) if cut > 3 => format!("…{}", &location[cut..]),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_location_is_told_by_its_last_folders() {
+        let briefs = [r"C:\", r"C:\Users", r"C:\Users\Me", r"C:\Users\Me\Papers", r"\\server\Shared\Docs\2026"].map(brief);
+        assert_eq!(briefs, ["", "", "", r"…\Me\Papers", r"…\Docs\2026"]);
+    }
 
     #[test]
     fn labels_use_the_shortest_distinct_suffix_and_keep_drive_or_share() {

@@ -1426,6 +1426,23 @@ pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
     Ok((target, receipt))
 }
 
+pub(crate) fn new_text_file(parent: &Path) -> Result<(PathBuf, Receipt)> {
+    let _parents = pin_folders(parent)?;
+    let target = available_output(parent, OsStr::new("New text file.txt"))?;
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+    let receipt = Receipt {
+        source: target.clone(),
+        destination: target.clone(),
+        transfer: Transfer::Copy,
+        fingerprint: Identity::read(&file)?,
+        saved: None,
+        undone: false,
+        new_folder: false,
+        contents: None,
+    };
+    Ok((target, receipt))
+}
+
 pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf, Receipt)> {
     use std::io::Write;
 

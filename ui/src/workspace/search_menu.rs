@@ -65,6 +65,12 @@ impl Browser {
             }
         });
         let (this, weak) = (menu.clone(), ui.as_weak());
+        ui.on_result_properties(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let cursor = this.targets(&ui).cursor;
+            this.browser.properties_of(&ui, cursor.into_iter().collect());
+        });
+        let (this, weak) = (menu.clone(), ui.as_weak());
         ui.on_result_command(move |command| {
             if let Some(ui) = weak.upgrade() {
                 let Targets { files, archives, .. } = this.targets(&ui);
@@ -205,13 +211,14 @@ impl SearchMenu {
             }
             Choice::Properties => {
                 self.notify(ui, "");
-                if let Some(path) = files.into_iter().next() {
-                    self.browser.inspect_path(ui, path, 0);
-                }
+                self.browser.properties_of(ui, files);
             }
             Choice::Command(Action::AddToShelf) => {
                 crate::shelf::add(files, None);
                 crate::shelf::show(ui.get_dark());
+            }
+            Choice::Command(action @ Action::OpenWith) => {
+                self.browser.windows_command(ui, action, &files);
             }
             Choice::Command(Action::Tags) => self.browser.edit_tags(ui, files),
             Choice::Command(Action::Favorite) => {

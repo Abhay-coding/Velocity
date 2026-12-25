@@ -65,10 +65,14 @@ pub(crate) enum Action {
     Places,
     Toolbar,
     ExplorerMenu,
+    Settings,
+    Properties,
+    OpenWith,
+    NewTextFile,
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 50] = [
+    pub(crate) const ALL: [Self; 54] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -119,6 +123,10 @@ impl Action {
         Self::Places,
         Self::Toolbar,
         Self::ExplorerMenu,
+        Self::Settings,
+        Self::Properties,
+        Self::OpenWith,
+        Self::NewTextFile,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -173,6 +181,10 @@ impl Action {
             Self::Places => "Show or hide place names",
             Self::Toolbar => "Customize toolbar",
             Self::ExplorerMenu => "File Explorer menu",
+            Self::Settings => "Settings",
+            Self::Properties => "Properties",
+            Self::OpenWith => "Open with another app",
+            Self::NewTextFile => "New text file",
         }
     }
 
@@ -206,6 +218,7 @@ impl Action {
             Self::Filter => "Filter",
             Self::Places => "Places",
             Self::Toolbar => "Toolbar",
+            Self::OpenWith => "Open with",
             _ => self.name(),
         }
     }
@@ -227,11 +240,11 @@ impl Action {
             Self::Up => "up",
             Self::Filter => "filter",
             Self::Places => "places",
-            Self::Toolbar | Self::ExplorerMenu => "options",
+            Self::Toolbar | Self::ExplorerMenu | Self::Settings => "options",
             Self::Terminal | Self::PowerShell => "terminal",
-            Self::Notepad | Self::CopyName => "text",
+            Self::Notepad | Self::CopyName | Self::NewTextFile => "text",
             Self::FindTab | Self::SearchTab | Self::Discovery => "search",
-            Self::VisitedFolders | Self::OpenWorkspace => "open",
+            Self::VisitedFolders | Self::OpenWorkspace | Self::OpenWith => "open",
             Self::SwitchPane => "convert",
             Self::Preview => "preview",
             Self::HiddenItems => "eye",
@@ -240,7 +253,7 @@ impl Action {
             Self::Split => "split",
             Self::NewTab => "plus",
             Self::CloseTab => "close",
-            Self::FolderSize => "properties",
+            Self::FolderSize | Self::Properties => "properties",
             Self::Tags => "tag",
             Self::Favorite => "favorite",
             Self::AddToShelf | Self::Shelf | Self::Downloads => "shelf",
@@ -252,7 +265,9 @@ impl Action {
     pub(crate) fn needs(self) -> (i32, bool) {
         match self {
             Self::Rename => (1, true),
-            Self::NewFolder => (2, true),
+            Self::NewFolder | Self::NewTextFile => (2, true),
+            Self::OpenWith => (1, false),
+            Self::Properties => (2, false),
             Self::Cut | Self::Copy | Self::Delete | Self::Notepad | Self::Reveal | Self::FolderSize | Self::Tags => (1, false),
             action if action.file() => (1, false),
             Self::Paste | Self::Terminal | Self::PowerShell | Self::FindCopies | Self::Favorite => (2, false),
@@ -288,6 +303,7 @@ impl Action {
                     | Self::Rename
                     | Self::Delete
                     | Self::NewFolder
+                    | Self::NewTextFile
                     | Self::Undo
                     | Self::Redo
                     | Self::SelectAll
@@ -326,6 +342,8 @@ impl Action {
             Self::Filter => "Ctrl+F",
             Self::Places => "F9",
             Self::HiddenItems => "Ctrl+H",
+            Self::Settings => "Ctrl+,",
+            Self::Properties => "Alt+Enter",
             _ => "",
         }
     }
@@ -524,7 +542,10 @@ impl Context {
             Action::Tags => self.workspace && self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings => true,
+            Action::Properties => self.files || self.local_folder,
+            Action::OpenWith => self.files && !self.folder && (!self.workspace || self.editable_file),
+            Action::NewTextFile => self.local_folder,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
             // Search results take these too. The rest needs a folder.
@@ -756,6 +777,8 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
                 Mode::Files
             } else if mode == 2 {
                 Mode::Tabs
+            } else if mode == 3 {
+                Mode::Bindings
             } else {
                 Mode::Actions
             };
@@ -893,12 +916,13 @@ fn chord(text: &str, control: bool, alt: bool, shift: bool) -> Option<String> {
         (Key::RightArrow, "Right"),
         (Key::UpArrow, "Up"),
         (Key::DownArrow, "Down"),
+        (Key::Return, "Enter"),
     ]
     .into_iter()
     .find_map(|(key, name)| (SharedString::from(key).as_str() == text).then_some(name));
     parts.push(if let Some(key) = key {
         key.into()
-    } else if text.len() == 1 && text.as_bytes()[0].is_ascii_alphanumeric() {
+    } else if text.len() == 1 && (text == "," || text.as_bytes()[0].is_ascii_alphanumeric()) {
         text.to_ascii_uppercase()
     } else {
         return None;
@@ -916,7 +940,7 @@ fn valid_chord(text: &str) -> bool {
     let arrow = matches!(text, "Alt+Left" | "Alt+Right" | "Alt+Up" | "Alt+Down");
     function
         || arrow
-        || matches!(text, "Del" | "Ctrl+Del" | "Alt+Del")
+        || matches!(text, "Del" | "Ctrl+Del" | "Alt+Del" | "Alt+Enter" | "Ctrl+,")
         || ((text.starts_with("Ctrl+") || text.starts_with("Alt+"))
             && (key == "Space" || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())))
 }
@@ -1098,12 +1122,16 @@ pub(crate) fn wire_search(
                     ui.global::<crate::ExplorerMenu>().invoke_show();
                     return;
                 }
+                Target::Action(Action::Settings) => {
+                    ui.global::<crate::SettingsDesk>().invoke_show();
+                    return;
+                }
                 Target::Folder(path) => {
                     browser.open_tab(ui, path, ui.get_dark());
                     return;
                 }
                 Target::Action(action) if action.on_results(ui) => return,
-                Target::Action(action) if action.file() => action,
+                Target::Action(action) if action.file() || matches!(action, Action::Properties | Action::OpenWith) => action,
                 _ => return,
             };
             let (paths, cursor, archives) = {
@@ -1119,6 +1147,9 @@ pub(crate) fn wire_search(
                 return;
             }
             if browser.found_command(ui, action, &paths, cursor.as_deref(), &archives) {
+                return;
+            }
+            if browser.windows_command(ui, action, &paths) {
                 return;
             }
             if action == Action::AddToShelf {

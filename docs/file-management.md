@@ -12,9 +12,11 @@ Copies, moves and deletes run two at a time. Further jobs wait their turn. **Tra
 - **Folders with the same name.** Replace merges them. Files that exist only in the target stay.
 - **Moves between drives.** The source leaves for the Recycle Bin only after every byte was copied and checked. If one item could not be copied, the source stays.
 - **Links.** Symbolic links and junctions are not followed. They are listed as skipped.
-- **Undo** covers copied files, moved files and folders, renames and new folders. It does not cover copied folders, or deleted items, which you restore from the Recycle Bin.
+- **Undo** covers copied files, moved files and folders, renames, new folders and new text files. It does not cover copied folders, or deleted items, which you restore from the Recycle Bin.
 
 Drag files between panes, tabs, folders, places and other apps. Dropping on the same drive moves, and dropping on another drive copies. Hold **Ctrl** to copy or **Shift** to move. A label at the pointer says what will happen.
+
+**New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. **Properties**, or **Alt+Enter**, opens the Windows properties of the selected items, or of the folder when nothing is selected. Both also work for search results. They are not offered for items inside archives, on phones or in the Recycle Bin.
 
 ## Recycle Bin
 

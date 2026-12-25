@@ -42,6 +42,7 @@ mod integration;
 mod launcher;
 mod launcher_catalog;
 mod locations;
+mod options;
 mod phones;
 mod plain_search;
 mod preview;
@@ -51,6 +52,7 @@ mod query_help;
 mod quick_access;
 mod result_icons;
 mod shelf;
+mod shell_windows;
 mod window_placement;
 mod workspace;
 
@@ -305,6 +307,7 @@ fn update_page(
                 .to_string_lossy()
                 .into_owned()
                 .into(),
+            place: "".into(),
             size: if result.is_directory {
                 "".into()
             } else {
@@ -552,6 +555,7 @@ fn main() -> VelocityResult<()> {
     let hook = std::env::args_os().nth(1);
     if hook.as_deref() == Some(std::ffi::OsStr::new("--veloapp-uninstall")) {
         explorer_menu::uninstall();
+        options::uninstall();
     }
     if matches!(
         hook.as_deref().and_then(std::ffi::OsStr::to_str),
@@ -704,19 +708,15 @@ fn main() -> VelocityResult<()> {
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     let indexed_workspace = browser.clone();
     let weak = ui.as_weak();
-    let follow_windows = config.ui.theme == "system";
-    ui.set_dark(config.ui.theme != "light");
-    let previous_dark = std::cell::Cell::new(None);
+    options::start(&ui, (!temporary).then(|| folder_setup::settings_path("appearance.toml")).transpose()?, &config.ui.theme);
     let _appearance = desktop_appearance::watch(move |appearance| {
-        if follow_windows && previous_dark.replace(Some(appearance.dark)) != Some(appearance.dark) {
-            if let Some(ui) = weak.upgrade() { ui.set_dark(appearance.dark); }
-            workspace::for_each_detached(|ui| ui.set_dark(appearance.dark));
-        }
+        options::windows_changed(appearance.dark);
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
         workspace::quick::apply_appearance(appearance);
     });
     ui.on_workspace_theme_changed(move |dark| {
+        options::dark_changed(dark);
         workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
@@ -1648,8 +1648,9 @@ fn main() -> VelocityResult<()> {
     let quit = MenuItem::new("Quit Velocity Search", true, None);
     let shortcut = MenuItem::new("Change shortcut", true, None);
     let downloads = MenuItem::new("Downloads reminders", true, None);
+    let settings = MenuItem::new("Settings", true, None);
     downloads::bind_tray(downloads.clone());
-    for item in [&show, &theme, &quit, &shortcut, &downloads] {
+    for item in [&show, &downloads, &theme, &shortcut, &settings, &quit] {
         menu.append(item)
             .map_err(|err| VelocityError::Config(err.to_string()))?;
     }
@@ -1673,6 +1674,7 @@ fn main() -> VelocityResult<()> {
     let (show_id, theme_id, quit_id) = (show.id().clone(), theme.id().clone(), quit.id().clone());
     let shortcut_id = shortcut.id().clone();
     let downloads_id = downloads.id().clone();
+    let settings_id = settings.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
             let _ = weak.upgrade_in_event_loop(|ui| {
@@ -1688,6 +1690,11 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(|ui| ui.set_dark(!ui.get_dark()));
         } else if event.id == downloads_id {
             let _ = weak.upgrade_in_event_loop(|ui| downloads::show(ui.get_dark()));
+        } else if event.id == settings_id {
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                show_window(ui.clone_strong());
+                ui.global::<SettingsDesk>().invoke_show();
+            });
         } else if event.id == shortcut_id {
             let _ = weak.upgrade_in_event_loop(|ui| {
                 show_window(ui.clone_strong());
@@ -1707,6 +1714,7 @@ fn main() -> VelocityResult<()> {
     info!("Starting Velocity Search");
     if !temporary {
         explorer_menu::repair();
+        options::repair();
         browser.take_orders(&ui);
     }
     let opened_folder = matches!(startup, integration::Startup::Folder(_));
@@ -1714,8 +1722,11 @@ fn main() -> VelocityResult<()> {
         integration::Startup::Archive(path) => Some(path.clone()),
         _ => None,
     };
-    ui.show()?;
-    ui.global::<FileDesk>().invoke_window_shown();
+    let background = matches!(startup, integration::Startup::Background);
+    if !background {
+        ui.show()?;
+        ui.global::<FileDesk>().invoke_window_shown();
+    }
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
         integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone());
         if let integration::Startup::Folder(folder) = startup {
@@ -1724,8 +1735,13 @@ fn main() -> VelocityResult<()> {
     } else if matches!(startup, integration::Startup::Folder(_)) {
         return Err(VelocityError::Config("Folder search requires the native index".into()));
     }
+    if temporary || native.is_none() {
+        integration::release();
+    }
     browser.resume(&ui, !opened_folder);
-    window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
+    if !background {
+        window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
+    }
     if let Some(archive) = opened_archive {
         archives::open(archive, None);
     }

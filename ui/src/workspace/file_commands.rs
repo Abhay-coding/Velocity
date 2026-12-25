@@ -134,6 +134,64 @@ impl Browser {
         }
     }
 
+    pub(super) fn new_text_file(&self, ui: &WorkspaceWindow) {
+        let Some(folder) = self.active_folder() else {
+            ui.set_action_notice("Open a folder to create a file inside it".into());
+            return;
+        };
+        let state = self.state.clone();
+        self.single_job(ui, "Creating a file…", move |_| {
+            let (path, receipt) = file_jobs::new_text_file(&folder)?;
+            arrive(&state, &folder, vec![path], true);
+            Ok(("Text file created · Type a name".into(), Some(receipt)))
+        });
+    }
+
+    /// The selected items, when they are ordinary files and folders.
+    pub(super) fn real_files(&self) -> Vec<PathBuf> {
+        if self.in_bin() || self.in_archive() || self.phone_here().is_some() {
+            return Vec::new();
+        }
+        self.selected_files()
+    }
+
+    /// Properties of the selected items, or of the open folder.
+    pub(super) fn show_properties(&self, ui: &WorkspaceWindow) {
+        let mut files = self.real_files();
+        if files.is_empty() && self.selected_files().is_empty() {
+            files.extend(self.active_folder());
+        }
+        if files.is_empty() {
+            ui.set_action_notice("Properties are not available here".into());
+            return;
+        }
+        self.properties_of(ui, files);
+    }
+
+    /// Runs a command that belongs to Windows. False when it is not one.
+    pub(crate) fn windows_command(&self, ui: &WorkspaceWindow, action: super::Action, files: &[PathBuf]) -> bool {
+        match action {
+            super::Action::Properties => self.properties_of(ui, files.to_vec()),
+            super::Action::OpenWith => {
+                ui.set_result_notice(true);
+                self.open_with(ui, files.to_vec());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn properties_of(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
+        crate::shell_windows::properties(files, tell(ui));
+    }
+
+    pub(super) fn open_with(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
+        match files.as_slice() {
+            [file] => crate::shell_windows::open_with(file.clone(), tell(ui)),
+            _ => ui.set_action_notice("Select one file to choose an app for it".into()),
+        }
+    }
+
     pub(super) fn change_selection(
         &self,
         ui: &WorkspaceWindow,
@@ -285,5 +343,16 @@ pub(super) fn delete_prompt(files: &[PathBuf]) -> String {
                 .to_string_lossy()
         ),
         _ => format!("Move {} to the Recycle Bin?", count(files.len())),
+    }
+}
+
+/// Shows a message from another thread.
+fn tell(ui: &WorkspaceWindow) -> impl FnOnce(String) + Send + 'static {
+    let weak = ui.as_weak();
+    move |message| {
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_action_notice(message.into());
+            ui.set_result_notice(true);
+        });
     }
 }

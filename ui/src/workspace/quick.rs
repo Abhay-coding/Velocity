@@ -28,6 +28,7 @@ use crate::{
     archives::{supports, unpack::Shape, Secret},
     desktop_appearance::{self, Appearance},
     explorer_menu::{courier, Order, Verb},
+    options::{self, Look},
     window_placement, FileDesk, JobsWindow, PackDialog, Theme, WorkspaceWindow,
 };
 
@@ -393,10 +394,12 @@ pub(crate) fn run_alone(runtime: tokio::runtime::Runtime, name: String, door: Na
     let desk = Desk::new(queue.clone(), runtime.handle().clone(), report, true)?;
     DESK.set(Some(desk.clone()));
     let theme = Config::load().map_or_else(|_| "system".into(), |config| config.ui.theme);
-    desk.ui.set_dark(theme != "light");
+    let (theme, windows_accent) = options::saved_look(&theme);
+    desk.ui.set_dark(theme != Look::Light);
+    desk.ui.global::<Theme>().set_windows_accent(windows_accent);
     let weak = desk.ui.as_weak();
     let _look = desktop_appearance::watch(move |look| {
-        if let Some(ui) = weak.upgrade().filter(|_| theme == "system") {
+        if let Some(ui) = weak.upgrade().filter(|_| theme == Look::System) {
             ui.set_dark(look.dark);
         }
         apply_appearance(look);

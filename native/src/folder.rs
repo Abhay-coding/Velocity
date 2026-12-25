@@ -64,7 +64,8 @@ impl Exclusions {
         #[cfg(not(windows))]
         let simple = self.others.is_empty();
         if simple {
-            return is_directory && self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder));
+            return velocity_temporary(name.as_encoded_bytes(), is_directory)
+                || is_directory && self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder));
         }
         self.matches(&path(), is_directory)
     }
@@ -82,13 +83,13 @@ impl Exclusions {
             }
         }
         let text = path.to_string_lossy();
-        if !self.folders.is_empty() {
-            let mut parts = text.split(['/', '\\']);
-            // The last part is only a folder when the path is one.
-            if !is_directory { parts.next_back(); }
-            if parts.any(|part| self.folders.iter().any(|folder| part.eq_ignore_ascii_case(folder))) {
-                return true;
-            }
+        let mut parts = text.split(['/', '\\']);
+        // The last part is only a folder when the path is one.
+        if !is_directory && parts.next_back().is_some_and(|name| velocity_temporary(name.as_bytes(), false)) {
+            return true;
+        }
+        if parts.any(|part| velocity_temporary(part.as_bytes(), true) || self.folders.iter().any(|folder| part.eq_ignore_ascii_case(folder))) {
+            return true;
         }
         if self.others.is_empty() {
             return false;
@@ -109,6 +110,19 @@ impl Exclusions {
         path.ancestors()
             .any(|ancestor| self.matches(ancestor, true))
     }
+}
+
+/// What Velocity makes while it copies, packs or opens something. It is gone soon and would only confuse a search.
+fn velocity_temporary(name: &[u8], is_directory: bool) -> bool {
+    if let Some(rest) = name.strip_prefix(b".velocity-") {
+        return ["copy-", "extract-", "undo-", "zip-", "archive-", "rename-"].iter().any(|kind| rest.starts_with(kind.as_bytes()));
+    }
+    // A folder of the user may start the same way, but does not end in six random characters.
+    is_directory
+        && name
+            .strip_prefix(b"velocity-open-")
+            .or_else(|| name.strip_prefix(b"velocity-drop-"))
+            .is_some_and(|end| end.len() == 6 && end.iter().all(u8::is_ascii_alphanumeric) && end.iter().any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()))
 }
 
 /// The name in `**/name/**` when it has no wildcard.
@@ -412,5 +426,20 @@ mod tests {
         assert!(mixed.matches_child("x.TMP".as_ref(), false, || PathBuf::from(r"C:\x.TMP")));
         assert!(mixed.matches_child("two".as_ref(), true, || PathBuf::from(r"C:\one\two")));
         assert!(!mixed.matches_child("two".as_ref(), true, || PathBuf::from(r"C:\two")));
+    }
+
+    #[test]
+    fn what_velocity_makes_for_a_moment_is_not_found() {
+        for patterns in [vec![], vec!["**/node_modules/**".to_string()], vec!["**/*.tmp".to_string()]] {
+            let exclusions = Exclusions::new(&patterns).unwrap();
+            let child = |name: &str, directory| exclusions.matches_child(name.as_ref(), directory, || PathBuf::from(r"C:\a").join(name));
+            assert!(exclusions.matches(Path::new(r"C:\Temp\velocity-open-aB3xYz\Harbour booking.txt"), false));
+            assert!(exclusions.matches(Path::new(r"C:\Work\.velocity-copy-Ab12cd"), false));
+            assert!(child("velocity-open-aB3xYz", true) && child(".velocity-extract-aB3xYz", true) && child(".velocity-zip-aB3xYz", false));
+            // Files and folders with a similar name belong to the user.
+            assert!(!child("velocity-open-aB3xYz", false) && !child("velocity-open-source", true) && !child("velocity-open-", true));
+            assert!(!child(".velocity-notes", true) && !child("velocity-copy-1", true) && !child("velocity-open-report", true));
+            assert!(!exclusions.matches(Path::new(r"C:\velocity-open-source\readme.txt"), false));
+        }
     }
 }

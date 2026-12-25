@@ -5,10 +5,10 @@ import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
 import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, DropHint, DropSpot, FileDesk, PhoneBar, PhoneView, Question, TransferPanel, TransferStrip } from "files.slint";
-import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
 import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
+import { SettingsDesk } from "settings.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
@@ -128,6 +128,10 @@ export component RenameField inherits Rectangle {
 export component WorkspaceMenu inherits Rectangle {
     background: Theme.chrome; border-radius: 10px; border-width: 1px; border-color: Theme.line;
     clip: true;
+    property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Theme.reduce-motion ? 0ms : 90ms; easing: ease-out; }
+    Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
     TouchArea {}
     @children
 }
@@ -432,7 +436,7 @@ component PanePanel inherits Rectangle {
                     if event.text == "+" || event.text == "=" { resize-tiles(pane.view.tile + 24); return accept; }
                     if event.text == "-" { resize-tiles(pane.view.tile - 24); return accept; }
                 }
-                if event.text == Key.Return && pane.selected >= 0 { open(pane.selected); return accept; }
+                if event.text == Key.Return && !event.modifiers.alt && pane.selected >= 0 { open(pane.selected); return accept; }
                 if event.text == Key.Escape && quick-shown { quick-look(false); return accept; }
                 if event.text == Key.Escape && (pane.query != "" || pane.recursive) { clear(); return accept; }
                 if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && event.text != Key.Escape {
@@ -700,8 +704,9 @@ component PanePanel inherits Rectangle {
             }
             if pane.archive.lock > 0: ArchiveLock { view: pane.archive; slot: slot; }
         }
-        Rectangle { height: 1px; background: Theme.divider; }
-        Text {
+        // Without a second pane the footer of the window says it.
+        if position-label != "": Rectangle { height: 1px; background: Theme.divider; }
+        if position-label != "": Text {
             height: max(28px, 19px * Theme.text-scale);
             text: "    " + (pane.problem != "" ? pane.problem : pane.status);
             color: pane.problem == "" ? Theme.muted : Theme.danger;
@@ -960,12 +965,13 @@ export component WorkspaceShell inherits Rectangle {
                     property <length> inset: places-wide && (place.glyph == "phone" || place.glyph == "drive" || place.glyph == "usb") ? 16px : 0px;
                     // ListView never reports less than 50px, which is wider than the collapsed rail.
                     width: min(place-list.visible-width, rail.width - 12px);
-                    height: hidden-place ? 0px : round(max(32px, 26px * Theme.text-scale) / 1phx) * 1phx;
-                    if place.glyph == "computer" || (place.glyph == "tag" && index > 0 && places[index - 1].glyph != "tag"): Rectangle {
-                        x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
+                    property <length> lead: index > 0 && (place.glyph == "computer" || (place.glyph == "tag" && places[index - 1].glyph != "tag")) ? 9px : 0px;
+                    height: hidden-place ? 0px : lead + round(max(32px, 26px * Theme.text-scale) / 1phx) * 1phx;
+                    if lead > 0px: Rectangle {
+                        x: 5px; y: 4px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                     }
                     if !hidden-place: PlaceButton {
-                        x: inset; y: 1px; width: parent.width - inset; height: parent.height - 2px;
+                        x: inset; y: lead + 1px; width: parent.width - inset; height: parent.height - lead - 2px;
                         kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
                         active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "tag" && place.name == current.title) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
                         hue: place.color;
@@ -973,7 +979,7 @@ export component WorkspaceShell inherits Rectangle {
                         context(x, y) => { close-menus(); PlaceDesk.open-menu(index, x, y); }
                     }
                     if PlaceDesk.renaming == index && places-wide: RenameField {
-                        x: 26px; y: 2px; width: parent.width - 30px; height: parent.height - 4px;
+                        x: 26px; y: lead + 2px; width: parent.width - 30px; height: parent.height - lead - 4px;
                         initial: place.name; stem: 999;
                         edited(text) => { PlaceDesk.new-name = text; }
                         init => { PlaceDesk.new-name = place.name; }
@@ -1012,8 +1018,8 @@ export component WorkspaceShell inherits Rectangle {
                 }
             }
             if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
-                kind: "settings"; text: "Windows settings"; hide-caption: !places-wide;
-                clicked => { open-place(places.length - 1); }
+                kind: "settings"; text: "Settings"; hide-caption: !places-wide;
+                clicked => { close-menus(); SettingsDesk.show(); }
             }
         }
     }
@@ -1453,7 +1459,13 @@ export component WorkspaceShell inherits Rectangle {
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             HorizontalLayout {
                 spacing: 4px;
-                Text { text: action-notice; color: Theme.muted; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
+                Rectangle { width: 4px; }
+                if !split: Text {
+                    text: current.problem != "" ? current.problem : current.status; color: current.problem == "" ? Theme.muted : Theme.danger;
+                    font-size: 12px * Theme.text-scale; overflow: elide; accessible-live-region: polite; vertical-alignment: center;
+                }
+                if !split && action-notice != "": Rectangle { width: 13px; Rectangle { width: 1px; height: 14px; background: Theme.line; } }
+                Text { text: action-notice; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
                 if FileDesk.job-running && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
                 Button {
                     text: "Transfers"; compact: true; quiet: true; active: FileDesk.transfers-open;
@@ -1476,8 +1488,6 @@ export component WorkspaceShell inherits Rectangle {
             max-hint: parent.width - 40px;
             x: (parent.width - self.width) / 2; y: parent.height - self.height - 54px;
         }
-        if BatchDialog.open: BatchRename { closed => { focus-list(); } }
-        if CopyFinder.open: CopySheet { closed => { focus-list(); } }
         if FileDesk.question != "" && browsing: Question { closed => { focus-list(); } }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);
@@ -1626,7 +1636,7 @@ export component WorkspaceShell inherits Rectangle {
                 if current.view.mode == 0: MenuButton { text: "Folder sizes"; accessible-name: "Show folder sizes in the Size column"; filter: true; active: current.view.folder-sizes; enabled: current.view.size && !current.computer && !current.phone.shown; clicked => { change-view(7, current.view.folder-sizes ? 0 : 1); } }
                 Rectangle { height: 1px; background: Theme.divider; }
                 MenuButton { text: "Hidden items"; tip: BarDesk.hidden-items ? "Hide them again" : "Show files and folders that Windows hides"; tip-key: BarDesk.hidden-key; filter: true; active: BarDesk.hidden-items; clicked => { bar-run("hidden_items"); } }
-                MenuButton { text: "Windows accent"; filter: true; active: Theme.windows-accent; clicked => { Theme.windows-accent = !Theme.windows-accent; } }
+                MenuButton { text: "Windows accent"; filter: true; active: Theme.windows-accent; clicked => { SettingsDesk.choose-accent(!Theme.windows-accent); } }
             }
         }
     }

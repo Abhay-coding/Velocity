@@ -384,7 +384,8 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
             .map(|item| item.label.into())
             .collect()
     };
-    assert_eq!(labels(&desk.ui)[..3], ["New folder", "Paste", "Undo"]);
+    assert_eq!(labels(&desk.ui)[..4], ["New folder", "New text file", "Paste", "Undo"]);
+    assert_eq!(labels(&desk.ui).last().unwrap(), "Properties");
     desk.press(&[], Key::Return);
     desk.idle();
     desk.until("naming from the menu", |ui| ui.get_renaming());
@@ -393,10 +394,39 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.press(&[Key::Control], "z");
     desk.idle();
     assert!(!from.join("New folder").exists());
+    // A text file never replaces one that is there, and Undo takes it away again.
+    fs::write(from.join("New text file.txt"), "mine").unwrap();
+    desk.press(&[], Key::F5);
+    desk.idle();
+    browser.run_command(&desk.ui, crate::commands::Target::Action(crate::commands::Action::NewTextFile));
+    desk.idle();
+    desk.until("naming the text file", |ui| ui.get_renaming());
+    for letter in ["N", "o", "t", "e"] {
+        desk.press(&[], letter);
+    }
+    desk.press(&[], Key::Return);
+    desk.idle();
+    assert_eq!(fs::read(from.join("Note.txt")).unwrap(), b"");
+    assert_eq!(fs::read(from.join("New text file.txt")).unwrap(), b"mine");
+    // Properties of the selected file, and of the folder when nothing is selected.
+    let asked = || std::mem::take(&mut *crate::shell_windows::ASKED.lock().unwrap());
+    asked();
+    desk.press(&[Key::Alt], Key::Return);
+    desk.click(&[], last + 100., left);
+    desk.press(&[Key::Alt], Key::Return);
+    assert_eq!(asked(), [("properties", vec![from.join("Note.txt")]), ("properties", vec![from.clone()])]);
+    desk.press(&[Key::Control], "z");
+    desk.idle();
+    desk.press(&[Key::Control], "z");
+    desk.idle();
+    assert!(!from.join("Note.txt").exists() && !from.join("New text file (2).txt").exists());
+    fs::remove_file(from.join("New text file.txt")).unwrap();
+    desk.press(&[], Key::F5);
+    desk.idle();
     desk.click(&[], row(1.), PointerEventButton::Right);
     assert_eq!(
-        labels(&desk.ui)[..5],
-        ["Cut", "Copy", "Rename", "Delete", "Open"]
+        labels(&desk.ui)[..6],
+        ["Cut", "Copy", "Rename", "Delete", "Open", "Open with…"]
     );
     // Hovering moves the highlight, so Enter runs the row under the pointer: Copy, not Open.
     // One movement onto an item is enough.

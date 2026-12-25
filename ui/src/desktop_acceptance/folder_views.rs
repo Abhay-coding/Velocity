@@ -372,23 +372,24 @@ async fn verify_slow_listing(
     Ok(())
 }
 
+pub(super) fn private_bytes() -> Option<usize> {
+    use windows::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    };
+    let mut stats = PROCESS_MEMORY_COUNTERS_EX::default();
+    stats.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut stats as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+            stats.cb,
+        )
+    };
+    ok.as_bool().then_some(stats.PrivateUsage)
+}
+
 async fn measure_tab_memory(ui: &Weak<WorkspaceWindow>, stage: &Path) -> VelocityResult<()> {
-    fn private_bytes() -> Option<usize> {
-        use windows::Win32::System::{
-            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-            Threading::GetCurrentProcess,
-        };
-        let mut stats = PROCESS_MEMORY_COUNTERS_EX::default();
-        stats.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        let ok = unsafe {
-            K32GetProcessMemoryInfo(
-                GetCurrentProcess(),
-                (&mut stats as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
-                stats.cb,
-            )
-        };
-        ok.as_bool().then_some(stats.PrivateUsage)
-    }
     let folder = stage.join("workspace-memory-fixture");
     fs::create_dir_all(&folder)?;
     for index in 0..800 {

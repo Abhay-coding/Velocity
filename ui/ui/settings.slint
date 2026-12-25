@@ -1,0 +1,217 @@
+import { ScrollView } from "std-widgets.slint";
+import { Button, Glyph, ShortcutKey, Theme } from "theme.slint";
+import { Sheet } from "batch.slint";
+import { FileIcon } from "file-menu.slint";
+import { BarDesk } from "toolbar.slint";
+import { ExplorerMenu } from "explorer.slint";
+
+export global SettingsDesk {
+    in-out property <bool> open;
+    // 0 follow Windows, 1 light, 2 dark
+    in property <int> theme;
+    in property <bool> windows-accent;
+    // Velocity starts with Windows.
+    in property <bool> starts;
+    in property <string> problem;
+    in property <string> version;
+    callback show();
+    callback choose-theme(int);
+    callback choose-accent(bool);
+    callback start-with-windows(bool);
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <bool> hot;
+    in property <bool> focused;
+    property <duration> pace: Theme.reduce-motion || Theme.high-contrast ? 0ms : 140ms;
+    width: 38px; height: 21px; border-radius: 10.5px; opacity: enabled ? 1 : 0.5;
+    border-width: 1px; border-color: focused ? Theme.ink : on ? Theme.accent : Theme.high-contrast ? Theme.line : hot ? Theme.muted : Theme.line;
+    background: on ? (hot ? Theme.action-hover : Theme.accent) : Theme.control;
+    animate background, border-color { duration: pace; }
+    Rectangle {
+        x: root.on ? 20px : 4px; y: 4px; width: 13px; height: 13px; border-radius: 6.5px;
+        background: root.on ? Theme.action-ink : Theme.muted;
+        animate x { duration: pace; easing: ease-out; }
+        animate background { duration: pace; }
+    }
+}
+
+// Two or more choices side by side in one frame.
+component Segments inherits Rectangle {
+    in property <[string]> options;
+    in property <string> name;
+    in property <int> chosen;
+    callback choose(int);
+    // The chosen one gets the keyboard when the page opens.
+    in property <bool> starts;
+    horizontal-stretch: 0;
+    border-radius: 9px; border-width: 1px; border-color: Theme.rim; background: Theme.canvas;
+    accessible-role: groupbox; accessible-label: name;
+    HorizontalLayout {
+        padding: 3px; spacing: 2px;
+        Button { init => { if starts && chosen == 0 { self.focus-button(); } } text: options[0]; accessible-name: name + ": " + options[0]; tip: ""; compact: true; filter: true; active: chosen == 0; clicked => { choose(0); } }
+        for option[index] in options: Rectangle {
+            horizontal-stretch: 0; width: index == 0 ? 0px : more.min-width; visible: index > 0;
+            more := Button { init => { if starts && index > 0 && chosen == index { self.focus-button(); } } width: index == 0 ? 0px : self.min-width; enabled: index > 0; text: option; accessible-name: name + ": " + option; tip: ""; compact: true; filter: true; active: chosen == index; clicked => { choose(index); } }
+        }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> note;
+    in property <bool> last;
+    // The whole row turns the switch.
+    in property <bool> switch;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback turn(bool);
+    min-height: max(50px, words.preferred-height + 18px);
+    background: switch && touch.has-hover && enabled ? Theme.hover : transparent;
+    animate background { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 115ms; }
+    accessible-role: groupbox;
+    accessible-label: title; accessible-description: note; accessible-enabled: enabled;
+    accessible-checkable: switch; accessible-checked: on;
+    accessible-action-default => { if switch && enabled { turn(!on); } }
+    touch := TouchArea { enabled: root.switch && root.enabled; mouse-cursor: self.enabled ? pointer : default; clicked => { keys.focus(); root.turn(!root.on); } }
+    keys := FocusScope {
+        width: 0px; height: 0px; enabled: root.switch && root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return { root.turn(!root.on); return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 12px;
+        VerticalLayout { horizontal-stretch: 0; alignment: center; Glyph { commands: root.icon; } }
+        words := VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            Text { text: title; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 500; overflow: elide; accessible-role: none; }
+            if note != "": Text { text: note; color: Theme.muted; font-size: 11.5px * Theme.text-scale; wrap: word-wrap; accessible-role: none; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0; alignment: center;
+            @children
+            if switch: Switch { on: root.on; enabled: root.enabled; hot: touch.has-hover; focused: keys.has-focus; }
+        }
+    }
+    if !last: Rectangle { x: 42px; y: parent.height - 1px; width: parent.width - 42px; height: 1px; background: Theme.divider; }
+}
+
+component SwitchRow inherits Row { switch: true; accessible-role: AccessibleRole.switch; }
+
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    Text { text: title; color: Theme.muted; font-size: 12px * Theme.text-scale; font-weight: 600; }
+    Rectangle {
+        background: Theme.surface; border-radius: 11px; border-width: 1px; border-color: Theme.rim; clip: true;
+        VerticalLayout { padding: 1px; @children }
+    }
+}
+
+export component SettingsSheet inherits Sheet {
+    // Another window of the same Velocity has only the settings that work there.
+    in property <bool> detached;
+    in property <string> hotkey;
+    in property <bool> reopen-tabs;
+    in property <bool> indexes;
+    in property <bool> low-impact;
+    in property <bool> remember-searches;
+    callback closed();
+    callback set-reopen-tabs(bool);
+    callback change-hotkey();
+    callback manage-folders();
+    callback toggle-low-impact();
+    callback toggle-remember();
+    callback shortcuts();
+    callback windows-settings();
+    function finish() { SettingsDesk.open = false; closed(); }
+    function leave() { SettingsDesk.open = false; }
+    title: "Settings"; wanted-width: 620px; wanted-height: 640px;
+    close => { finish(); }
+    scroll := ScrollView {
+        vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            width: scroll.visible-width; padding-right: 12px; padding-bottom: 4px; spacing: 16px; alignment: start;
+            Group {
+                title: "Appearance";
+                Row {
+                    icon: "M 12.5 11.5 A 5.7 5.7 0 1 1 6 2 A 5.5 5.5 0 0 0 12.5 11.5 Z"; title: "Theme"; note: "Follow Windows changes together with your PC";
+                    Segments { name: "Theme"; options: ["Follow Windows", "Light", "Dark"]; chosen: SettingsDesk.theme; starts: true; choose(index) => { SettingsDesk.choose-theme(index); } }
+                }
+                Row {
+                    icon: "M 8 1.5 C 8 1.5 12.8 7 12.8 10 A 4.8 4.8 0 1 1 3.2 10 C 3.2 7 8 1.5 8 1.5 Z"; title: "Accent color"; note: "The color of buttons and selected items"; last: true;
+                    Segments { name: "Accent color"; options: ["Velocity", "Windows"]; chosen: SettingsDesk.windows-accent ? 1 : 0; choose(index) => { SettingsDesk.choose-accent(index == 1); } }
+                }
+            }
+            Group {
+                title: "Starting";
+                SwitchRow {
+                    icon: "M 8 1.5 V 8 M 4.2 3.8 A 6 6 0 1 0 11.8 3.8"; title: "Start with Windows"; note: "Velocity waits near the clock, so the first search is instant"; last: detached;
+                    on: SettingsDesk.starts; turn(on) => { SettingsDesk.start-with-windows(on); }
+                }
+                if !detached: SwitchRow {
+                    icon: FileIcon.path("view"); title: "Reopen tabs"; note: "Folders that were open come back at the next start";
+                    on: reopen-tabs; turn(on) => { set-reopen-tabs(on); }
+                }
+                if !detached: Row {
+                    icon: FileIcon.path("keyboard"); title: "Search shortcut"; note: "Opens Velocity from anywhere in Windows"; last: true;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if hotkey != "": VerticalLayout { alignment: center; ShortcutKey { text: hotkey; } }
+                        Button { text: "Change…"; accessible-name: "Change the search shortcut"; tip: ""; compact: true; clicked => { leave(); change-hotkey(); } }
+                    }
+                }
+            }
+            Group {
+                title: "Files and search";
+                SwitchRow {
+                    icon: FileIcon.path("eye"); title: "Show hidden items"; note: "Files and folders that Windows normally keeps out of sight";
+                    on: BarDesk.hidden-items; turn(on) => { BarDesk.run("hidden_items"); }
+                }
+                Row {
+                    icon: FileIcon.path("options"); title: "File Explorer menu"; note: ExplorerMenu.on ? "On. Right-click files in File Explorer to use Velocity" : "Extract and compress from a right-click in File Explorer"; last: detached;
+                    Button { text: "Set up…"; accessible-name: "Set up the File Explorer menu"; tip: ""; compact: true; clicked => { leave(); ExplorerMenu.show(); } }
+                }
+                if !detached && indexes: Row {
+                    icon: FileIcon.path("search"); title: "Search folders"; note: "Choose the drives and folders Velocity keeps ready for search";
+                    Button { text: "Manage…"; accessible-name: "Manage search folders"; tip: ""; compact: true; clicked => { leave(); manage-folders(); } }
+                }
+                if !detached && indexes: SwitchRow {
+                    icon: "M 2 11 A 6 6 0 1 1 14 11 M 8 11 L 11 7 M 5 14 H 11"; title: "Gentle indexing"; note: "Reads folders more slowly, so other apps keep their speed";
+                    on: low-impact; turn(on) => { toggle-low-impact(); }
+                }
+                if !detached: SwitchRow {
+                    icon: "M 8 15 A 7 7 0 1 1 8 1 A 7 7 0 1 1 8 15 M 8 4 V 8 L 11 10"; title: "Remember searches"; note: "Kept only on this PC. Turning it off forgets them"; last: true;
+                    on: remember-searches; turn(on) => { toggle-remember(); }
+                }
+            }
+            Group {
+                title: "Commands";
+                Row {
+                    icon: FileIcon.path("keyboard"); title: "Keyboard shortcuts"; note: "See every command and give it your own keys";
+                    Button { text: "Customize…"; accessible-name: "Customize keyboard shortcuts"; tip: ""; compact: true; clicked => { finish(); shortcuts(); } }
+                }
+                Row {
+                    icon: FileIcon.path("options"); title: "Toolbar"; note: "Choose the buttons above your files and their order"; last: true;
+                    Button { text: "Customize…"; accessible-name: "Customize the toolbar"; tip: ""; compact: true; clicked => { leave(); BarDesk.customize(); } }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 7px;
+        Text {
+            text: SettingsDesk.problem != "" ? SettingsDesk.problem : "Velocity " + SettingsDesk.version + "  ·  Everything stays on this PC";
+            color: SettingsDesk.problem != "" ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale;
+            horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+        }
+        Button { text: "Windows settings"; tip: "Open the settings of Windows"; quiet: true; clicked => { finish(); windows-settings(); } }
+        Button { text: "Done"; primary: true; clicked => { finish(); } }
+    }
+}

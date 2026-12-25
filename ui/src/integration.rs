@@ -24,6 +24,8 @@ pub enum Startup {
     Desktop,
     Folder(PathBuf),
     Archive(PathBuf),
+    /// Windows started it, so it waits near the clock.
+    Background,
     Handled,
 }
 
@@ -35,12 +37,16 @@ enum Request {
     },
     Folder(PathBuf),
     Archive(PathBuf),
+    /// A second start. The window comes to the front, unless Windows started that one.
+    Window { show: bool },
 }
 
 /// What another start asked this one to show.
 pub(crate) enum Show {
     Folder(PathBuf),
     Archive(PathBuf),
+    /// Answered once the window is there.
+    Window(tokio::sync::oneshot::Sender<()>),
 }
 
 fn logon(pid: u32) -> Result<u64> {
@@ -96,6 +102,58 @@ pub(crate) fn verify_peer(pipe: &impl AsRawHandle, server: bool) -> Result<u32> 
     Ok(pid)
 }
 
+/// Hands a plain start to the Velocity that already runs. Two of them would keep two indexes in memory.
+fn join(show: bool) -> Startup {
+    let alone = if show { Startup::Desktop } else { Startup::Background };
+    // Tests start many at once on purpose.
+    if cfg!(feature = "desktop-acceptance") || endpoint().is_err() {
+        return alone;
+    }
+    let answer = tokio::runtime::Builder::new_current_thread().enable_all().build().map(|runtime| {
+        let search = async {
+            loop {
+                if matches!(send(Request::Window { show }).await, Ok(Startup::Handled)) {
+                    return Startup::Handled;
+                }
+                if claim() {
+                    return if show { Startup::Desktop } else { Startup::Background };
+                }
+                // Another copy is about to open or to close.
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        };
+        // A time limit can only be made while the runtime runs.
+        runtime.block_on(async { timeout(Duration::from_secs(6), search).await })
+    });
+    // One that hangs cannot answer. Then this one starts as usual.
+    answer.ok().and_then(Result::ok).unwrap_or(alone)
+}
+
+/// Kept from the first moment until Velocity ends, long before it can answer others.
+static RUNNING: std::sync::Mutex<Option<std::os::windows::io::OwnedHandle>> = std::sync::Mutex::new(None);
+
+/// True when no other copy of this program is starting or running.
+fn claim() -> bool {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{Foundation::{GetLastError, ERROR_ALREADY_EXISTS}, System::Threading::CreateMutexW};
+    let Ok(name) = endpoint() else { return true };
+    let name: Vec<u16> = name.replace(r"\\.\pipe\", r"Local\").encode_utf16().chain([0]).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let taken = handle.is_null() || GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle));
+        if !taken {
+            *RUNNING.lock().unwrap() = handle;
+        }
+        !taken
+    }
+}
+
+/// This copy will not answer others, so they need not wait for it.
+pub(crate) fn release() {
+    RUNNING.lock().unwrap().take();
+}
+
 pub fn dispatch() -> Result<Startup> {
     let mut args = std::env::args_os().skip(1);
     let request = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -137,6 +195,8 @@ pub fn dispatch() -> Result<Startup> {
             Request::Folder(std::path::absolute(args.next().context("Missing folder")?)?)
         }
         Some("--open") => Request::Archive(std::path::absolute(args.next().context("Missing archive")?)?),
+        Some(super::options::BACKGROUND) => return Ok(join(false)),
+        None if std::env::args_os().len() == 1 => return Ok(join(true)),
         _ => return Ok(Startup::Desktop),
     };
     ensure!(args.next().is_none(), "Unexpected arguments");
@@ -155,9 +215,13 @@ async fn send(request: Request) -> Result<Startup> {
                 tokio::time::sleep(Duration::from_millis(25)).await
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !matches!(request, Request::Window { .. } | Request::Search { .. }) {
+                    claim();
+                }
                 return match request {
                     Request::Folder(folder) => Ok(Startup::Folder(folder)),
                     Request::Archive(archive) => Ok(Startup::Archive(archive)),
+                    Request::Window { .. } => Ok(Startup::Desktop),
                     Request::Search { .. } => anyhow::bail!("Start Velocity with native search before running a query"),
                 };
             }
@@ -203,6 +267,10 @@ pub fn listen(
             match wanted {
                 Show::Folder(path) => show_folder(&ui, &scope, path),
                 Show::Archive(path) => super::archives::open(path, None),
+                Show::Window(shown) => {
+                    super::show_window(ui);
+                    let _ = shown.send(());
+                }
             }
         }
     })
@@ -261,6 +329,15 @@ async fn handle(
         Request::Archive(path) => {
             ensure!(path.is_absolute(), "Expected an absolute path");
             sender.send(Show::Archive(path)).await?;
+            Ok(None)
+        }
+        Request::Window { show } => {
+            if show {
+                let (shown, wait) = tokio::sync::oneshot::channel();
+                sender.send(Show::Window(shown)).await?;
+                // A copy that is closing never answers, and the new one takes its place.
+                timeout(Duration::from_secs(2), wait).await??;
+            }
             Ok(None)
         }
         Request::Search { text, scope } => {
@@ -353,4 +430,35 @@ fn jump_list(enable: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, not(feature = "desktop-acceptance")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_start_hands_over_to_the_first() {
+        assert!(matches!(join(true), Startup::Desktop));
+        assert!(!claim(), "Another copy could start beside this one");
+        let (ready, opened) = std::sync::mpsc::channel();
+        let first = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                // It takes a moment before the first copy can answer.
+                ready.send(()).unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let mut pipe = ServerOptions::new().first_pipe_instance(true).create(endpoint().unwrap()).unwrap();
+                pipe.connect().await.unwrap();
+                let mut bytes = vec![0; pipe.read_u32().await.unwrap() as usize];
+                pipe.read_exact(&mut bytes).await.unwrap();
+                pipe.write_all(&serde_json::to_vec(&Ok::<Option<SearchResults>, String>(None)).unwrap()).await.unwrap();
+                matches!(serde_json::from_slice(&bytes).unwrap(), Request::Window { show: true })
+            })
+        });
+        opened.recv().unwrap();
+        assert!(matches!(join(true), Startup::Handled));
+        assert!(first.join().unwrap());
+        release();
+        assert!(matches!(join(false), Startup::Background));
+        release();
+    }
 }

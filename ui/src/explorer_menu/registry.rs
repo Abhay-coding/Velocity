@@ -5,8 +5,8 @@ use anyhow::Result;
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
     System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_ANY, RRF_RT_REG_SZ,
     },
     UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND},
 };
@@ -23,7 +23,7 @@ fn wide(text: &str) -> Vec<u16> {
 fn check(code: u32) -> Result<()> {
     match code {
         0 => Ok(()),
-        code => Err(anyhow::Error::from(std::io::Error::from_raw_os_error(code as i32)).context("Windows did not save the menu")),
+        code => Err(anyhow::Error::from(std::io::Error::from_raw_os_error(code as i32)).context("Windows did not save the setting")),
     }
 }
 
@@ -48,7 +48,7 @@ impl Drop for Open {
 }
 
 #[derive(Clone)]
-pub(super) struct Key(String);
+pub(crate) struct Key(String);
 
 impl Key {
     pub fn user(path: &str) -> Self {
@@ -100,6 +100,31 @@ impl Key {
             )
         };
         (code == 0).then(|| String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)]))
+    }
+
+    /// The first number of a value of any kind.
+    pub fn first_byte(&self, name: &str) -> Option<u8> {
+        let mut buffer = [0u8; 256];
+        let mut size = buffer.len() as u32;
+        let code = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, wide(&self.0).as_ptr(), wide(name).as_ptr(), RRF_RT_ANY, null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+        };
+        (code == 0 && size > 0).then_some(buffer[0])
+    }
+
+    /// Removes one value.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(&self.0).as_ptr(), wide(name).as_ptr()) } {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+            code => check(code),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_bytes(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        use windows_sys::Win32::System::Registry::{RegSetKeyValueW, REG_BINARY};
+        self.set("", "")?;
+        check(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(&self.0).as_ptr(), wide(name).as_ptr(), REG_BINARY, bytes.as_ptr().cast(), bytes.len() as u32) })
     }
 
     /// Removes the key with everything in it.

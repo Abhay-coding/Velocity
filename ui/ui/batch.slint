@@ -52,7 +52,11 @@ export component Sheet inherits Rectangle {
     in property <length> wanted-width: 780px;
     in property <length> wanted-height: 560px;
     callback close();
-    background: Theme.scrim;
+    property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
+    property <duration> pace: Theme.reduce-motion ? 0ms : 130ms;
+    Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
+    background: shown ? Theme.scrim : transparent;
+    animate background { duration: pace; easing: ease-out; }
     TouchArea { }
     FocusScope {
         key-pressed(event) => {
@@ -61,6 +65,8 @@ export component Sheet inherits Rectangle {
         }
         Rectangle {
             width: min(parent.width - 24px, wanted-width * Theme.text-scale); height: min(parent.height - 20px, wanted-height * Theme.text-scale);
+            y: (parent.height - self.height) / 2 + (shown ? 0px : 8px); opacity: shown ? 1 : 0;
+            animate y, opacity { duration: pace; easing: ease-out; }
             background: Theme.chrome; border-radius: 13px; border-width: 1px; border-color: Theme.line; clip: true;
             accessible-role: groupbox; accessible-label: title;
             VerticalLayout {

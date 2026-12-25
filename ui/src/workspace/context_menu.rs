@@ -173,7 +173,7 @@ impl Browser {
                 Choice::Inside(action) => browser.run_inside(&ui, action),
                 Choice::Phone(action) => browser.phone_action(&ui, action),
                 Choice::ForgetMissing => browser.forget_missing(&ui),
-                Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
+                Choice::Properties => browser.show_properties(&ui),
                 _ => {}
             }
         });
@@ -263,13 +263,16 @@ impl Browser {
                 Choice::Properties,
                 "Properties",
                 "properties",
-                editable && one,
+                local,
                 true,
             ),
         ];
         if let ([path], true) = (files, folder && local) {
             let label = favorite_label(path);
             rows.insert(11, (Choice::Command(Action::Favorite), label, "favorite", true, false));
+        }
+        if one && !folder {
+            rows.insert(5, (Choice::Command(Action::OpenWith), "Open with…", "open", true, false));
         }
         // One file without a known name is recognised by its content. A network file could take too long.
         let archives = local
@@ -346,6 +349,7 @@ impl Browser {
                 ready,
                 false,
             ),
+            (Choice::Command(Action::NewTextFile), "New text file", "text", ready, false),
             (
                 Choice::File(FileCommand::Paste),
                 "Paste",
@@ -383,6 +387,7 @@ impl Browser {
                 folder,
                 false,
             ),
+            (Choice::Properties, "Properties", "properties", folder, true),
         ]
     }
 
@@ -415,6 +420,7 @@ impl Browser {
                         Choice::File(FileCommand::Delete) => self.commands.shortcut_label(Action::Delete),
                         Choice::File(FileCommand::Undo) => self.commands.shortcut_label(Action::Undo),
                         Choice::File(FileCommand::SelectAll) => self.commands.shortcut_label(Action::SelectAll),
+                        Choice::Properties => self.commands.shortcut_label(Action::Properties),
                         Choice::Command(action) => self.commands.shortcut_label(action),
                         _ => Default::default(),
                     },

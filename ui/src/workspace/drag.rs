@@ -743,7 +743,7 @@ fn drag(hwnd: isize, paths: &[PathBuf], supply: Option<Supply>) -> windows_core:
 }
 
 /// The same data object that File Explorer offers, so every app understands it.
-fn data_object(paths: &[PathBuf]) -> windows_core::Result<IDataObject> {
+pub(crate) fn data_object(paths: &[PathBuf]) -> windows_core::Result<IDataObject> {
     struct Items(Vec<*const ITEMIDLIST>);
     impl Drop for Items {
         fn drop(&mut self) {

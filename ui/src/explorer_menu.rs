@@ -12,7 +12,7 @@ use crate::{ExplorerMenu, SearchBar};
 
 mod command;
 pub(crate) mod courier;
-mod registry;
+pub(crate) mod registry;
 
 use registry::Key;
 
@@ -244,6 +244,11 @@ pub(crate) fn wire(ui: &SearchBar) {
         let done = Menu::here().and_then(|menu| if on { menu.enable() } else { menu.disable() });
         paint(&ui, &done.err().map(|error| format!("{error:#}")).unwrap_or_default());
     });
+}
+
+/// Reads again who has the menu.
+pub(crate) fn refresh(ui: &SearchBar) {
+    paint(ui, "");
 }
 
 fn paint(ui: &SearchBar, problem: &str) {

@@ -32,7 +32,15 @@ Remove the actions before moving or uninstalling that copy.
 
 In Workspace, enter a drive such as `D:`, a path beginning with `%USERPROFILE%`, or a place such as `shell:Downloads` or `shell:This PC`. Press **Ctrl+K** in a folder to launch Windows Terminal or PowerShell there. Select a file to open it in Notepad. Terminal requires its Windows app execution alias.
 
-Set `theme = "system"` in the `[ui]` section of `config.toml` to follow Windows light and dark mode. Workspace Settings also offers **Windows accent**.
+## Settings
+
+Press **Ctrl+,** or choose **Settings** at the bottom of the sidebar or in the tray menu.
+
+- **Appearance** follows Windows light and dark mode, or stays light or dark. The accent color is Velocity's own or the one you chose in Windows.
+- **Start with Windows** opens Velocity near the clock after you sign in, without a window, so the first search is ready. It is off until you turn it on. Windows lists it under **Startup apps**, and a choice made there counts too.
+- **Search shortcut**, reopening tabs, hidden items, the File Explorer menu, search folders, keyboard shortcuts and the toolbar are on the same page.
+
+Theme and accent are stored in `appearance.toml` beside the executable. Starting Velocity while it already runs shows the window that is open.
 
 ## Search examples
 
@@ -235,7 +243,7 @@ Use **Shortcut** in the window or **Change shortcut** in the tray to save a new 
 Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable for settings you want to manage by hand. Quit from the tray and relaunch after saving.
 
 - **Locations** · Set absolute paths with `search.roots`, add whole drives with `drives.drives`, or filter out paths like `**/node_modules/**` with `excludes.patterns` and `excludes.enabled`.
-- **Window** · Set `ui.theme` to `"light"` or `"dark"`, choose `ui.max_results` per page, and use `ui.placement = "active_monitor"` to open on the active window’s monitor. The default placement is `"last_position"`.
+- **Window** · Set `ui.theme` to `"system"`, `"light"` or `"dark"` for a copy without a theme chosen under **Settings**, choose `ui.max_results` per page, and use `ui.placement = "active_monitor"` to open on the active window’s monitor. The default placement is `"last_position"`.
 - **Keyboard** · Set the initial shortcut with `hotkey.key`. A shortcut saved in the app takes precedence.
 
 Folder choices made in the UI are stored separately. For an offline location, check the path, connection, and permissions before selecting **Retry**. For a configuration error, choose **Edit config** and **Retry**, or **Search a folder for now** to use a temporary session.

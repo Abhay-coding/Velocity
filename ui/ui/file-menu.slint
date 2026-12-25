@@ -57,6 +57,8 @@ export component FileMenu inherits FocusScope {
     callback dismiss();
     callback chosen(int);
     property <bool> converting;
+    property <bool> open: Theme.reduce-motion || Theme.high-contrast;
+    Timer { interval: 1ms; running: !open; triggered => { open = true; } }
     property <int> cursor: tools;
     property <bool> held;
     property <bool> cursor-is-tool: !converting && cursor < tools;
@@ -102,6 +104,8 @@ export component FileMenu inherits FocusScope {
         y: clamp(anchor-y, 8px, max(8px, root.height - self.height - 8px));
         border-radius: 13px; border-width: 1px; border-color: Theme.rim;
         background: Theme.chrome;
+        opacity: open ? 1 : 0;
+        animate opacity { duration: Theme.reduce-motion ? 0ms : 90ms; easing: ease-out; }
         drop-shadow-blur: 24px; drop-shadow-offset-y: 7px; drop-shadow-color: #0006;
         TouchArea {}
         // One highlight glides between the items instead of blinking from row to row.

@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     os::windows::fs::FileExt,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc},
+    sync::Arc,
 };
 
 use anyhow::{bail, ensure, Context, Result};

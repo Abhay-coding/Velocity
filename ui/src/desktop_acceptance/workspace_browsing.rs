@@ -572,7 +572,7 @@ async fn check_folder(ui: &Weak<WorkspaceWindow>, path: &str, count: usize) -> V
                 ui.window().is_visible()
                     && ui.get_location() == path.as_str()
                     && ui.get_items().row_count() == count
-                    && ui.get_status().starts_with("Current folder")
+                    && !ui.get_status().contains("…")
             })
             .await?
             {

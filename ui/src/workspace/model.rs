@@ -924,6 +924,22 @@ mod tests {
     }
 
     #[test]
+    fn numbers_in_names_sort_by_value() {
+        let sorted = |descending| {
+            let mut entries: Vec<_> = ["Lake 10.jpg", "lake 2.jpg", "Lake.jpg", "Lake 02.jpg", "Lake 1.jpg", "2026", "300", "9a", "Zoo", "Lake 2b.jpg", "Ärger", "1.10", "1.9", "99999999999999999999999", "100000000000000000000000"]
+                .map(|name| entry(PathBuf::from(name), name.into(), false, None, None, false))
+                .into_iter()
+                .collect();
+            sort(&mut entries, descending, &ViewSettings::default());
+            entries.iter().map(|entry| entry.row.name.to_string()).collect::<Vec<_>>()
+        };
+        let mut names = sorted(false);
+        assert_eq!(names, ["1.9", "1.10", "9a", "300", "2026", "99999999999999999999999", "100000000000000000000000", "Lake 1.jpg", "lake 2.jpg", "Lake 02.jpg", "Lake 2b.jpg", "Lake 10.jpg", "Lake.jpg", "Zoo", "Ärger"]);
+        names.reverse();
+        assert_eq!(sorted(true), names);
+    }
+
+    #[test]
     fn file_menu_preserves_only_the_targeted_group() {
         let mut workspace = Workspace::default();
         workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\Studio"))));
@@ -1300,6 +1316,35 @@ pub(super) fn entry(
     }
 }
 
+/// A sort key that puts "Lake 2" before "Lake 10", as File Explorer does.
+fn natural(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if !lower.bytes().any(|byte| byte.is_ascii_digit()) {
+        return lower;
+    }
+    let mut key = String::with_capacity(lower.len() + 8);
+    let mut padded = false;
+    let mut rest = lower.as_str();
+    while let Some(start) = rest.find(|ch: char| ch.is_ascii_digit()) {
+        key.push_str(&rest[..start]);
+        let end = rest[start..].find(|ch: char| !ch.is_ascii_digit()).map_or(rest.len(), |end| start + end);
+        let digits = rest[start..end].trim_start_matches('0');
+        padded |= digits.len() < end - start;
+        // A number still sorts where digits do. A longer one is larger.
+        key.push('0');
+        key.push(char::from_u32(digits.len() as u32 + 1).unwrap_or(char::MAX));
+        key.push_str(digits);
+        rest = &rest[end..];
+    }
+    key.push_str(rest);
+    if padded {
+        // "1" and "01" are the same number, but their order must not depend on chance.
+        key.push('\0');
+        key.push_str(&lower);
+    }
+    key
+}
+
 pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSettings) {
     let key = |entry: &Entry| {
         let kind = entry.row.kind.to_lowercase();
@@ -1308,7 +1353,7 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
         } else {
             String::new()
         };
-        let name = entry.row.name.to_lowercase();
+        let name = natural(&entry.row.name);
         let (number, text) = match layout.sort {
             SortBy::Modified => (entry.modified, name.clone()),
             SortBy::Size => (entry.size, name.clone()),

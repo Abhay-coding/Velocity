@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, TagDesk};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -49,6 +49,8 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) -> VelocityResult<()
 
 impl Tour<'_> {
     async fn shot(&self, name: &str) -> VelocityResult<()> {
+        // A window behind others only moves its animations on when it is drawn.
+        on_ui(self.ui, |ui| ui.window().take_snapshot().is_ok()).await?;
         sleep(Duration::from_millis(400)).await;
         let path = self.shots.join(format!("{name}.png"));
         on_ui(self.ui, move |ui| {
@@ -452,6 +454,55 @@ impl Tour<'_> {
         self.shot("tag-view").await
     }
 
+    /// The Settings page. Starting with Windows is left alone, because it changes this PC.
+    async fn settings(&self) -> VelocityResult<()> {
+        on_ui(self.ui, |ui| command(&ui, "Settings")).await?;
+        self.shot("settings").await?;
+        on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_choose_theme(1)).await?;
+        self.shot("settings-light").await?;
+        let light = on_ui(self.ui, |ui| (ui.get_dark(), ui.global::<Theme>().get_dark(), ui.global::<SettingsDesk>().get_theme())).await?;
+        ensure(light == (false, false, 1), &format!("Light theme: {light:?}"))?;
+        // The button beside the search is the same choice.
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
+        sleep(Duration::from_millis(60)).await;
+        ensure(on_ui(self.ui, |ui| ui.global::<SettingsDesk>().get_theme()).await? == 2, "The button does not reach Settings")?;
+        on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_choose_accent(true)).await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<Theme>().get_windows_accent()).await?, "The Windows accent was not used")?;
+        self.shot("settings-accent").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<SettingsDesk>().invoke_choose_accent(false);
+            ui.window().set_size(LogicalSize::new(560., 480.));
+        })
+        .await?;
+        self.shot("settings-narrow").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<Theme>().set_text_scale(1.6);
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+        })
+        .await?;
+        self.shot("settings-large-text").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<Theme>().set_text_scale(1.);
+            press(&ui, slint::platform::Key::Escape);
+        })
+        .await?;
+        sleep(Duration::from_millis(60)).await;
+        ensure(!on_ui(self.ui, |ui| ui.global::<SettingsDesk>().get_open()).await?, "Escape does not close Settings")?;
+        on_ui(self.ui, |ui| {
+            ui.set_browsing(false);
+            ui.invoke_show_home();
+        })
+        .await?;
+        self.shot("home").await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("home-light").await?;
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.set_browsing(true);
+        })
+        .await
+    }
+
     async fn toolbar(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
         std::fs::create_dir_all(&folder)?;
@@ -594,6 +645,79 @@ impl Tour<'_> {
         }
         println!("{SOME} files: undone in {:?}", undone.elapsed());
         ensure(count(&many) == SOME, "The originals changed")
+    }
+
+    /// Hours of use in a minute: folders, views, tabs, themes and dialogs, over and over. Memory must settle.
+    async fn long_session(&self) -> VelocityResult<()> {
+        let (small, large) = (self.root.join("Pictures of a day"), self.root.join("Archive of a year"));
+        std::fs::create_dir_all(&small)?;
+        std::fs::create_dir_all(&large)?;
+        for at in 0..40_u32 {
+            image::RgbImage::from_fn(900, 600, |x, y| image::Rgb([(x / 4) as u8, (y / 3) as u8, (at * 6) as u8]))
+                .save(small.join(format!("Picture {at}.png")))
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+        }
+        for at in 0..3000 {
+            std::fs::write(large.join(format!("Report {at}.txt")), "")?;
+        }
+        // The window answers this often. A long gap is what a person feels as a hang.
+        let longest = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watch = {
+            let (longest, ended, ui) = (longest.clone(), ended.clone(), self.ui.clone());
+            tokio::spawn(async move {
+                while !ended.load(std::sync::atomic::Ordering::Relaxed) {
+                    let asked = Instant::now();
+                    if on_ui(&ui, |_| ()).await.is_err() {
+                        break;
+                    }
+                    longest.fetch_max(asked.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+        };
+        let tabs = on_ui(self.ui, |ui| ui.get_tabs().row_count()).await?;
+        let mut sizes = Vec::new();
+        for round in 0..60 {
+            self.go(small.clone()).await?;
+            on_ui(self.ui, move |ui| {
+                ui.invoke_change_view(0, [0, 1, 4][round % 3]);
+                ui.set_dark(round % 2 == 0);
+            })
+            .await?;
+            ui_wait(self.ui, "the pictures", |ui| ui.get_first().rows.row_count() == 40).await.map_err(|error| failure(&format!("Round {round}: {error}")))?;
+            self.pick("Picture 3.png").await?;
+            on_ui(self.ui, |ui| {
+                ui.invoke_new_tab();
+                ui.global::<SettingsDesk>().invoke_show();
+            })
+            .await?;
+            self.go(large.clone()).await?;
+            on_ui(self.ui, |ui| {
+                ui.global::<SettingsDesk>().set_open(false);
+                command(&ui, "Properties");
+            })
+            .await?;
+            sleep(Duration::from_millis(60)).await;
+            on_ui(self.ui, |ui| ui.invoke_close_tab(ui.get_active_tab())).await?;
+            sleep(Duration::from_millis(40)).await;
+            if round % 10 == 9 {
+                sleep(Duration::from_millis(500)).await;
+                sizes.push(super::folder_views::private_bytes().unwrap_or_default() / (1 << 20));
+            }
+        }
+        ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = watch.await;
+        let stall = longest.load(std::sync::atomic::Ordering::Relaxed);
+        println!("DBG long session: memory {sizes:?} MB, longest wait {stall} ms");
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.invoke_change_view(0, 0);
+        })
+        .await?;
+        ensure(on_ui(self.ui, |ui| ui.get_tabs().row_count()).await? == tabs, "Tabs were left over")?;
+        // The first rounds fill the caches.
+        ensure(sizes[5] <= sizes[1] + 25, &format!("Memory keeps growing: {sizes:?}"))
     }
 
     async fn hard_places(&self) -> VelocityResult<()> {
@@ -1386,6 +1510,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(hints);
     stage!(icons);
     stage!(toolbar);
+    stage!(settings);
     stage!(archives);
     stage!(compressing);
     stage!(phones);
@@ -1393,6 +1518,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(found);
     stage!(hard_places);
     stage!(large_folder);
+    stage!(long_session);
     if only.contains("leave_session") {
         tour.leave_session().await?;
     }

@@ -55,6 +55,7 @@ mod queue;
 mod recycle_bin;
 mod rename_batch;
 mod search_menu;
+pub(crate) use drag::data_object;
 pub(crate) use places::home_folder;
 mod resume;
 mod sessions;
@@ -189,6 +190,7 @@ impl Browser {
         browser.wire_dialogs(ui);
         browser.wire_packing(ui);
         crate::explorer_menu::wire(ui);
+        crate::options::wire(ui);
         browser.wire_drag(ui);
         browser.wire_archives(ui);
         browser.wire_phones(ui);
@@ -1096,6 +1098,10 @@ impl Browser {
                 Action::Places => ui.invoke_toggle_places(),
                 Action::Toolbar => ui.global::<crate::BarDesk>().invoke_customize(),
                 Action::ExplorerMenu => ui.global::<crate::ExplorerMenu>().invoke_show(),
+                Action::Settings => ui.global::<crate::SettingsDesk>().invoke_show(),
+                Action::NewTextFile => self.new_text_file(ui),
+                Action::Properties => self.show_properties(ui),
+                Action::OpenWith => self.open_with(ui, self.real_files()),
                 // The closing command list gives the focus back to the files first.
                 Action::Address | Action::Filter => {
                     let weak = ui.as_weak();
@@ -1565,9 +1571,11 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         } else {
             ""
         };
+        // A plain folder needs no name for what is counted.
+        let scope = if matches!(visit.location, Location::Folder { .. }) && !visit.recursive { String::new() } else { format!("{scope} · ") };
         let hidden = if pane.hidden > 0 { format!(" · {} hidden", pane.hidden) } else { String::new() };
         format!(
-            "{scope} · {}{hidden}{partial}{selection}",
+            "{scope}{}{hidden}{partial}{selection}",
             crate::plural(count, "item")
         )
     };
