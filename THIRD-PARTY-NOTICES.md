@@ -13,6 +13,17 @@ These Uiverse components informed the native Slint controls.
 
 - [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) · Copyright (c) 2022 staoxiao
 
+## Archive formats
+
+These Rust libraries read and write archives.
+
+- [rars](https://github.com/bitplane/rars), [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust) and [lzma-rust2](https://github.com/hasenbanck/lzma-rust2) · [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- [zip](https://github.com/zip-rs/zip2) and [deflate64](https://github.com/anatawa12/deflate64-rs) · MIT
+- [flate2](https://github.com/rust-lang/flate2-rs), [bzip2](https://github.com/trifectatechfoundation/bzip2-rs), [crc32fast](https://github.com/srijs/rust-crc32fast) and the [RustCrypto](https://github.com/RustCrypto) libraries · MIT or Apache License 2.0
+- [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) · Zlib
+- [libbz2-rs-sys](https://github.com/trifectatechfoundation/libbzip2-rs) · bzip2 license
+- [ppmd-rust](https://github.com/hasenbanck/ppmd-rust) · CC0 1.0 or MIT-0
+
 ## MIT license
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
