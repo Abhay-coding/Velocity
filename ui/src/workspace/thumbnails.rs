@@ -11,7 +11,10 @@ use std::{
 use slint::{ComponentHandle, Image, Model, SharedPixelBuffer, SharedString};
 use tokio::{runtime::Handle, sync::Semaphore};
 
-use crate::WorkspaceWindow;
+use crate::{
+    preview::shell_picture::{self, has_icon},
+    WorkspaceWindow,
+};
 
 /// Pictures kept for each pane. Scrolling back loads the ones that left again.
 const MOST_BYTES: usize = 48 * 1024 * 1024;
@@ -123,6 +126,8 @@ impl Thumbnails {
                         }
                         let (index, image) = (*index, if crate::phones::is_phone(path) {
                             crate::phones::thumbnail(path, &token).and_then(|picture| crate::preview::small_picture(&picture, edge))
+                        } else if has_icon(path) {
+                            shell_picture::icon(path, edge)
                         } else {
                             crate::preview::load_thumbnail(path, limit, edge, &token)
                         });
@@ -149,7 +154,7 @@ fn show(
 ) {
     let pane = if slot == 0 { ui.get_first() } else { ui.get_second() };
     let held = &mut held.lock().unwrap()[slot];
-    if pane.revision != *revision || held.revision != *revision || !matches!(pane.view.mode, 1 | 4) {
+    if pane.revision != *revision || held.revision != *revision || index >= pane.thumbnails.row_count() {
         return;
     }
     held.rows.insert(index, (image.as_ref().map_or(0, |image| image.as_raw().len()), edge));

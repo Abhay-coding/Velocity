@@ -56,7 +56,7 @@ export component Glyph inherits Path {
 }
 
 // What the button under the pointer does, and where that button is in the window.
-global Hint {
+export global Hint {
     in-out property <string> text;
     in-out property <string> key;
     in-out property <length> x;
@@ -111,8 +111,9 @@ export component Button inherits Rectangle {
     in property <bool> align-left;
     in property <bool> align-right;
     in property <string> glyph;
-    // Optional closed shape behind the glyph, filled with a hint of its color.
-    in property <string> glyph-body;
+    // A colored picture in place of the glyph. High contrast keeps the glyph.
+    in property <image> art;
+    in property <color> art-color: transparent;
     in property <length> glyph-offset;
     in property <color> glyph-color: Theme.icon;
     in property <bool> hide-caption;
@@ -152,12 +153,14 @@ export component Button inherits Rectangle {
     property <length> glyph-x: hide-caption ? (self.width - 16px) / 2 : 8px;
     // Whole screen pixels keep the lines crisp at 125% and 150% scaling.
     property <length> glyph-y: round((self.height - 16px) / 2 / 1phx) * 1phx + glyph-offset;
-    property <color> glyph-tint: !enabled || active || primary || (highlighted && glyph-body == "") ? label-color : glyph-color;
-    if glyph-body != "" && !Theme.high-contrast: Glyph {
-        x: root.glyph-x; y: root.glyph-y;
-        commands: root.glyph-body; stroke: transparent; fill: root.glyph-tint.with-alpha(0.2);
+    property <color> glyph-tint: !enabled || active || primary || highlighted ? label-color : glyph-color;
+    property <bool> pictured: art.width > 0 && !Theme.high-contrast;
+    if pictured: Image {
+        width: round(18px / 1phx) * 1phx; height: self.width;
+        x: round((root.glyph-x - 1px) / 1phx) * 1phx; y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        source: root.art; colorize: root.art-color; opacity: root.enabled ? 1 : 0.4;
     }
-    if glyph != "": Glyph {
+    if glyph != "" && !pictured: Glyph {
         x: root.glyph-x; y: root.glyph-y;
         commands: root.glyph; tint: root.glyph-tint;
     }
@@ -259,7 +262,7 @@ export component ShortcutKey inherits Rectangle {
     }
 }
 
-export component EntryIcon inherits Path {
+component EntryLines inherits Path {
     in property <bool> folder;
     in property <string> category;
     in property <bool> selected;
@@ -267,7 +270,7 @@ export component EntryIcon inherits Path {
         Theme.high-contrast ? Theme.icon :
         category == "pdf" ? Theme.danger : category == "sheet" ? Theme.picture :
         category == "document" ? Theme.document :
-        category == "phone" ? Theme.icon : folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
+        category == "phone" ? Theme.icon : folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" || category == "audio" ? Theme.media : Theme.icon;
     width: 18px;
     height: 18px;
     stroke: tint; stroke-width: 1.4px;
@@ -279,6 +282,36 @@ export component EntryIcon inherits Path {
         : folder
         ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
         : category == "image" ? "M 3 3 H 17 V 17 H 3 Z M 3 14 L 7 10 L 10 13 L 13 9 L 17 13 M 7 7 H 9"
-        : category == "media" ? "M 3 3 H 17 V 17 H 3 Z M 8 6.5 L 13 10 L 8 13.5 Z"
+        : category == "media" || category == "audio" ? "M 3 3 H 17 V 17 H 3 Z M 8 6.5 L 13 10 L 8 13.5 Z"
         : "M 5 2 H 12 L 16 6 V 17 Q 16 18 15 18 H 5 Q 4 18 4 17 V 3 Q 4 2 5 2 Z M 11 2 V 7 H 16 M 7 11 H 13 M 7 14 H 12";
+}
+
+export component EntryIcon inherits Rectangle {
+    in property <bool> folder;
+    in property <string> category;
+    in property <bool> selected;
+    width: round(18px / 1phx) * 1phx;
+    height: self.width;
+    accessible-role: none;
+    if !Theme.high-contrast: Image {
+        width: parent.width; height: parent.height;
+        source: category == "phone" ? @image-url("../assets/icons/phone.svg") :
+            category == "drive" ? @image-url("../assets/icons/drive.svg") :
+            category == "usb" ? @image-url("../assets/icons/usb.svg") :
+            folder ? @image-url("../assets/icons/folder.svg") :
+            category == "pdf" ? @image-url("../assets/icons/pdf.svg") :
+            category == "document" ? @image-url("../assets/icons/document.svg") :
+            category == "sheet" ? @image-url("../assets/icons/sheet.svg") :
+            category == "slides" ? @image-url("../assets/icons/slides.svg") :
+            category == "code" ? @image-url("../assets/icons/code.svg") :
+            category == "archive" ? @image-url("../assets/icons/archive.svg") :
+            category == "app" ? @image-url("../assets/icons/app.svg") :
+            category == "image" ? @image-url("../assets/icons/pictures.svg") :
+            category == "media" ? @image-url("../assets/icons/videos.svg") :
+            category == "audio" ? @image-url("../assets/icons/music.svg") : @image-url("../assets/icons/file.svg");
+    }
+    if Theme.high-contrast: EntryLines {
+        width: parent.width; height: parent.height;
+        folder: root.folder; category: root.category; selected: root.selected;
+    }
 }

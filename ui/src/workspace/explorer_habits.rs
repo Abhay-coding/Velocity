@@ -531,6 +531,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
 
     archives_feel_like_folders(&desk, &browser, root.path());
     hidden_items_come_and_go(&desk, &browser, root.path());
+    icons_look_like_explorer(&desk, root.path());
     phones_feel_like_folders(&desk, &browser, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
 }
@@ -821,6 +822,46 @@ fn hidden_items_come_and_go(desk: &Desk, browser: &Browser, root: &Path) {
     std::fs::write(folder.join("Secret folder/inside.txt"), "x").unwrap();
     desk.ui.invoke_enter_address(folder.join("Secret folder").to_string_lossy().as_ref().into());
     desk.until("the hidden folder", |_| names() == ["inside.txt"]);
+}
+
+fn icons_look_like_explorer(desk: &Desk, root: &Path) {
+    let folder = root.join("With a shortcut");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("notes.txt"), "notes").unwrap();
+    let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/notepad.exe");
+    crate::preview::shell_picture::make_shortcut(&folder.join("My editor.lnk"), &notepad, None);
+    desk.ui.invoke_enter_address(folder.to_string_lossy().as_ref().into());
+    let pictures = |ui: &WorkspaceWindow| -> Vec<(String, u32)> {
+        let pane = ui.get_first();
+        pane.rows.iter().zip(pane.thumbnails.iter()).map(|(row, picture)| (row.name.to_string(), picture.size().width)).collect()
+    };
+    let shown = |ui: &WorkspaceWindow| {
+        let pictures = pictures(ui);
+        pictures.len() == 2 && pictures.iter().all(|(name, width)| (name == "My editor") == (*width > 0))
+    };
+    desk.until("the icon of the app in the list", |ui| shown(ui));
+    assert!(desk.ui.get_first().rows.iter().any(|row| row.name == "My editor" && row.kind == "Shortcut"));
+    let small = pictures(&desk.ui).iter().map(|(_, width)| *width).max().unwrap();
+    for (key, mode, tile) in [("!", 4, 272), ("@", 4, 176), ("#", 1, 176), ("%", 2, 176), ("1", 4, 272), ("^", 0, 272)] {
+        desk.press(&[Key::Control, Key::Shift], key);
+        desk.until("the view for the key", |ui| {
+            let pane = ui.get_first();
+            pane.view.mode == mode && pane.view.tile == tile && !pane.loading && shown(ui)
+        });
+        if mode == 4 {
+            desk.until("a larger icon", |ui| pictures(ui).iter().any(|(_, width)| *width > small));
+        }
+    }
+    let note = desk.ui.get_first().rows.iter().position(|row| row.name == "notes.txt").unwrap();
+    desk.ui.invoke_select_row(note as i32);
+    desk.until("the size of the selection", |ui| ui.get_first().status.ends_with("Selected notes.txt · 5 B"));
+
+    desk.ui.invoke_enter_address("This PC".into());
+    desk.until("the drives with their free space", |ui| {
+        let pane = ui.get_first();
+        let filled = pane.rows.iter().any(|row| row.used > 0. && row.used <= 1. && row.category == "drive" && row.parent.contains(" free of "));
+        pane.computer && filled
+    });
 }
 
 fn phones_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {

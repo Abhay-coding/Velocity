@@ -1,4 +1,4 @@
-import { Theme, Glyph } from "theme.slint";
+import { Theme, Glyph, Hint } from "theme.slint";
 
 export enum FileCommand { cut, copy, paste, rename, delete, undo, redo, select-all, new-folder }
 export struct ExplorerCommand { label: string, shortcut: string, icon: string, enabled: bool, line: bool, gaps: int }
@@ -156,16 +156,25 @@ export component FileMenu inherits FocusScope {
                     horizontal-alignment: tool ? center : left; vertical-alignment: center;
                 }
                 hint := Text {
-                    text: converting ? "" : item.shortcut; width: self.preferred-width; x: parent.width - self.width - 10px;
+                    text: converting || tool ? "" : item.shortcut; width: self.preferred-width; x: parent.width - self.width - 10px;
                     color: cursor == i ? Theme.selection-ink : Theme.muted; font-size: 11px * Theme.text-scale;
                 }
                 TouchArea {
                     mouse-cursor: item.enabled ? MouseCursor.pointer : MouseCursor.default;
                     // moved only reports drags. Entering an item and moving within it both count as hovering.
-                    changed has-hover => { if self.has-hover { root.cursor = i; } }
+                    changed has-hover => {
+                        if self.has-hover { root.cursor = i; }
+                        // The icons on top have no room for their keys.
+                        if !tool || item.shortcut == "" { return; }
+                        if self.has-hover {
+                            Hint.x = self.absolute-position.x; Hint.y = self.absolute-position.y;
+                            Hint.width = self.width; Hint.height = self.height;
+                            Hint.key = item.shortcut; Hint.text = item.label;
+                        } else if Hint.x == self.absolute-position.x { Hint.text = ""; }
+                    }
                     pointer-event(event) => { if event.kind == PointerEventKind.move { root.cursor = i; } }
                     changed pressed => { root.held = self.pressed; }
-                    clicked => { if item.enabled { choose(i); } }
+                    clicked => { Hint.text = ""; if item.enabled { choose(i); } }
                 }
             }
         }

@@ -308,6 +308,8 @@ struct SearchResultItem {
     category: string,
 }
 
+struct ResultIcon { path: string, picture: image }
+
 struct FolderItem {
     path: string,
     status: string,
@@ -817,6 +819,9 @@ export component SearchBar inherits VelocityWindow {
     callback open-when-ready(bool);
     callback next-page-requested();
     callback details-requested(int);
+    // Ids of results are their places in this list.
+    in property <[ResultIcon]> result-icons;
+    callback result-icon-wanted(int);
     callback preview-requested(string);
     callback preview-opening(string);
     callback retry-requested();
@@ -1643,7 +1648,16 @@ export component SearchBar inherits VelocityWindow {
                                 padding-left: 14px; padding-right: 14px; spacing: 10px;
                                 Rectangle {
                                     width: 18px;
-                                    if !marked: EntryIcon {
+                                    property <string> wanted: item.category == "app" && !item.archived ? item.path : "";
+                                    property <ResultIcon> own: wanted != "" && item.id < root.result-icons.length ? root.result-icons[item.id] : { path: "" };
+                                    property <bool> has-own: own.picture.width > 0 && own.path == wanted;
+                                    init => { if wanted != "" { root.result-icon-wanted(item.id); } }
+                                    changed wanted => { if wanted != "" { root.result-icon-wanted(item.id); } }
+                                    if !marked && has-own: Image {
+                                        width: round(18px / 1phx) * 1phx; height: self.width; y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
+                                        source: own.picture; image-fit: contain;
+                                    }
+                                    if !marked && !has-own: EntryIcon {
                                         y: round((parent.height - self.height) / 2 / 1phx) * 1phx; folder: item.is_directory; category: item.category;
                                         selected: root.selected == index;
                                     }

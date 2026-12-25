@@ -64,7 +64,7 @@ Choose **Enable launcher** on the blank search screen, then use `>` before an ap
 > [!TIP]
 > When several files share a name, the location column shows the shortest paths that distinguish the visible results. Press <kbd>Ctrl</kbd> + <kbd>L</kbd>, then <kbd>Ctrl</kbd> + <kbd>C</kbd>, to copy the selected item’s full path.
 
-Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space</kbd> to preview the selected item. Use ↑ and ↓ in the preview to compare results, <kbd>Enter</kbd> to open the current item, or <kbd>Esc</kbd> to return to the selected row. Velocity previews local text, PNG, JPEG, BMP, and WebP files, lists the first 32 entries in ZIP archives up to 8 MiB, and shows the first frame of Motion JPEG AVI videos up to 24 MiB. Other items show available details. In the wide layout, choose **Show preview here** to preview beside the results.
+Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space</kbd> to preview the selected item. Use ↑ and ↓ in the preview to compare results, <kbd>Enter</kbd> to open the current item, or <kbd>Esc</kbd> to return to the selected row. Velocity previews local text, PNG, JPEG, BMP, and WebP files, lists the first 32 entries in ZIP archives up to 8 MiB, and shows the first frame of Motion JPEG AVI videos up to 24 MiB. Other items show available details. Apps and shortcuts in the results show their own icon. In the wide layout, choose **Show preview here** to preview beside the results.
 
 <details>
 <summary><strong>More shortcuts and the compact layout</strong></summary>
@@ -215,7 +215,7 @@ Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use C
 
 ### Folder views and places
 
-Use **View** to switch between Details, List, Grid, Thumbnails, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. Grid loads supported local image thumbnails as they come into view and keeps an icon for offline files. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
+Use **View** to switch between Extra large, Large and Medium icons, List, Details, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. The icon views load thumbnails as they come into view. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
 
 The **Places** sidebar brings together Home, Downloads, your favorites, your tags, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
 

@@ -11,12 +11,12 @@ import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
 
 export struct WorkspaceTab { id: int, name: string, address: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, dim: bool, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
 export struct WorkspacePlace { name: string, glyph: string, address: string, color: int }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
 export struct WorkspacePane {
-    location: string, title: string, scope: string, query: string, status: string, problem: string,
+    location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
     indexed: bool, computer: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
     siblings: [WorkspaceRow],
@@ -34,8 +34,8 @@ component PlaceButton inherits Button {
         x: 0px; y: round((parent.height - self.height) / 2 / 1phx) * 1phx; width: 3px; height: 16px;
         border-radius: 1.5px; background: Theme.accent;
     }
-    // The closed shape gets a soft fill. The detail lines go on top.
-    glyph-body: kind == "home" ? "M 2.5 7 L 8 2 L 13.5 7 V 13 Q 13.5 14 12.5 14 H 3.5 Q 2.5 14 2.5 13 Z" :
+    // The lines are only drawn in high contrast.
+    property <string> body: kind == "home" ? "M 2.5 7 L 8 2 L 13.5 7 V 13 Q 13.5 14 12.5 14 H 3.5 Q 2.5 14 2.5 13 Z" :
         kind == "user" ? "M 11 4.8 A 3 3 0 1 1 5 4.8 A 3 3 0 1 1 11 4.8 Z M 2.5 14 C 2.5 8.9 13.5 8.9 13.5 14 Z" :
         kind == "desktop" ? "M 2.5 2.5 H 13.5 Q 14.5 2.5 14.5 3.5 V 10 Q 14.5 11 13.5 11 H 2.5 Q 1.5 11 1.5 10 V 3.5 Q 1.5 2.5 2.5 2.5 Z" :
         kind == "computer" ? "M 4 3 H 12 Q 13 3 13 4 V 10.5 H 3 V 4 Q 3 3 4 3 Z" :
@@ -70,14 +70,30 @@ component PlaceButton inherits Button {
         kind == "trash" ? "M 2 4.4 H 14 M 5.8 4.4 V 2.8 Q 5.8 1.8 6.8 1.8 H 9.2 Q 10.2 1.8 10.2 2.8 V 4.4 M 6.8 7.2 V 11.4 M 9.2 7.2 V 11.4" :
         kind == "tag" ? "M 5.2 5 V 5.4" :
         kind == "pin" ? "M 4 2 H 12 L 10 7 L 13 10 H 3 L 6 7 Z M 8 10 V 15" :
-        self.glyph-body != "" ? "" :
+        body != "" ? "" :
         "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
-    glyph: self.glyph-body + " " + detail;
-    // The same colors as the file icons in the lists. Windows places stay neutral.
-    glyph-color: kind == "tag" ? Theme.tag(hue) : kind == "document" || kind == "desktop" || kind == "cloud" || kind == "phone" ? Theme.document :
-        kind == "picture" || kind == "gallery" || kind == "download" ? Theme.picture :
-        kind == "music" || kind == "video" ? Theme.media :
-        kind == "library" ? Theme.folder : Theme.icon;
+    glyph: body + " " + detail;
+    art: kind == "home" ? @image-url("../assets/icons/home.svg") :
+        kind == "user" ? @image-url("../assets/icons/user.svg") :
+        kind == "desktop" ? @image-url("../assets/icons/desktop.svg") :
+        kind == "computer" ? @image-url("../assets/icons/computer.svg") :
+        kind == "phone" ? @image-url("../assets/icons/phone.svg") :
+        kind == "drive" ? @image-url("../assets/icons/drive.svg") :
+        kind == "usb" ? @image-url("../assets/icons/usb.svg") :
+        kind == "download" ? @image-url("../assets/icons/download.svg") :
+        kind == "document" ? @image-url("../assets/icons/documents.svg") :
+        kind == "picture" ? @image-url("../assets/icons/pictures.svg") :
+        kind == "gallery" ? @image-url("../assets/icons/gallery.svg") :
+        kind == "music" ? @image-url("../assets/icons/music.svg") :
+        kind == "video" ? @image-url("../assets/icons/videos.svg") :
+        kind == "cloud" ? @image-url("../assets/icons/cloud.svg") :
+        kind == "network" ? @image-url("../assets/icons/network.svg") :
+        kind == "library" ? @image-url("../assets/icons/library.svg") :
+        kind == "tag" ? @image-url("../assets/icons/tag.svg") :
+        kind == "trash" ? @image-url("../assets/icons/trash.svg") :
+        kind == "pin" ? @image-url("../assets/icons/folder.svg") :
+        @image-url("../assets/icons/settings.svg");
+    art-color: kind == "tag" ? Theme.tag(hue) : transparent;
 }
 
 component BarDivider inherits Rectangle {
@@ -121,6 +137,15 @@ export component MenuButton inherits Button {
     horizontal-stretch: 1;
 }
 
+// How full a drive is.
+component Fullness inherits Rectangle {
+    in property <float> used;
+    height: 6px; border-radius: 3px; clip: true;
+    background: Theme.high-contrast ? transparent : Theme.line; border-width: Theme.high-contrast ? 1px : 0px; border-color: Theme.line;
+    accessible-role: progress-indicator; accessible-label: "Space used"; accessible-value: round(used * 100) + " %";
+    Rectangle { x: 0px; width: parent.width * used; border-radius: 3px; background: used > 0.9 ? Theme.danger : Theme.document; }
+}
+
 component PanePanel inherits Rectangle {
     in property <WorkspacePane> pane;
     in property <int> slot;
@@ -142,11 +167,11 @@ component PanePanel inherits Rectangle {
         return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
     }
     // Whole screen pixels, so every row and icon looks equally sharp.
-    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.indexed || pane.bin || pane.title != "" || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
+    property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.computer ? 44px : pane.indexed || pane.bin || pane.title != "" || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
     property <bool> tiled: pane.view.mode == 1 || pane.view.mode == 4;
     property <bool> pictures: pane.view.mode == 4;
     property <length> tile-width: (pictures ? max(96, pane.view.tile) * 1px : 128px) * Theme.text-scale;
-    property <length> tile-height: round((pictures ? tile-width * 0.8 + 34px * Theme.text-scale : 120px * Theme.text-scale) / 1phx) * 1phx;
+    property <length> tile-height: round((pictures ? tile-width * 0.8 : 86px * Theme.text-scale) / 1phx) * 1phx + round(52px * Theme.text-scale / 1phx) * 1phx;
     property <int> tile-columns: max(1, floor((root.width - 12px) / tile-width));
     property <int> tile-size: pane.view.tile;
     changed tile-size => { if pictures { request-visible-thumbs(); } }
@@ -161,12 +186,20 @@ component PanePanel inherits Rectangle {
     property <int> thumb-start: max(0, floor(-tiles.content-y / tile-height)) * tile-columns;
     property <int> thumb-end: min(pane.rows.length, ceil((-tiles.content-y + tiles.visible-height) / tile-height) * tile-columns);
     property <string> thumb-revision: pane.revision;
+    // Date headings make this start a little early, which does no harm.
+    property <length> headings: pane.rows.length == 0 ? 0px : pane.rows[pane.rows.length - 1].date-sections * section-height;
+    property <int> list-start: max(0, floor((-entries.content-y - headings) / row-height));
+    property <int> list-end: min(pane.rows.length, ceil((-entries.content-y + entries.visible-height) / row-height));
     property <bool> grid-shown: grid-container.visible;
+    property <bool> list-shown: root.shown && !tiled;
+    changed list-start => { if list-shown { request-visible-thumbs(); } }
+    changed list-end => { if list-shown { request-visible-thumbs(); } }
+    changed list-shown => { request-visible-thumbs(); }
     changed thumb-start => { request-visible-thumbs(); }
     changed thumb-end => { request-visible-thumbs(); }
     changed thumb-revision => { request-visible-thumbs(); }
     changed grid-shown => { request-visible-thumbs(); }
-    function request-visible-thumbs() { thumbnails(grid-shown ? thumb-start : 0, grid-shown ? thumb-end : 0); }
+    function request-visible-thumbs() { thumbnails(grid-shown ? thumb-start : list-shown ? list-start : 0, grid-shown ? thumb-end : list-shown ? list-end : 0); }
     property <bool> show-size: pane.view.size && root.width >= 245px;
     property <bool> show-packed: pane.archive.shown && root.width >= 345px;
     property <bool> show-saved: pane.archive.shown && root.width >= 425px;
@@ -463,8 +496,14 @@ component PanePanel inherits Rectangle {
                         padding-left: 10px; padding-right: 13px; spacing: 10px;
                         Rectangle {
                             width: 18px;
-                            if !item.marked: EntryIcon {
-                                width: 17px; height: 17px; x: 0px; y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
+                            property <image> none;
+                            property <image> own: index < pane.thumbnails.length ? pane.thumbnails[index] : none;
+                            if !item.marked && own.width > 0: Image {
+                                width: round(18px / 1phx) * 1phx; height: self.width; x: 0px; y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
+                                source: own; image-fit: contain; opacity: item.dim ? 0.5 : 1;
+                            }
+                            if !item.marked && own.width == 0: EntryIcon {
+                                x: 0px; y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
                                 folder: item.folder;
                                 category: item.category;
                                 opacity: item.dim ? 0.5 : 1;
@@ -485,6 +524,10 @@ component PanePanel inherits Rectangle {
                                 color: index == pane.selected ? Theme.selection-ink : Theme.muted;
                                 font-size: 10px * Theme.text-scale; overflow: elide;
                             }
+                        }
+                        if item.used > 0 && entries.width > 420px: VerticalLayout {
+                            horizontal-stretch: 0; alignment: center;
+                            Fullness { width: 150px; used: item.used; }
                         }
                         if item.tags > 0: HorizontalLayout {
                             horizontal-stretch: 0; spacing: 6px;
@@ -552,8 +595,10 @@ component PanePanel inherits Rectangle {
                                         vertical-stretch: 1;
                                         if thumbnail.width > 0: Image {
                                             // Small pictures keep their own size instead of being blown up.
-                                            width: min(parent.width, thumbnail.width * 1phx); height: min(parent.height, thumbnail.height * 1phx);
-                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            property <float> fit: min(1, min(parent.width / (thumbnail.width * 1phx), parent.height / (thumbnail.height * 1phx)));
+                                            width: thumbnail.width * 1phx * fit; height: thumbnail.height * 1phx * fit;
+                                            // Pictures of any shape stand on one line, right above their names.
+                                            x: round((parent.width - self.width) / 2 / 1phx) * 1phx; y: parent.height - self.height;
                                             source: thumbnail; image-fit: contain; opacity: item.dim ? 0.5 : 1;
                                         }
                                         if thumbnail.width > 0 && item.marked: Rectangle {
@@ -572,13 +617,18 @@ component PanePanel inherits Rectangle {
                                             tile-dots := Dots { x: 4px; y: 3px; width: self.preferred-width; height: 9px; colors: item.tags; }
                                         }
                                         if thumbnail.width == 0 && !item.marked: EntryIcon {
-                                            width: pictures ? clamp(tile-width * 0.3, 30px, 72px) : 28px; height: self.width; folder: item.folder; category: item.category; opacity: item.dim ? 0.5 : 1;
+                                            width: round((pictures ? clamp(tile-width * 0.6, 56px, 168px) : 64px) / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; opacity: item.dim ? 0.5 : 1;
                                             selected: row-index == pane.selected;
-                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            x: round((parent.width - self.width) / 2 / 1phx) * 1phx; y: round((parent.height - self.height) * 0.7 / 1phx) * 1phx;
                                         }
                                     }
-                                    Text { text: item.name; opacity: item.dim ? 0.62 : 1; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
-                                    if item.group != "": Text { text: item.group; color: Theme.muted; font-size: 10px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
+                                    Text {
+                                        height: (item.group != "" || item.used > 0 ? 17px : 34px) * Theme.text-scale; text: item.name; opacity: item.dim ? 0.62 : 1; color: Theme.ink;
+                                        font-size: 12px * Theme.text-scale; wrap: word-wrap; overflow: elide; horizontal-alignment: center; vertical-alignment: top;
+                                    }
+                                    if item.used > 0: Text { text: item.parent; color: Theme.muted; font-size: 10px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
+                                    if item.used > 0: Fullness { used: item.used; }
+                                    if item.group != "" && item.used == 0: Text { text: item.group; color: Theme.muted; font-size: 10px * Theme.text-scale; overflow: elide; horizontal-alignment: center; }
                                 }
                                 property <bool> ctrl;
                                 property <bool> shift;
@@ -610,6 +660,24 @@ component PanePanel inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+            if root.shown && pane.rows.length == 0 && !pane.loading && pane.problem == "" && pane.archive.lock == 0 && !(pane.indexed && pane.query == ""): VerticalLayout {
+                y: max(0px, (parent.height - self.preferred-height) * 0.4); height: self.preferred-height; width: parent.width; spacing: 6px;
+                property <bool> plain: !pane.computer && !pane.bin && !pane.archive.shown && !pane.phone.shown && pane.title == "" && !pane.indexed;
+                HorizontalLayout {
+                    alignment: center;
+                    EntryIcon { width: round(56px / 1phx) * 1phx; folder: true; opacity: 0.45; }
+                }
+                Text {
+                    text: pane.query != "" ? "Nothing here matches “" + pane.query + "”" : pane.bin ? "The Recycle Bin is empty" : pane.title != "" ? "Nothing has this tag yet" : "This folder is empty";
+                    color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; horizontal-alignment: center; overflow: elide;
+                }
+                Text {
+                    text: pane.query != "" ? "Try fewer letters, or clear the filter" :
+                        pane.hidden > 0 ? pane.hidden + (pane.hidden == 1 ? " item is hidden. " : " items are hidden. ") + (BarDesk.hidden-key == "" ? "The View menu can show hidden items" : BarDesk.hidden-key + " shows hidden items") :
+                        plain ? "Drop files here to add them" : "";
+                    color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; overflow: elide;
                 }
             }
             // The empty space below the last item belongs to the folder itself.
@@ -813,6 +881,10 @@ export component WorkspaceShell inherits Rectangle {
     callback open-place(int);
     callback read-folders-again();
     callback change-view(int, int);
+    function show-as(mode: int, tile: int) {
+        if tile > 0 && current.view.tile != tile { change-view(6, tile); }
+        if current.view.mode != mode { change-view(0, mode); }
+    }
     callback open-sibling(int, int);
     callback request-thumbnails(int, int, int);
 
@@ -928,7 +1000,7 @@ export component WorkspaceShell inherits Rectangle {
                         Button {
                             text: tab.name; accessible-name: tab.address;
                             accessible-role: AccessibleRole.tab; accessible-item-selected: browsing && tab.id == active-tab;
-                            glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; glyph-color: Theme.folder;
+                            glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; art: @image-url("../assets/icons/folder.svg");
                             tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
                             horizontal-stretch: 1; active: browsing && tab.id == active-tab;
                             clicked => { close-menus(); activate-tab(tab.id); }
@@ -968,6 +1040,14 @@ export component WorkspaceShell inherits Rectangle {
                     return accept;
                 }
             }
+            // The same keys as in File Explorer. With Shift held, a digit arrives as its symbol.
+            if event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && !confirm-recycle {
+                if event.text == "1" || event.text == "!" { show-as(4, 272); return accept; }
+                if event.text == "2" || event.text == "@" || event.text == "\"" { show-as(4, 176); return accept; }
+                if event.text == "3" || event.text == "#" || event.text == "£" { show-as(1, 0); return accept; }
+                if event.text == "4" || event.text == "$" || event.text == "5" || event.text == "%" { show-as(2, 0); return accept; }
+                if event.text == "6" || event.text == "^" { show-as(0, 0); return accept; }
+            }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
             if event.text == Key.Escape && confirm-recycle { confirm-recycle = false; focus-list(); return accept; }
             if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
@@ -1003,7 +1083,7 @@ export component WorkspaceShell inherits Rectangle {
                                         Button {
                                             text: tab.name; accessible-name: tab.address;
                                             accessible-role: AccessibleRole.tab; accessible-item-selected: tab.id == active-tab;
-                                            glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z";
+                                            glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; art: @image-url("../assets/icons/folder.svg");
                                             tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
                                             horizontal-stretch: 1; active: tab.id == active-tab;
                                             clicked => { close-menus(); activate-tab(tab.id); }
@@ -1504,10 +1584,15 @@ export component WorkspaceShell inherits Rectangle {
                     VerticalLayout {
                         spacing: 3px; horizontal-stretch: 1;
                         Text { text: "Layout"; color: Theme.muted; font-size: 11px * Theme.text-scale; }
-                        for option in [{ name: "Details", mode: 0 }, { name: "List", mode: 2 }, { name: "Grid", mode: 1 }, { name: "Thumbnails", mode: 4 }, { name: "Columns", mode: 3 }]: MenuButton {
-                            text: option.name; filter: true; active: current.view.mode == option.mode;
-                            init => { if option.mode == current.view.mode { self.focus-button(); } }
-                            clicked => { change-view(0, option.mode); }
+                        for option in [
+                            { name: "Extra large icons", mode: 4, tile: 272, key: "Ctrl+Shift+1" }, { name: "Large icons", mode: 4, tile: 176, key: "Ctrl+Shift+2" },
+                            { name: "Medium icons", mode: 1, tile: 0, key: "Ctrl+Shift+3" }, { name: "List", mode: 2, tile: 0, key: "Ctrl+Shift+5" },
+                            { name: "Details", mode: 0, tile: 0, key: "Ctrl+Shift+6" }, { name: "Columns", mode: 3, tile: 0, key: "" },
+                        ]: MenuButton {
+                            text: option.name; tip: option.key == "" ? "" : option.name; tip-key: option.key; filter: true;
+                            active: current.view.mode == option.mode && (option.mode != 4 || (option.tile > 224) == (current.view.tile > 224));
+                            init => { if self.active { self.focus-button(); } }
+                            clicked => { show-as(option.mode, option.tile); }
                         }
                         MenuButton { text: "Group by type"; filter: true; active: current.view.grouped; clicked => { change-view(2, current.view.grouped ? 0 : 1); } }
                     }
@@ -1524,9 +1609,9 @@ export component WorkspaceShell inherits Rectangle {
                 if current.view.mode == 4: Rectangle { height: 1px; background: Theme.divider; }
                 if current.view.mode == 4: HorizontalLayout {
                     height: 32px * Theme.text-scale; padding-left: 9px; padding-right: 9px; spacing: 10px;
-                    Text { text: "Thumbnail size"; color: Theme.ink; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+                    Text { text: "Icon size"; color: Theme.ink; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
                     Slider {
-                        horizontal-stretch: 1; live: true; name: "Thumbnail size"; step: 0.1;
+                        horizontal-stretch: 1; live: true; name: "Icon size"; step: 0.1;
                         value: (current.view.tile - 96) / 224;
                         changed-to(value) => { change-view(6, round(96 + value * 224)); }
                     }

@@ -512,10 +512,15 @@ pub(crate) fn measure(paths: &[PathBuf], control: &TransferControl<'_>) -> Resul
 }
 
 pub(crate) fn free_space(folder: &Path) -> Option<u64> {
+    room(folder).map(|(free, _)| free)
+}
+
+/// Free and total bytes.
+pub(crate) fn room(folder: &Path) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let mut free = 0;
-    (unsafe { GetDiskFreeSpaceExW(wide(folder).as_ptr(), &mut free, null_mut(), null_mut()) } != 0)
-        .then_some(free)
+    let (mut free, mut total) = (0, 0);
+    (unsafe { GetDiskFreeSpaceExW(wide(folder).as_ptr(), &mut free, &mut total, null_mut()) } != 0)
+        .then_some((free, total))
 }
 
 fn drive_root(path: &Path) -> Option<&Path> {
@@ -1576,6 +1581,7 @@ impl OrganizePlan {
                         "pdf" | "docx" | "doc" | "pptx" | "xlsx" | "txt" | "md" | "csv" | "odt"
                     ),
                     "archive" => crate::archives::supports(&path),
+                    "media" => matches!(crate::file_icon_category(&path), "media" | "audio"),
                     _ => crate::file_icon_category(&path) == text,
                 },
                 3 | 4 => true,

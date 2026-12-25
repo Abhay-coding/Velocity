@@ -948,15 +948,22 @@ impl Browser {
         let Some(pane) = tab
             .panes
             .get(slot)
-            .filter(|pane| pane.layout.mode.tiled() && (slot == 0 || tab.split))
+            .filter(|_| slot == 0 || tab.split)
         else {
             return;
         };
         if pane_ui.revision != revision(pane) || (pane.loading() && pane.view().location.phone().is_some()) {
             return;
         }
-        let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
-        let edge = thumbnails::edge_for(width as f32 * ui.window().scale_factor() * ui.global::<Theme>().get_text_scale());
+        let tiled = pane.layout.mode.tiled();
+        let scale = ui.window().scale_factor();
+        let edge = if tiled {
+            let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
+            thumbnails::edge_for(width as f32 * scale * ui.global::<Theme>().get_text_scale())
+        } else {
+            // Lists only show the icons of apps and shortcuts.
+            (18. * scale).round() as u32
+        };
         let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge);
         // The next screen follows the visible one, so slow scrolling finds its pictures ready.
         let files = pane
@@ -966,7 +973,8 @@ impl Browser {
             .skip(first)
             .take((end - first) * 2)
             .filter(|(index, entry)| {
-                !entry.row.folder && (!entry.shell || crate::phones::is_phone(&entry.path)) && !ready.contains(index) && crate::preview::has_thumbnail(&entry.path)
+                !entry.row.folder && (!entry.shell || crate::phones::is_phone(&entry.path)) && !ready.contains(index)
+                    && (crate::preview::shell_picture::has_icon(&entry.path) || tiled && crate::preview::has_thumbnail(&entry.path))
             })
             .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
@@ -1541,10 +1549,15 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             .filter(|entry| visit.marks.contains(&entry.path))
             .count();
         let selection = if marked > 0 {
-            format!(" · {marked} selected")
+            // Folders are left out until their size is known.
+            let bytes: u64 = pane.entries.iter().filter(|entry| visit.marks.contains(&entry.path)).filter_map(|entry| entry.size).sum();
+            let size = if bytes > 0 { format!(" · {}", crate::format_bytes(bytes)) } else { String::new() };
+            format!(" · {marked} selected{size}")
         } else {
             selected.map_or_else(String::new, |index| {
-                format!(" · Selected {}", pane.entries[index].row.name)
+                let entry = &pane.entries[index];
+                let size = entry.size.map_or_else(String::new, |bytes| format!(" · {}", crate::format_bytes(bytes)));
+                format!(" · Selected {}{size}", entry.row.name)
             })
         };
         let partial = if pane.partial {
@@ -1559,9 +1572,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         )
     };
     let revision = revision(pane);
-    let images = if !pane.layout.mode.tiled() {
-        ModelRc::default()
-    } else if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
+    let images = if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
     {
         previous.thumbnails
     } else {
@@ -1581,6 +1592,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         scope: scope.into(),
         query: visit.query.as_str().into(),
         status: status.into(),
+        hidden: pane.hidden as i32,
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),

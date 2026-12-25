@@ -46,11 +46,26 @@ A phone sends one file at a time. Thumbnails and previews go between the files o
 
 ## Views
 
-**View** offers Details, List, Grid, Thumbnails and Columns. In Grid and Thumbnails, change the size with the slider in the same menu, or with **Ctrl** and **+** or **-**. Each pane remembers its own view.
+**View** offers the sizes File Explorer has, with the same keys. Each pane remembers its own view.
+
+| View | Keys |
+| --- | --- |
+| Extra large icons | **Ctrl+Shift+1** |
+| Large icons | **Ctrl+Shift+2** |
+| Medium icons | **Ctrl+Shift+3** |
+| List | **Ctrl+Shift+5** |
+| Details | **Ctrl+Shift+6** |
+| Columns | |
+
+Photos, videos, PDFs and other documents show a picture of themselves in the icon views. In the two larger ones, the slider in the same menu or **Ctrl** with the mouse wheel sets any size in between. Files that are only online show a picture when Windows already stored one. Velocity does not download them for it.
+
+Apps and shortcuts show their own icon in every view, and shortcuts go by their name without `.lnk`. Velocity does not load an icon that a shortcut keeps on another computer.
 
 In Details, **Folder sizes** fills the Size column for folders. Sizes are added up in the background without following links. A folder that could only be read in part is marked.
 
 A folder shows up to 100,000 items. The pane footer says so when a listing is incomplete.
+
+**This PC** shows how much space is free on each drive, with a bar that turns red when a drive is more than 90% full. Mapped network drives show no space, because asking one that is away can take a long time. Dates follow the short date and time format chosen in Windows. The line under the files shows the size of the selection. Folders in it are not counted until you calculate their size.
 
 ## Rename many files
 

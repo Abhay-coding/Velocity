@@ -661,6 +661,65 @@ impl Tour<'_> {
         on_ui(self.ui, |ui| ui.global::<BarDesk>().invoke_run("hidden_items".into())).await
     }
 
+    /// Every kind of file, in every size.
+    async fn icons(&self) -> VelocityResult<()> {
+        let folder = self.root.join("All kinds");
+        std::fs::create_dir_all(folder.join("Client work"))?;
+        for name in ["Budget.xlsx", "Contract.docx", "Launch plan.pptx", "Notes.txt", "Song.mp3", "main.rs", "Backup.zip", "Invoice.pdf", "Clip.mp4"] {
+            std::fs::write(folder.join(name), name)?;
+        }
+        for (at, (width, height)) in [(1600, 900), (500, 1100), (1200, 1200)].into_iter().enumerate() {
+            image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x * 200 / width) as u8, (y * 160 / height) as u8 + 60, 90 + at as u8 * 60]))
+                .save(folder.join(format!("Screenshot 2026-12-25 14573{at}.png")))
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+        }
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
+        for (name, app) in [("Notepad", "System32/notepad.exe"), ("Paint tools", "System32/mspaint.exe"), ("File Explorer", "explorer.exe"), ("Registry", "regedit.exe")] {
+            crate::preview::shell_picture::make_shortcut(&folder.join(format!("{name}.lnk")), &system.join(app), None);
+        }
+        self.go(folder).await?;
+        for (name, mode, tile) in [("details", 0, 0), ("medium", 1, 0), ("large", 4, 176), ("extra-large", 4, 272)] {
+            on_ui(self.ui, move |ui| {
+                if tile > 0 {
+                    ui.invoke_change_view(6, tile);
+                }
+                ui.invoke_change_view(0, mode);
+            })
+            .await?;
+            sleep(Duration::from_millis(1500)).await;
+            self.shot(&format!("icons-{name}")).await?;
+        }
+        on_ui(self.ui, |ui| ui.invoke_change_view(6, 176)).await?;
+        self.click(613., 119.).await?;
+        self.shot("icons-menu").await?;
+        self.click(613., 119.).await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        sleep(Duration::from_millis(500)).await;
+        self.shot("icons-light").await?;
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
+        for (name, mode) in [("this-pc", 0), ("this-pc-large", 4)] {
+            on_ui(self.ui, |ui| ui.invoke_enter_address("This PC".into())).await?;
+            on_ui(self.ui, move |ui| ui.invoke_change_view(0, mode)).await?;
+            ui_wait(self.ui, "the drives", |ui| ui.get_first().computer && ui.get_first().rows.iter().any(|row| row.used > 0.)).await?;
+            sleep(Duration::from_millis(500)).await;
+            self.shot(name).await?;
+        }
+        let empty = self.root.join("New project");
+        std::fs::create_dir_all(empty.join(".settings"))?;
+        crate::archives::unpack::hide(&empty.join(".settings"));
+        if on_ui(self.ui, |ui| ui.global::<BarDesk>().get_hidden_items()).await? {
+            on_ui(self.ui, |ui| command(&ui, "Show or hide hidden items")).await?;
+        }
+        self.go(empty).await?;
+        ui_wait(self.ui, "the empty folder", |ui| ui.get_first().rows.row_count() == 0 && ui.get_first().hidden == 1).await?;
+        self.shot("empty-folder").await?;
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.invoke_change_view(0, 0);
+        })
+        .await
+    }
+
     /// Resting the pointer on a button says what it does.
     async fn hints(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
@@ -794,6 +853,18 @@ impl Tour<'_> {
         zip.finish().map_err(|error| failure(&error.to_string()))?;
         std::fs::write(folder.join("Harbour tickets.txt"), "Pier 4")?;
         std::env::set_var("VELOCITY_ARCHIVE_FOLDER", &folder);
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
+        crate::preview::shell_picture::make_shortcut(&folder.join("Lighthouse editor.lnk"), &system.join("System32/notepad.exe"), None);
+        on_ui(self.ui, |ui| {
+            ui.invoke_show_home();
+            ui.invoke_restore_search("lighthouse".into(), 0);
+        })
+        .await?;
+        ui_wait(self.ui, "the icon of the app in the results", |ui| {
+            !ui.get_searching() && ui.get_search_results().row_count() == 1 && ui.get_result_icons().iter().any(|own| own.picture.size().width > 0)
+        })
+        .await?;
+        self.shot("found-app").await?;
         on_ui(self.ui, |ui| {
             ui.invoke_show_home();
             ui.invoke_restore_search("harbour".into(), 0);
@@ -1313,6 +1384,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(favorites);
     stage!(hidden_items);
     stage!(hints);
+    stage!(icons);
     stage!(toolbar);
     stage!(archives);
     stage!(compressing);

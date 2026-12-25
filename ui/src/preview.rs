@@ -29,6 +29,7 @@ use crate::{
     PreviewPage, PreviewRow, PreviewSpan, PreviewTable, PreviewView, SearchBar,
 };
 
+pub(crate) mod shell_picture;
 mod cache;
 mod code;
 mod document;
@@ -618,6 +619,9 @@ pub(crate) fn has_thumbnail(path: &Path) -> bool {
 
 /// Thumbnails skip the shared cache, so a folder of photos cannot push out open documents.
 pub(crate) fn load_thumbnail(path: &Path, max_bytes: u64, edge: u32, cancelled: &AtomicBool) -> Option<RgbaImage> {
+    if let Some(stored) = shell_picture::stored(path, edge) {
+        return Some(stored);
+    }
     if is_paged(&extension(path)) {
         if cancelled.load(Ordering::Acquire) || !can_read_local(path) {
             return None;

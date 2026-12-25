@@ -49,6 +49,7 @@ mod quick_look;
 mod project_search;
 mod query_help;
 mod quick_access;
+mod result_icons;
 mod shelf;
 mod window_placement;
 mod workspace;
@@ -113,7 +114,11 @@ fn file_icon_category(path: &Path) -> &'static str {
         Some("doc" | "docx" | "odt") => "document",
         Some("xlsx" | "xls" | "csv") => "sheet",
         Some("zip" | "rar" | "7z" | "gz" | "tar") => "archive",
-        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "mp4" | "mkv" | "mov" | "webm" | "avi") => "media",
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a") => "audio",
+        Some("mp4" | "mkv" | "mov" | "webm" | "avi") => "media",
+        Some("ppt" | "pptx" | "odp") => "slides",
+        Some("exe" | "msi" | "lnk" | "scr" | "appref-ms") => "app",
+        Some("html" | "css" | "js" | "ts" | "tsx" | "jsx" | "py" | "rs" | "c" | "h" | "cpp" | "cs" | "java" | "go" | "json" | "xml" | "toml" | "yaml" | "yml" | "sql" | "sh" | "ps1" | "bat" | "cmd") => "code",
         _ => "",
     }
 }
@@ -137,15 +142,80 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// The short date and time as chosen in Windows, like File Explorer shows them.
 fn format_timestamp(unix_secs: u64) -> String {
     use chrono::{DateTime, Local};
+    static PATTERN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        let ask = |what| {
+            let mut text = [0u16; 80];
+            let length = unsafe {
+                windows_sys::Win32::Globalization::GetLocaleInfoEx(std::ptr::null(), what, text.as_mut_ptr(), text.len() as i32)
+            };
+            String::from_utf16_lossy(&text[..(length.max(1) - 1) as usize])
+        };
+        use windows_sys::Win32::Globalization::{LOCALE_SSHORTDATE, LOCALE_SSHORTTIME};
+        date_pattern(&ask(LOCALE_SSHORTDATE))
+            .zip(date_pattern(&ask(LOCALE_SSHORTTIME)))
+            .map_or_else(|| "%Y-%m-%d %H:%M".into(), |(date, time)| format!("{date} {time}"))
+    });
     DateTime::from_timestamp(unix_secs as i64, 0)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+        .map(|dt| dt.with_timezone(&Local).format(pattern).to_string())
         .unwrap_or_default()
+}
+
+/// Turns a Windows pattern such as `dd-MM-yyyy` or `h:mm tt` into one for chrono.
+fn date_pattern(windows: &str) -> Option<String> {
+    let mut made = String::new();
+    let mut quoted = false;
+    let letters: Vec<char> = windows.chars().collect();
+    let mut at = 0;
+    while at < letters.len() {
+        let letter = letters[at];
+        let count = if letter == '\'' { 1 } else { letters[at..].iter().take_while(|next| **next == letter).count() };
+        at += count;
+        if letter == '\'' {
+            quoted = !quoted;
+            continue;
+        }
+        if quoted || !letter.is_ascii_alphabetic() {
+            made.extend(std::iter::repeat_n(if letter == '%' { "%%".to_owned() } else { letter.to_string() }, count));
+            continue;
+        }
+        made.push_str(match (letter, count) {
+            ('d', 1) => "%-d",
+            ('d', 2) => "%d",
+            ('d', 3) => "%a",
+            ('d', _) => "%A",
+            ('M', 1) => "%-m",
+            ('M', 2) => "%m",
+            ('M', 3) => "%b",
+            ('M', _) => "%B",
+            ('y', 1 | 2) => "%y",
+            ('y', _) => "%Y",
+            ('H', 1) => "%-H",
+            ('H', _) => "%H",
+            ('h', 1) => "%-I",
+            ('h', _) => "%I",
+            ('m', 1) => "%-M",
+            ('m', _) => "%M",
+            ('s', _) => "%S",
+            ('t', _) => "%p",
+            _ => return None,
+        });
+    }
+    (!made.is_empty()).then_some(made)
+}
+
+#[test]
+fn dates_follow_the_windows_pattern() {
+    let shown = |date: &str| date_pattern(date).unwrap();
+    assert_eq!(shown("dd-MM-yyyy"), "%d-%m-%Y");
+    assert_eq!(shown("M/d/yy"), "%-m/%-d/%y");
+    assert_eq!(shown("d 'de' MMM yyyy"), "%-d de %b %Y");
+    assert_eq!(shown("h:mm tt"), "%-I:%M %p");
+    assert!(date_pattern("").is_none() && date_pattern("gg yyyy").is_none());
+    assert!(!format_timestamp(1_700_000_000).contains('%') && format_timestamp(1_700_000_000).contains("23"));
 }
 
 fn depends_on_details(query: &SearchQuery) -> bool {
@@ -1500,6 +1570,11 @@ fn main() -> VelocityResult<()> {
     }
     let weak = ui.as_weak();
     let handle = runtime.handle().clone();
+    let icon_state = state.clone();
+    result_icons::wire(&ui, handle.clone(), move |id| {
+        let state = icon_state.lock().unwrap();
+        state.paths.get(id).filter(|path| !state.archives.contains_key(*path)).cloned()
+    });
     let details_state = state.clone();
     ui.on_details_requested(move |id| {
         let id = id as usize;

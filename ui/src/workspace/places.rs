@@ -388,18 +388,25 @@ fn enumerate(
 }
 
 fn volume(path: PathBuf, label: String, shell: bool) -> Entry {
-    let kind = if shell {
-        "Device"
+    let (kind, picture) = if shell {
+        ("Device", "")
     } else {
         let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         match unsafe { GetDriveTypeW(wide.as_ptr()) } {
-            2 => "Removable drive",
-            4 => "Mapped network drive",
-            5 => "Optical drive",
-            _ => "Drive",
+            2 => ("Removable drive", "usb"),
+            4 => ("Mapped network drive", "drive"),
+            5 => ("Optical drive", "drive"),
+            _ => ("Drive", "drive"),
         }
     };
-    let mut item = entry(path, label, true, None, None, false);
+    // Asking a network drive that is away could take half a minute.
+    let room = matches!(kind, "Drive" | "Removable drive").then(|| crate::file_jobs::room(&path)).flatten().filter(|(_, total)| *total > 0);
+    let mut item = entry(path, label, true, room.map(|(_, total)| total), None, false);
+    if let Some((free, total)) = room {
+        item.row.used = (1. - free as f64 / total as f64).clamp(0.001, 1.) as f32;
+        item.row.parent = format!("{} free of {}", crate::format_bytes(free), crate::format_bytes(total)).into();
+    }
+    item.row.category = picture.into();
     item.row.kind = kind.into();
     item.shell = shell;
     item

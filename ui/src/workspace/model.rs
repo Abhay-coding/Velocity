@@ -1250,8 +1250,13 @@ pub(super) fn entry(
     modified: Option<u64>,
     show_parent: bool,
 ) -> Entry {
+    // Like File Explorer, a shortcut goes by its name alone.
+    let shortcut = !folder && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    let name = if shortcut && name.len() > 4 && name.is_char_boundary(name.len() - 4) { name[..name.len() - 4].to_owned() } else { name };
     let kind = if folder {
         "Folder".into()
+    } else if shortcut {
+        "Shortcut".into()
     } else {
         path.extension()
             .filter(|ext| !ext.is_empty())
@@ -1266,6 +1271,7 @@ pub(super) fn entry(
         date_sections: 0,
         marked: false,
         dim: false,
+        used: 0.,
         tags: 0,
         tag_names: "".into(),
         name: name.into(),
