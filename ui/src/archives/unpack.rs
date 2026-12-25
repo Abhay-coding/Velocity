@@ -103,7 +103,7 @@ impl Switches {
     }
 
     /// Waits while paused. True when nothing more should be done.
-    pub(super) fn halted(&self) -> bool {
+    pub(crate) fn halted(&self) -> bool {
         while self.pause.load(Ordering::Acquire) && !self.stopped() {
             std::thread::sleep(Duration::from_millis(35));
         }
@@ -637,9 +637,8 @@ fn run(output: &Arc<Output>, measured: Option<u64>) -> Result<()> {
     result
 }
 
-/// Unpacks into a hidden folder in `folder`.
-pub(crate) fn unpack(archive: &Path, folder: &Path, shape: Shape, measured: Option<u64>, switches: &Switches) -> Result<Outcome> {
-    let _place = file_jobs::pin_folders(folder)?;
+/// Makes a hidden folder in `folder` for files that get their place later.
+pub(crate) fn hidden(folder: &Path) -> Result<Unpacked> {
     let hidden = tempfile::Builder::new()
         .prefix(".velocity-extract-")
         .tempdir_in(folder)
@@ -647,6 +646,14 @@ pub(crate) fn unpack(archive: &Path, folder: &Path, shape: Shape, measured: Opti
     hide(hidden.path());
     let root = hidden.path().join("files");
     fs::create_dir(&root)?;
+    Ok(Unpacked { _hidden: hidden, root, folder: folder.into(), wrap: None })
+}
+
+/// Unpacks into a hidden folder in `folder`.
+pub(crate) fn unpack(archive: &Path, folder: &Path, shape: Shape, measured: Option<u64>, switches: &Switches) -> Result<Outcome> {
+    let _place = file_jobs::pin_folders(folder)?;
+    let made = hidden(folder)?;
+    let root = made.root.clone();
     let output = Output::new(Some(root.clone()), folder, archive, measured.is_some(), switches);
     let failure = run(&output, measured).err();
     let tops = fs::read_dir(&root).with_context(|| format!("{} is no longer there. Its drive may be disconnected", folder.display()))?;
@@ -657,7 +664,7 @@ pub(crate) fn unpack(archive: &Path, folder: &Path, shape: Shape, measured: Opti
         _ => Some(stem(archive)),
     };
     let problems = std::mem::take(&mut *output.problems.lock().unwrap());
-    let unpacked = (tops > 0).then_some(Unpacked { _hidden: hidden, root, folder: folder.into(), wrap });
+    let unpacked = (tops > 0).then_some(Unpacked { wrap, ..made });
     Ok(Outcome { unpacked, problems, failure })
 }
 

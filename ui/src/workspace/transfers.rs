@@ -315,6 +315,7 @@ impl Browser {
         self.services.transfers.queue.shut_down();
         super::archive::forget_copies();
         super::handed::close();
+        crate::phones::close();
         // Previewed files and passwords go too.
         crate::archives::tree::keep_only(&Default::default());
     }

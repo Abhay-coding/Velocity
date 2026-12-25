@@ -44,6 +44,7 @@ export global FileDesk {
     callback answer-other();
     // Pane, and: 0 extract, 1 extract to a folder, 2 test, 3 add files
     callback archive-action(int, int);
+    callback phone-action(int, int);
     callback archive-unlock(int, string);
     callback archive-leave(int);
     // A preview met a locked file. Tells where its archive lies in the outer one.
@@ -216,6 +217,33 @@ export component Question inherits Rectangle {
                     if !FileDesk.question-mild: Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
                 }
             }
+        }
+    }
+}
+
+export struct PhoneView { shown: bool, ready: bool, summary: string, chosen: int }
+
+export component PhoneBar inherits Rectangle {
+    in property <PhoneView> view;
+    in property <int> slot;
+    height: max(38px, 34px * Theme.text-scale) + 19px * Theme.text-scale;
+    accessible-role: groupbox; accessible-label: "Phone, " + view.summary;
+    VerticalLayout {
+        padding: 5px; padding-left: 9px; padding-right: 9px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+            Button {
+                text: view.chosen == 0 ? "Copy all to…" : view.chosen == 1 ? "Copy selected to…" : "Copy " + view.chosen + " selected to…";
+                accessible-name: self.text + " a folder on this PC";
+                primary: true; compact: true; glyph: FileIcon.path("copy"); enabled: view.ready;
+                clicked => { FileDesk.phone-action(slot, 0); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text {
+            height: 15px * Theme.text-scale; text: view.summary;
+            color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center;
+            accessible-live-region: polite;
         }
     }
 }

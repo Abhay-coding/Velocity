@@ -53,7 +53,7 @@ pub(crate) struct Opened {
     held: Mutex<Vec<(usize, Arc<Held>)>>,
 }
 
-/// A file from an archive that exists as long as someone needs it.
+/// A file from an archive or a phone that exists as long as someone needs it.
 pub(crate) struct Held {
     pub path: PathBuf,
     hold: tempfile::TempDir,
@@ -62,6 +62,10 @@ pub(crate) struct Held {
 const EDITED: &str = "velocity-edited";
 
 impl Held {
+    pub fn new(path: PathBuf, hold: tempfile::TempDir) -> Self {
+        Self { path, hold }
+    }
+
     /// The copy has changes that are not in the archive. If it is left behind, no later start removes it.
     pub fn treasure(&self) {
         let _ = std::fs::write(self.path.with_file_name(EDITED), "");

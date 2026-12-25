@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use velocity_core::index_provider::SearchResults;
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+use crate::phones::Room;
 use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
 use super::archive::{Lock, Summary};
@@ -40,6 +41,8 @@ pub(super) enum Location {
     Tag { id: u32, name: String },
     /// A folder inside an archive. `inside` goes on through archives in the archive.
     Archive { path: PathBuf, inside: String },
+    /// A place on a phone, written as `phones` describes.
+    Phone { path: PathBuf },
 }
 
 impl Location {
@@ -49,7 +52,14 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } | Self::Archive { .. } => None,
+            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } | Self::Archive { .. } | Self::Phone { .. } => None,
+        }
+    }
+
+    pub fn phone(&self) -> Option<&Path> {
+        match self {
+            Self::Phone { path } => Some(path),
+            _ => None,
         }
     }
 
@@ -178,6 +188,8 @@ pub(super) struct Listing {
     pub partial: bool,
     pub siblings: Vec<Entry>,
     pub archive: Option<Summary>,
+    /// Of the phone storage that is listed.
+    pub room: Option<Room>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,6 +254,7 @@ pub(super) struct Pane {
     pub problem: String,
     /// What is known about the archive that this pane shows.
     pub archive: Option<Summary>,
+    pub room: Option<Room>,
     pub lock: Option<Lock>,
     /// The order of the folders around the open archive.
     outside: Option<(SortBy, bool)>,
@@ -267,6 +280,7 @@ impl Pane {
             partial: false,
             problem: String::new(),
             archive: None,
+            room: None,
             lock: None,
             outside: None,
             anchor: None,
@@ -322,7 +336,7 @@ impl Pane {
 
     pub fn filter(&mut self, query: String, recursive: bool) -> bool {
         let view = self.view();
-        let recursive = recursive && (view.location.path().is_some() || view.location.archive().is_some());
+        let recursive = recursive && (view.location.path().is_some() || view.location.archive().is_some() || view.location.phone().is_some());
         if query.is_empty() && !recursive {
             return self.clear_filter();
         }
@@ -799,6 +813,14 @@ impl Workspace {
         self.active = snapshot.active;
     }
 
+    /// Shows the rows that are ready while the others are still read.
+    pub fn early(&mut self, key: ReadKey, entries: Vec<Entry>) -> Option<usize> {
+        let tab = self.tabs.get_mut(self.active).filter(|tab| tab.id == key.tab)?;
+        let slot = tab.panes.iter().position(|pane| pane.key(key.tab) == key && pane.loading())?;
+        tab.panes[slot].entries = entries;
+        (slot == 0 || tab.split).then_some(slot)
+    }
+
     pub fn complete(&mut self, key: ReadKey, listing: io::Result<Listing>) -> Option<usize> {
         let index = self.tabs.iter().position(|tab| tab.id == key.tab)?;
         let slot = self.tabs[index]
@@ -814,6 +836,7 @@ impl Workspace {
                 pane.siblings = listing.siblings;
                 pane.partial = listing.partial;
                 pane.archive = listing.archive;
+                pane.room = listing.room;
                 // An item that has left the folder must not stay in a hidden selection.
                 let listed: HashSet<_> =
                     pane.entries.iter().map(|entry| entry.path.as_path()).collect();
@@ -828,6 +851,11 @@ impl Workspace {
                     Some(lead) => pane.lock = Some(Lock::new(lead)),
                     None => pane.problem = super::archive::trouble(&error),
                 }
+            }
+            Err(error) if pane.view().location.phone().is_some() => {
+                pane.entries.clear();
+                pane.room = None;
+                pane.problem = super::phones::trouble(&error);
             }
             Err(error) => {
                 pane.problem = match error.kind() {
@@ -991,6 +1019,9 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     if let Location::Archive { path, inside } = &request.view.location {
         return super::archive::list(request, path, inside);
     }
+    if let Location::Phone { path } = &request.view.location {
+        return super::phones::list(request, path, &|_| {});
+    }
     if let Location::Tag { id, .. } = &request.view.location {
         return super::tags::list(request, *id);
     }
@@ -1118,7 +1149,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
         entries,
         partial,
         siblings,
-        archive: None,
+        ..Listing::default()
     })
 }
 

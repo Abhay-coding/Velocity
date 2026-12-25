@@ -222,14 +222,16 @@ export component EntryIcon inherits Path {
         Theme.high-contrast ? Theme.icon :
         category == "pdf" ? Theme.danger : category == "sheet" ? Theme.picture :
         category == "document" ? Theme.document :
-        folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
+        category == "phone" ? Theme.icon : folder || category == "archive" ? Theme.folder : category == "image" ? Theme.picture : category == "media" ? Theme.media : Theme.icon;
     width: 18px;
     height: 18px;
     stroke: tint; stroke-width: 1.4px;
     viewbox-width: 20; viewbox-height: 20;
-    fill: Theme.high-contrast || !folder ? transparent : tint.with-alpha(0.82);
+    fill: Theme.high-contrast || !folder || category == "phone" ? transparent : tint.with-alpha(0.82);
     accessible-role: none;
-    commands: folder
+    commands: category == "phone"
+        ? "M 6 2 H 14 Q 15 2 15 3 V 17 Q 15 18 14 18 H 6 Q 5 18 5 17 V 3 Q 5 2 6 2 Z M 9 15.5 H 11"
+        : folder
         ? "M 2 5 Q 2 4 3 4 H 7 L 9 6 H 17 Q 18 6 18 7 V 15 Q 18 16 17 16 H 3 Q 2 16 2 15 Z"
         : category == "image" ? "M 3 3 H 17 V 17 H 3 Z M 3 14 L 7 10 L 10 13 L 13 9 L 17 13 M 7 7 H 9"
         : category == "media" ? "M 3 3 H 17 V 17 H 3 Z M 8 6.5 L 13 10 L 8 13.5 Z"

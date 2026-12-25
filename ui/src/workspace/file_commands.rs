@@ -85,7 +85,7 @@ impl Browser {
             ui.set_action_notice("A file operation is still running".into());
             return;
         }
-        if self.archive_command(ui, command) {
+        if self.archive_command(ui, command) || self.phone_command(ui, command) {
             return;
         }
         match command {

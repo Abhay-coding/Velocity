@@ -102,8 +102,10 @@ pub(super) fn valid(snapshot: &Snapshot) -> bool {
                     pane.current < pane.history.len()
                         && pane.history.iter().all(|visit| {
                             visit.location.path().is_none_or(Path::is_absolute)
+                                && visit.location.phone().is_none_or(crate::phones::is_phone)
                                 && visit.selected.as_deref().is_none_or(|path| {
                                     path.is_absolute()
+                                        || crate::phones::is_phone(path)
                                         || (matches!(visit.location, super::model::Location::Computer | super::model::Location::Namespace { .. })
                                             && path
                                                 .to_str()

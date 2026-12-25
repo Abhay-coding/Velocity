@@ -18,6 +18,7 @@ use crate::{
         unpack::{self, Pick, Placed, Shape, Switches, Unpacked},
         Secret,
     },
+    phones,
     file_jobs::{self, Conflict, Problem, Progress, Question, Receipt, Transfer, TransferControl},
 };
 
@@ -35,6 +36,8 @@ pub(super) enum Kind {
     Pack,
     /// Adds, renames or deletes inside a ZIP.
     Change,
+    /// Copies from a phone, which only `phones` can read.
+    Import,
 }
 
 /// What some kinds of work need to know besides the paths.
@@ -541,19 +544,13 @@ impl Queue {
             let only = self.edit(id, |job| job.pick.clone()).flatten();
             let switches = Switches { cancel: cancel.clone(), pause: paused.clone(), progress: progress.clone(), only, ..Switches::default() };
             self.unpack(id, kind, items, folder.as_deref(), policy, &control, &switches, &problems, &mut outcome);
-            let then = self.edit(id, |job| job.then.take_if(|_| outcome.ended)).flatten();
-            if let Some(then) = then {
-                outcome.receipts.clear();
-                outcome.folders.clear();
-                let files = std::mem::take(&mut outcome.arrived);
-                if !cancel.load(Ordering::Acquire) {
-                    let told = then(files);
-                    outcome.message = self.edit(id, |job| {
-                        job.message = if job.phase == Phase::Done { told } else { format!("{told} · {}", job.message) };
-                        job.message.clone()
-                    }).unwrap_or_default();
-                }
-            }
+            self.pass_on(id, &cancel, &mut outcome);
+            return outcome;
+        }
+        if kind == Kind::Import {
+            let switches = Switches { cancel: cancel.clone(), pause: paused.clone(), progress: progress.clone(), ..Switches::default() };
+            self.import(id, items, folder.as_deref(), policy, &control, &switches, &problems, &mut outcome);
+            self.pass_on(id, &cancel, &mut outcome);
             return outcome;
         }
         if kind.packs() {
@@ -849,6 +846,197 @@ impl Queue {
         self.close(id, problems, outcome);
     }
 
+    /// Hands the files over that were only prepared for something else.
+    fn pass_on(&self, id: i32, cancel: &AtomicBool, outcome: &mut Finished) {
+        let Some(then) = self.edit(id, |job| job.then.take_if(|_| outcome.ended)).flatten() else { return };
+        outcome.receipts.clear();
+        outcome.folders.clear();
+        let files = std::mem::take(&mut outcome.arrived);
+        if !cancel.load(Ordering::Acquire) {
+            let told = then(files);
+            outcome.message = self.edit(id, |job| {
+                job.message = if job.phase == Phase::Done { told } else { format!("{told} · {}", job.message) };
+                job.message.clone()
+            }).unwrap_or_default();
+        }
+    }
+
+    /// Copies from a phone. Every chosen item gets its place when it is complete.
+    /// When the phone goes away, finished files stay and the others wait for another try.
+    #[allow(clippy::too_many_arguments)]
+    fn import(
+        &self,
+        id: i32,
+        items: Vec<Item>,
+        folder: Option<&Path>,
+        policy: Option<Conflict>,
+        control: &TransferControl<'_>,
+        switches: &Switches,
+        problems: &Mutex<Vec<Problem>>,
+        outcome: &mut Finished,
+    ) {
+        let wait = |items: Vec<Item>, message: String| self.edit(id, |job| {
+            job.items = items;
+            job.message = message;
+        });
+        let taken = items.iter().filter(|item| conflicts(item, folder, control)).count();
+        if policy.is_none() && taken > 0 && !control.stopped() {
+            self.edit(id, |job| {
+                job.items = items;
+                job.conflicts = taken;
+                job.phase = Phase::Asking;
+            });
+            outcome.ended = false;
+            outcome.message = TAKEN.into();
+            return;
+        }
+        let mut plans = Vec::new();
+        let mut waiting = items.into_iter();
+        while let Some(item) = waiting.next() {
+            let Some(place) = item.folder.clone().or_else(|| folder.map(Path::to_owned)) else { continue };
+            match phones::walk(&item.source, &switches.cancel) {
+                Ok(found) => plans.push((item, place, found)),
+                Err(error) if phones::lost(&error) || control.stopped() => {
+                    let message = if control.stopped() { String::new() } else { error.to_string() };
+                    wait(plans.into_iter().map(|(item, ..)| item).chain([item]).chain(waiting).collect(), message);
+                    return self.close(id, problems, outcome);
+                }
+                Err(error) => {
+                    let reason = match error.kind() {
+                        std::io::ErrorKind::NotFound => "It is no longer on the phone".into(),
+                        _ => error.to_string(),
+                    };
+                    problems.lock().unwrap().push(Problem { source: item.source, folder: place, reason, retry: true });
+                }
+            }
+        }
+        let bytes: u64 = plans.iter().flat_map(|(.., found)| found).filter_map(|found| found.item.size).sum();
+        if let Some(free) = plans.first().and_then(|(_, place, _)| file_jobs::free_space(place)).filter(|free| bytes > *free) {
+            let (bytes, free) = (crate::format_bytes(bytes), crate::format_bytes(free));
+            wait(plans.into_iter().map(|(item, ..)| item).collect(), format!("Not enough space. The files need {bytes} and the drive has {free} free"));
+            return self.close(id, problems, outcome);
+        }
+        self.edit(id, |job| {
+            job.bytes = bytes;
+            job.phase = Phase::Running;
+            job.left = plans.len();
+        });
+        let mut placed = Placed::default();
+        let mut plans = plans.into_iter();
+        while let Some((item, place, found)) = plans.next() {
+            let mut halt = None;
+            let mut rest = Vec::new();
+            let result = if control.stopped() { Err(anyhow::anyhow!("Canceled")) } else {
+                self.bring(&item, &place, &found, policy, control, switches, &mut placed, &mut rest, &mut halt)
+            };
+            let mut again = Vec::new();
+            let mut failed = usize::from(result.is_err());
+            for (source, folder, reason) in rest {
+                if halt.is_some() && reason.is_empty() {
+                    again.push(Item { source, folder: Some(folder) });
+                } else {
+                    failed += 1;
+                    problems.lock().unwrap().push(Problem { source, folder, reason, retry: true });
+                }
+            }
+            let canceled = switches.cancel.load(Ordering::Acquire);
+            match result {
+                Err(_) if canceled => again = vec![item],
+                Err(error) if file_jobs::drive_lost(&error) => {
+                    halt = Some(format!("Stopped. The drive is full or unavailable · {error:#}"));
+                    again = vec![item];
+                }
+                Err(error) => problems.lock().unwrap().push(Problem { source: item.source, folder: place, reason: format!("{error:#}"), retry: true }),
+                Ok(()) => {}
+            }
+            if canceled || halt.is_some() {
+                wait(again.into_iter().chain(plans.map(|(item, ..)| item)).collect(), halt.unwrap_or_default());
+                break;
+            }
+            self.edit(id, |job| {
+                job.done += usize::from(failed == 0);
+                job.left = job.left.saturating_sub(1);
+            });
+        }
+        outcome.arrived = placed.arrived;
+        outcome.receipts = placed.receipts;
+        self.edit(id, |job| job.skipped += placed.skipped);
+        self.close(id, problems, outcome);
+    }
+
+    /// Copies one item into a hidden folder and gives it its place. `rest` gets the files that did not arrive,
+    /// with a reason when only that file has a problem.
+    #[allow(clippy::too_many_arguments)]
+    fn bring(
+        &self,
+        item: &Item,
+        place: &Path,
+        found: &[phones::Found],
+        policy: Option<Conflict>,
+        control: &TransferControl<'_>,
+        switches: &Switches,
+        placed: &mut Placed,
+        rest: &mut Vec<(PathBuf, PathBuf, String)>,
+        halt: &mut Option<String>,
+    ) -> anyhow::Result<()> {
+        // A file that is tried again may belong into a folder that was not made yet.
+        if item.folder.is_some() {
+            std::fs::create_dir_all(place)?;
+        }
+        let hidden = unpack::hidden(place)?;
+        let above = item.source.parent().unwrap_or(&item.source);
+        let mut missing: Vec<(&Path, String)> = Vec::new();
+        for found in found {
+            let inside = found.path.strip_prefix(above)?;
+            let target = hidden.root().join(inside);
+            if found.item.folder {
+                std::fs::create_dir(&target)?;
+                continue;
+            }
+            if halt.is_some() {
+                missing.push((&found.path, String::new()));
+                continue;
+            }
+            found.item.name.clone_into(&mut switches.progress.current.lock().unwrap());
+            match phones::fetch(found, &target, switches) {
+                Ok(()) => {}
+                Err(error) if switches.cancel.load(Ordering::Acquire) => return Err(error.into()),
+                Err(error) if phones::lost(&error) => {
+                    *halt = Some("The phone was disconnected. Finished files stay. Connect it again and choose Retry for the others".into());
+                    missing.push((&found.path, String::new()));
+                }
+                Err(error) => {
+                    let error = anyhow::Error::from(error);
+                    anyhow::ensure!(!file_jobs::drive_lost(&error), error);
+                    missing.push((&found.path, format!("{error:#}")));
+                }
+            }
+        }
+        let single = !found[0].item.folder;
+        let mut name = PathBuf::from(&found[0].item.name);
+        let arrived = missing.len() < found.iter().filter(|found| !found.item.folder).count();
+        // An empty folder is worth keeping, but not the empty rest of one that never arrived.
+        if arrived || missing.is_empty() {
+            let mut own = Placed::default();
+            hidden.place(policy.unwrap_or(Conflict::KeepBoth), control, &mut own)?;
+            if let Some(last) = own.arrived.first().and_then(|path| path.file_name()) {
+                name = last.into();
+            }
+            placed.arrived.append(&mut own.arrived);
+            placed.receipts.append(&mut own.receipts);
+            placed.skipped += own.skipped;
+        }
+        for (path, reason) in missing {
+            // The folder may have got another name, because its own was taken.
+            let folder = if single { place.to_owned() } else {
+                let inside = path.strip_prefix(&item.source)?;
+                place.join(&name).join(inside.parent().unwrap_or(Path::new("")))
+            };
+            rest.push((path.to_owned(), folder, reason));
+        }
+        Ok(())
+    }
+
     /// Makes a new archive or changes one.
     fn pack(&self, id: i32, items: Vec<Item>, folder: Option<&Path>, switches: &Switches, problems: &Mutex<Vec<Problem>>, outcome: &mut Finished) {
         let Some(task) = self.edit(id, |job| job.task.take()).flatten() else { return };
@@ -1011,13 +1199,14 @@ impl Queue {
             let mut parts = match job.kind {
                 Kind::Recycle => vec![format!("{} sent to the Windows Recycle Bin", job.done)],
                 Kind::Extract(_) => vec![format!("{} extracted", plural(files, "file"))],
+                Kind::Import => vec![format!("{} copied from the phone", plural(files, "file"))],
                 Kind::Test if job.phase == Phase::Done => vec![format!("No problems found in {}", plural(files, "file"))],
                 Kind::Test => vec![format!("{} right", plural(files, "file"))],
                 _ if packs => vec![],
                 _ => vec![format!("{} completed", job.done), format!("{} skipped", job.skipped), format!("{failed} failed")],
             };
-            if job.kind.unpacks() {
-                if job.phase == Phase::Canceled {
+            if job.kind.unpacks() || job.kind == Kind::Import {
+                if job.phase == Phase::Canceled && job.kind != Kind::Import {
                     parts.clear();
                 }
                 if job.skipped > 0 {
@@ -1040,7 +1229,7 @@ impl Queue {
                     _ => format!("{} not started", job.left),
                 });
             }
-            if undoable > 0 && undoable < job.done && !job.kind.unpacks() && !packs {
+            if undoable > 0 && undoable < job.done && !job.kind.unpacks() && !packs && job.kind != Kind::Import {
                 parts.push(format!("{undoable} can be undone"));
             }
             if !stopped.is_empty() {
@@ -1117,7 +1306,7 @@ fn title(kind: Kind, items: &[Item], folder: Option<&Path>, pick: Option<&Pick>)
     };
     let place = folder.map(|folder| folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned());
     match (kind, place) {
-        (Kind::Copy, Some(place)) => format!("Copy {what} to {place}"),
+        (Kind::Copy | Kind::Import, Some(place)) => format!("Copy {what} to {place}"),
         (Kind::Move, Some(place)) => format!("Move {what} to {place}"),
         (Kind::Extract(_), Some(place)) => format!("Extract {what} to {place}"),
         (Kind::Extract(_), None) => format!("Extract {what}"),
@@ -1168,6 +1357,58 @@ mod tests {
         fn go(&self) {
             self.queue.pump(self.runtime.handle(), &self.report);
         }
+    }
+
+    #[test]
+    fn a_pulled_cable_keeps_finished_files_and_the_others_can_follow() {
+        let bench = Bench::new();
+        let (from, to) = (bench.folder("phone"), bench.folder("to"));
+        let camera = from.join("Internal storage/Camera");
+        fs::create_dir_all(camera.join("trip")).unwrap();
+        for name in ["a.jpg", "b.jpg", "trip/c.jpg"] {
+            fs::write(camera.join(name), vec![name.len() as u8; 8192]).unwrap();
+        }
+        let cable = phones::pretend::connect("Cable", &from);
+        let source = phones::root("Cable").join("Internal storage").join("Camera");
+        cable.pull_after(8192 + 5000);
+        let id = bench.start(Kind::Import, vec![source.clone()], &to, None);
+        let end = bench.end();
+        assert!(end.message.contains("The phone was disconnected"), "{}", end.message);
+        let arrived = || {
+            let mut pending = vec![to.join("Camera")];
+            let mut files = 0;
+            while let Some(folder) = pending.pop() {
+                for item in fs::read_dir(folder).unwrap().flatten() {
+                    if item.path().is_dir() { pending.push(item.path()) } else {
+                        assert_eq!(item.metadata().unwrap().len(), 8192, "No half file may stay");
+                        files += 1;
+                    }
+                }
+            }
+            files
+        };
+        assert_eq!(arrived(), 1);
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1, "The hidden folder goes away");
+
+        cable.pull_after(i64::MAX);
+        bench.queue.retry(id);
+        bench.go();
+        let end = bench.end();
+        assert!(end.ended, "{}", end.message);
+        assert_eq!(arrived(), 3);
+        assert_eq!(fs::read(to.join("Camera/trip/c.jpg")).unwrap(), vec![10u8; 8192]);
+
+        // A taken name is asked about, and nothing is written over.
+        fs::write(to.join("a.jpg"), "mine").unwrap();
+        let id = bench.start(Kind::Import, vec![source.join("a.jpg")], &to, None);
+        assert!(!bench.end().ended);
+        bench.queue.decide(id, Conflict::KeepBoth);
+        bench.go();
+        assert!(bench.end().ended);
+        assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"mine");
+        assert_eq!(to.join("a (2).jpg").metadata().unwrap().len(), 8192);
+        assert_eq!(fs::read_dir(&camera).unwrap().count(), 3, "The phone stays as it was");
+        cable.pull_after(0);
     }
 
     #[test]

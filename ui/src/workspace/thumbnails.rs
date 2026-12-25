@@ -121,7 +121,11 @@ impl Thumbnails {
                         if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
                             REQUESTS.lock().unwrap().push(path.clone());
                         }
-                        let (index, image) = (*index, crate::preview::load_thumbnail(path, limit, edge, &token));
+                        let (index, image) = (*index, if crate::phones::is_phone(path) {
+                            crate::phones::thumbnail(path, &token).and_then(|picture| crate::preview::small_picture(&picture, edge))
+                        } else {
+                            crate::preview::load_thumbnail(path, limit, edge, &token)
+                        });
                         let (revision, token, held) = (revision.clone(), token.clone(), held.clone());
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             if !token.load(Ordering::Acquire) {

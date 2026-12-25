@@ -776,6 +776,80 @@ impl Tour<'_> {
         Ok(())
     }
 
+    /// Uses a folder that acts like a phone, with drawn pictures.
+    async fn phones(&self) -> VelocityResult<()> {
+        let (phone, away) = (self.root.join("Phone"), self.root.join("From the phone"));
+        let camera = phone.join("Internal storage/DCIM/Camera");
+        for folder in ["Internal storage/Download", "Internal storage/Music", "Internal storage/Pictures", "Internal storage/DCIM/Screenshots"] {
+            std::fs::create_dir_all(phone.join(folder))?;
+        }
+        std::fs::create_dir_all(&camera)?;
+        std::fs::create_dir_all(&away)?;
+        for at in 0..24u32 {
+            let (width, height) = if at % 3 == 0 { (360, 640) } else { (640, 360) };
+            let picture = image::RgbImage::from_fn(width, height, |x, y| {
+                let hill = height * 2 / 3 + ((x as f32 / 70. + at as f32).sin() * 30.) as u32;
+                let sky = (y * 120 / height) as u8;
+                if y > hill { image::Rgb([40 + (at * 5) as u8, 90 + sky / 2, 70]) } else { image::Rgb([90 + sky, 120 + (at * 4) as u8, 235 - sky / 2]) }
+            });
+            let path = camera.join(format!("20251224_10{at:02}00.png"));
+            picture.save(&path).map_err(|error| failure(&error.to_string()))?;
+            super::date_at(&path, at.into())?;
+        }
+        let names = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().count();
+        crate::phones::pretend::connect("Demo phone", &phone);
+
+        on_ui(self.ui, |ui| ui.invoke_enter_address("This PC".into())).await?;
+        ui_wait(self.ui, "the phone in This PC", |ui| ui.get_first().rows.iter().any(|row| row.name == "Demo phone")).await?;
+        self.shot("phone-this-pc").await?;
+        self.go(r"This PC\Demo phone\Internal storage".into()).await?;
+        self.shot("phone-storage").await?;
+        self.go(r"This PC\Demo phone\Internal storage\DCIM\Camera".into()).await?;
+        self.pick("20251224_100100.png").await?;
+        sleep(Duration::from_secs(1)).await;
+        self.shot("phone-camera").await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 4)).await?;
+        ui_wait(self.ui, "pictures from the phone", |ui| ui.get_first().thumbnails.iter().filter(|picture| picture.size().width > 0).count() >= 12).await?;
+        self.shot("phone-pictures").await?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("phone-pictures-light").await?;
+        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
+        on_ui(self.ui, |ui| ui.invoke_change_view(0, 0)).await?;
+
+        // Into a folder beside it, and into File Explorer.
+        std::fs::create_dir_all(away.join("Here"))?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_toggle_split();
+            ui.invoke_activate_pane(1);
+        })
+        .await?;
+        self.go(away.clone()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_activate_pane(0);
+            ui.invoke_file_command(FileCommand::SelectAll);
+        })
+        .await?;
+        self.shot("phone-split").await?;
+        on_ui(self.ui, |ui| rehearse::take_from_archive(&ui)).await?;
+        let hint = self.drag(vec![phone.clone()], true, (1, 1, 0), "phone-drag-out", true).await?;
+        ensure(hint == "Copy 24 items to Here", &hint)?;
+        self.job("the dragged pictures", 5, "24 files copied from the phone").await?;
+        ensure(names(&away.join("Here")) == 24 && names(&camera) == 24, "Not every picture arrived")?;
+        self.shot("phone-copied").await?;
+        let outside = self.root.join("Outside the phone");
+        std::fs::create_dir_all(&outside)?;
+        let explorer = outside.clone();
+        on_ui(self.ui, move |ui| rehearse::drag_outside(&ui, explorer)).await?;
+        until("the pictures in File Explorer", || {
+            names(&outside) == 24 && std::fs::read_dir(&outside).into_iter().flatten().flatten().all(|file| {
+                std::fs::read(file.path()).ok() == std::fs::read(camera.join(file.file_name())).ok()
+            })
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+        Ok(())
+    }
+
     async fn archives(&self) -> VelocityResult<()> {
         let folder = self.root.join("Archives");
         std::fs::create_dir_all(&folder)?;
@@ -1179,6 +1253,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(toolbar);
     stage!(archives);
     stage!(compressing);
+    stage!(phones);
     stage!(explorer_menu);
     stage!(found);
     stage!(hard_places);

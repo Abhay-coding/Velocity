@@ -589,6 +589,21 @@ fn shrink(pixels: &Pixels, edge: u32) -> Option<RgbaImage> {
     Some(DynamicImage::ImageRgba8(image).thumbnail(edge, edge).into_rgba8())
 }
 
+/// Reads a small picture that a phone made of one of its files.
+pub(crate) fn small_picture(bytes: &[u8], edge: u32) -> Option<RgbaImage> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(8192), Some(8192), Some(128 << 20));
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(turn);
+    let large = image.width().max(image.height()) > edge;
+    Some(if large { image.thumbnail(edge, edge) } else { image }.into_rgba8())
+}
+
 fn is_paged(extension: &str) -> bool {
     matches!(extension, "pdf" | "pptx" | "pptm" | "ppsx")
 }

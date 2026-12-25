@@ -42,8 +42,49 @@ static LEAVING: Mutex<Option<Leaving>> = Mutex::new(None);
 #[derive(Clone)]
 struct Leaving {
     paths: Vec<PathBuf>,
-    /// Files in an archive only exist once they are dropped.
-    archive: Option<Here>,
+    /// Files in an archive or on a phone only exist on this PC once they are dropped.
+    origin: Option<Origin>,
+}
+
+#[derive(Clone)]
+enum Origin {
+    Archive(Here),
+    Phone(super::phones::Here),
+}
+
+impl Origin {
+    fn request(&self, folder: Option<PathBuf>) -> Request {
+        match self {
+            Self::Archive(here) => here.request(Kind::Extract(Shape::Here), folder),
+            Self::Phone(here) => here.request(folder),
+        }
+    }
+
+    /// The names that the files get outside, with whether each is a folder.
+    fn places(&self) -> Vec<(bool, PathBuf)> {
+        match self {
+            Self::Archive(here) => {
+                let request = self.request(None);
+                request.pick.iter().flat_map(|pick| pick.places()).map(|(name, place)| (here.is_folder(name), place.into())).collect()
+            }
+            Self::Phone(here) => here.chosen.iter().map(|(path, folder)| (*folder, super::folder_name(path).into())).collect(),
+        }
+    }
+
+    fn chosen(&self) -> Vec<PathBuf> {
+        match self {
+            Self::Archive(here) => here.chosen.clone(),
+            Self::Phone(here) => here.chosen.iter().map(|(path, _)| path.clone()).collect(),
+        }
+    }
+
+    fn title(&self) -> String {
+        let (what, from) = match self {
+            Self::Archive(here) => (super::archive::what(here), here.title()),
+            Self::Phone(here) => (here.what(), here.title()),
+        };
+        format!("Drag {what} out of {from}")
+    }
 }
 
 const OPEN_TAB_AFTER: Duration = Duration::from_millis(650);
@@ -64,7 +105,7 @@ enum Spot {
 struct Over {
     paths: Vec<PathBuf>,
     own: bool,
-    archive: Option<Here>,
+    origin: Option<Origin>,
     tab: Option<(i32, Instant)>,
     /// The files may disappear right after the drop.
     temporary: bool,
@@ -192,7 +233,7 @@ impl Target_Impl {
         self.browser.drag_over(&ui, position, &mut over.tab);
         let spot = self.browser.drop_spot(&ui);
         let effect = spot.as_ref().map_or(DROPEFFECT_NONE, |spot| {
-            match (&over.archive, spot) {
+            match (&over.origin, spot) {
                 (Some(_), Spot::Folder(_)) => DROPEFFECT_COPY,
                 (Some(_), _) => DROPEFFECT_NONE,
                 (None, _) => choose(keys, allowed, &over.paths, spot, over.temporary),
@@ -243,12 +284,12 @@ fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effec
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
         let own = LEAVING.lock().unwrap().clone();
-        let (own, archive, paths) = match own {
-            Some(leaving) => (true, leaving.archive, leaving.paths),
+        let (own, origin, paths) = match own {
+            Some(leaving) => (true, leaving.origin, leaving.paths),
             None => (false, None, data.map(dropped_files).unwrap_or_default()),
         };
         let temporary = !own && temporary(&paths);
-        *self.over.borrow_mut() = Over { own, archive, temporary, paths, tab: None };
+        *self.over.borrow_mut() = Over { own, origin, temporary, paths, tab: None };
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<FileDesk>().set_dropping(true);
         }
@@ -283,14 +324,14 @@ impl IDropTarget_Impl for Target_Impl {
         if let (Some(helper), Some(data)) = (&self.helper, data) {
             let _ = unsafe { helper.Drop(data, &Self::point(point), chosen) };
         }
-        let Over { paths, own, archive, temporary, .. } = self.over.take();
+        let Over { paths, own, origin, temporary, .. } = self.over.take();
         self.end();
         // Another app may delete its files when it hears "moved". The queue has not started yet, so never say it.
         unsafe { *effect = if chosen == DROPEFFECT_MOVE && !own { DROPEFFECT_NONE } else { chosen } };
         if let (Some(ui), Some(spot)) = (self.ui.upgrade(), spot.filter(|_| chosen != DROPEFFECT_NONE)) {
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(self.hwnd as _) };
-            match (archive, spot) {
-                (Some(here), Spot::Folder(folder)) => self.browser.enqueue(&ui, here.request(Kind::Extract(Shape::Here), Some(folder))),
+            match (origin, spot) {
+                (Some(origin), Spot::Folder(folder)) => self.browser.enqueue(&ui, origin.request(Some(folder))),
                 (Some(_), _) => {}
                 (None, spot) => self.browser.drop_files(&ui, paths, spot, chosen, temporary),
             }
@@ -338,9 +379,16 @@ impl Browser {
         ui.global::<FileDesk>().on_drag_out(move |slot, index| {
             let Some(ui) = weak.upgrade() else { return };
             let paths = this.drag_selection(&ui, slot, index);
-            match this.archive_here() {
-                Some(here) => this.drag_from_archive(&ui, here),
-                None => begin(&ui, paths),
+            if let Some(here) = this.archive_here() {
+                if !here.chosen.is_empty() && this.unlocked(&ui, &here, After::Rest) {
+                    this.drag_from(&ui, Origin::Archive(here));
+                }
+            } else if let Some(here) = this.phone_here() {
+                if !here.chosen.is_empty() {
+                    this.drag_from(&ui, Origin::Phone(here));
+                }
+            } else {
+                begin(&ui, paths);
             }
         });
         let (weak, this) = (ui.as_weak(), self.clone());
@@ -473,16 +521,12 @@ impl Browser {
 }
 
 impl Browser {
-    /// Drags stand-ins with the right names. The real files are unpacked when they are dropped in another app.
-    fn drag_from_archive(&self, ui: &WorkspaceWindow, here: Here) {
-        if here.chosen.is_empty() || !self.unlocked(ui, &here, After::Rest) {
-            return;
-        }
+    /// Drags stand-ins with the right names. The real files are made when they are dropped in another app.
+    fn drag_from(&self, ui: &WorkspaceWindow, origin: Origin) {
         let made = tempfile::Builder::new().prefix(crate::archives::HOLD).tempdir().and_then(|hold| {
-            let request = here.request(Kind::Extract(Shape::Here), None);
-            let places = request.pick.iter().flat_map(|pick| pick.places()).map(|(name, place)| (here.is_folder(name), hold.path().join(place)));
             let mut paths = Vec::new();
-            for (folder, path) in places {
+            for (folder, place) in origin.places() {
+                let path = hold.path().join(place);
                 if folder {
                     std::fs::create_dir(&path)?;
                 } else {
@@ -499,15 +543,15 @@ impl Browser {
         let (ask, asked) = tokio::sync::oneshot::channel::<()>();
         let (tell, told) = mpsc::channel();
         let supply = Supply { ask: RefCell::new(Some(ask)), told, stand_ins: paths.clone(), last: Cell::new(DROPEFFECT_NONE) };
-        let chosen = here.chosen.clone();
+        let chosen = origin.chosen();
         let (weak, this) = (ui.as_weak(), self.clone());
-        let job = here.clone();
+        let job = origin.clone();
         let _ = slint::spawn_local(async move {
             // The folder goes away with this when nothing was dropped.
             let hold = hold;
             let (Ok(()), Some(ui)) = (asked.await, weak.upgrade()) else { return };
-            let request = job.request(Kind::Extract(Shape::Here), Some(hold.path().to_owned()));
-            let title = format!("Drag {} out of {}", super::archive::what(&job), job.title());
+            let request = job.request(Some(hold.path().to_owned()));
+            let title = job.title();
             let then = move |files: Vec<PathBuf>| {
                 let count = files.len();
                 super::archive::keep_copy(hold);
@@ -517,7 +561,7 @@ impl Browser {
             this.enqueue(&ui, Request { title: Some(title), then: Some(Box::new(then)), ..request });
         });
         let ui = ui.clone_strong();
-        slint::Timer::single_shot(Duration::ZERO, move || start_drag(&ui, paths, Some((Leaving { paths: chosen, archive: Some(here) }, supply))));
+        slint::Timer::single_shot(Duration::ZERO, move || start_drag(&ui, paths, Some((Leaving { paths: chosen, origin: Some(origin) }, supply))));
     }
 }
 
@@ -538,7 +582,7 @@ fn start_drag(ui: &WorkspaceWindow, paths: Vec<PathBuf>, supply: Option<(Leaving
         if leaving.is_some() {
             return;
         }
-        *leaving = Some(supply.as_ref().map_or_else(|| Leaving { paths: paths.clone(), archive: None }, |(leaving, _)| leaving.clone()));
+        *leaving = Some(supply.as_ref().map_or_else(|| Leaving { paths: paths.clone(), origin: None }, |(leaving, _)| leaving.clone()));
     }
     let supply = supply.map(|(_, supply)| supply);
     let passing = supply.is_some();
@@ -778,7 +822,7 @@ pub(crate) mod rehearse {
 
     thread_local! {
         static DATA: RefCell<Option<IDataObject>> = RefCell::default();
-        static TAKEN: RefCell<Option<Here>> = RefCell::default();
+        static TAKEN: RefCell<Option<Origin>> = RefCell::default();
     }
 
     /// The next own files come out of the open archive.
@@ -786,7 +830,7 @@ pub(crate) mod rehearse {
         let hwnd = crate::window_placement::window_handle(ui.window()).unwrap() as isize;
         let target = REGISTERED.with_borrow(|known| known[&hwnd].clone());
         let target: &Target = unsafe { windows_core::AsImpl::<Target>::as_impl(&target) };
-        TAKEN.set(target.browser.archive_here());
+        TAKEN.set(target.browser.archive_here().map(Origin::Archive).or_else(|| target.browser.phone_here().map(Origin::Phone)));
     }
 
     fn with(ui: &WorkspaceWindow, x: f32, y: f32, act: impl FnOnce(&IDropTarget, POINTL)) {
@@ -842,9 +886,9 @@ pub(crate) mod rehearse {
 
     pub(crate) fn enter(ui: &WorkspaceWindow, paths: Vec<PathBuf>, own: bool) {
         let data = data_object(&paths).unwrap();
-        let archive = TAKEN.take();
-        let paths = archive.as_ref().map_or(paths, |here| here.chosen.clone());
-        *LEAVING.lock().unwrap() = own.then_some(Leaving { paths, archive });
+        let origin = TAKEN.take();
+        let paths = origin.as_ref().map_or(paths, Origin::chosen);
+        *LEAVING.lock().unwrap() = own.then_some(Leaving { paths, origin });
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
         with(ui, 1., 1., |target, at| unsafe { target.DragEnter(&data, MODIFIERKEYS_FLAGS(0), at, &mut effect) }.unwrap());
         LEAVING.lock().unwrap().take();

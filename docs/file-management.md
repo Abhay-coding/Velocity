@@ -20,6 +20,30 @@ Drag files between panes, tabs, folders, places and other apps. Dropping on the 
 
 **Recycle Bin** in Places shows where each item came from and when it was deleted. **Restore** puts items back in their folder and never replaces a file that has taken the name. **Delete permanently** and **Empty Recycle Bin** ask first. This is the only place where Velocity deletes for good.
 
+## Phones
+
+Connect an Android phone with a cable, unlock it and choose **File transfer** in its USB notification. It appears in **This PC**, also when it is plugged in later. Its folders open in tabs like any other, with sorting, the filter, subfolders, all views, breadcrumbs and thumbnails.
+
+- **Copy to…** above the list copies the selected items, or everything listed, to a folder on your PC. **Ctrl+C** and dragging work too, also into File Explorer.
+- **Checked copies.** Each file is written to a hidden folder first and only appears under its name when its size is right. It keeps its date. Taken names are asked about, and copies can be paused, canceled and undone.
+- **A pulled cable** never leaves half a file. Finished files stay, and **Retry** in Transfers brings the others when the phone is back.
+- **Opening** a file makes a temporary read-only copy. To edit a file or look inside an archive, copy it to your PC first.
+- **Read only.** Velocity never changes, renames or deletes anything on a phone.
+
+When a phone is locked, only charging or unplugged, the pane says what to do and shows the files as soon as the phone is ready.
+
+Measured over USB with a Samsung Galaxy S24+:
+
+| | |
+| --- | --- |
+| First 48 files on screen | 0.8 s |
+| Whole camera folder, 1,158 files, first time | 12 s |
+| The same folder again | 0.1 s |
+| 20 thumbnails | 0.9 s |
+| Copying photos and videos | 37 MB/s |
+
+A phone sends one file at a time. Thumbnails and previews go between the files of a copy, so they can wait for a large video to finish. iPhones and other phones were not tested.
+
 ## Views
 
 **View** offers Details, List, Grid, Thumbnails and Columns. In Grid and Thumbnails, change the size with the slider in the same menu, or with **Ctrl** and **+** or **-**. Each pane remembers its own view.

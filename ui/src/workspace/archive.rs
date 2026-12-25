@@ -151,6 +151,10 @@ pub(super) fn may_lead_inside(path: &Path) -> bool {
 
 /// This place and every place above it, from the drive on.
 pub(super) fn trail(location: &Location) -> Vec<(String, Location)> {
+    if let Some(path) = location.phone() {
+        let places = crate::phones::trail(path).into_iter().map(|path| (super::folder_name(&path), Location::Phone { path }));
+        return std::iter::once(("This PC".to_owned(), Location::Computer)).chain(places).collect();
+    }
     let folder = match location {
         Location::Archive { path, .. } => path.parent(),
         _ => location.path(),
@@ -266,7 +270,7 @@ pub(super) fn list(request: &ReadRequest, path: &Path, place: &str) -> io::Resul
         let folders = above.opened.nodes[above.node].children.iter().map(|&child| child as usize).filter(|&child| above.opened.nodes[child].folder);
         siblings = folders.map(|child| row(&above.opened, child, base.join(&*above.opened.nodes[child].name), None)).collect();
     }
-    Ok(Listing { entries, partial, siblings, archive: Some(Summary { extracted, opened: spot.opened, lead: spot.lead }) })
+    Ok(Listing { entries, partial, siblings, archive: Some(Summary { extracted, opened: spot.opened, lead: spot.lead }), room: None })
 }
 
 /// An archive pane and what is selected in it.
@@ -800,8 +804,11 @@ pub(super) fn up(pane: &mut Pane) -> bool {
     true
 }
 
-/// The place that a listed item of an archive pane leads to.
+/// The place that a listed item of an archive or a phone leads to.
 pub(super) fn place_of(pane: &Pane, item: &Path) -> Option<Location> {
+    if pane.view().location.phone().is_some() {
+        return Some(Location::Phone { path: item.to_owned() });
+    }
     let (path, _) = pane.view().location.archive()?;
     Some(Location::Archive { path: path.to_owned(), inside: inside(path, item) })
 }
@@ -828,6 +835,8 @@ pub(super) fn crumbs(location: &Location) -> ModelRc<crate::WorkspaceCrumb> {
         name: name.into(),
         address: match &location {
             Location::Archive { path, inside } => display(path, inside).into(),
+            Location::Phone { path } => crate::phones::display(path).into(),
+            Location::Computer => "This PC".into(),
             _ => location.path().map(super::display).unwrap_or_default().into(),
         },
     });

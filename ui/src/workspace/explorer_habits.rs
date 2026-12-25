@@ -530,6 +530,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!(desk.ui.get_detail().name, "x.txt");
 
     archives_feel_like_folders(&desk, &browser, root.path());
+    phones_feel_like_folders(&desk, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
 }
 
@@ -781,6 +782,82 @@ fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     desk.until("the preview", |ui| ui.get_preview_ready() && ui.get_preview_data().text.contains("Dear reader"));
     desk.ui.invoke_show_quick_look(false);
     desk.ui.set_preview_enabled(false);
+}
+
+fn phones_feel_like_folders(desk: &Desk, root: &Path) {
+    let (phone, away) = (root.join("a phone"), root.join("from the phone"));
+    let camera = phone.join("Internal storage/DCIM/Camera");
+    fs::create_dir_all(&camera).unwrap();
+    fs::create_dir_all(&away).unwrap();
+    for name in ["one.txt", "two.txt"] {
+        fs::write(camera.join(name), format!("this is {name}")).unwrap();
+    }
+    let cable = crate::phones::pretend::connect("Test phone", &phone);
+    let ready = |ui: &WorkspaceWindow| !ui.get_first().loading;
+    let shows = |what: &str, names: &[&str]| desk.until(what, |ui| ready(ui) && {
+        let mut shown = desk.names();
+        shown.sort();
+        shown == names
+    });
+    let enter = |name: &str| {
+        let index = desk.names().iter().position(|row| row == name).unwrap();
+        desk.ui.invoke_open_row(index as i32);
+    };
+
+    // The phone stands beside the drives, and its folders open like any other.
+    desk.ui.invoke_enter_address(r"This PC\Test phone".into());
+    shows("its storage", &["Internal storage"]);
+    desk.ui.invoke_go_up();
+    desk.until("This PC", |ui| ready(ui) && ui.get_first().computer && desk.names().contains(&"Test phone".into()));
+    assert_eq!(desk.chosen(), ["Test phone"]);
+    enter("Test phone");
+    shows("its storage again", &["Internal storage"]);
+    enter("Internal storage");
+    shows("the folders", &["DCIM"]);
+    enter("DCIM");
+    enter_when(desk, "Camera");
+    shows("the photos", &["one.txt", "two.txt"]);
+    let pane = desk.ui.get_first();
+    assert_eq!(pane.location, r"This PC\Test phone\Internal storage\DCIM\Camera");
+    assert!(pane.phone.shown && pane.phone.summary.starts_with("Test phone · 64.0 GB free of 256"), "{}", pane.phone.summary);
+    let crumbs: Vec<_> = desk.ui.get_crumbs().iter().map(|crumb| crumb.name.to_string()).collect();
+    assert_eq!(crumbs, ["This PC", "Test phone", "Internal storage", "DCIM", "Camera"]);
+
+    // Copy here, paste there.
+    desk.press(&[Key::Control], "a");
+    clipboard::put(&[], false).unwrap();
+    desk.press(&[Key::Control], "c");
+    desk.until("the copied files", |ui| ui.get_action_notice().contains("2 items copied"));
+    desk.press(&[], Key::Delete);
+    assert!(desk.ui.get_action_notice().contains("never changes them") && !desk.ui.get_confirm_recycle());
+    desk.open(&away);
+    desk.press(&[Key::Control], "v");
+    shows("the pasted files", &["one.txt", "two.txt"]);
+    assert_eq!(fs::read(away.join("two.txt")).unwrap(), b"this is two.txt");
+
+    // Subfolders and the filter work, and a pulled cable is said plainly.
+    desk.ui.invoke_enter_address(r"This PC\Test phone\Internal storage".into());
+    shows("the storage", &["DCIM"]);
+    desk.ui.invoke_apply_filter("two".into(), true);
+    shows("the found file", &["two.txt"]);
+    desk.ui.invoke_clear_filter();
+    shows("everything", &["DCIM"]);
+    cable.pull_after(0);
+    desk.ui.invoke_refresh();
+    desk.until("the reason", |ui| ready(ui) && ui.get_first().problem.starts_with("This phone is not connected"));
+    assert!(desk.names().is_empty());
+    // It comes back by itself.
+    cable.pull_after(i64::MAX);
+    desk.until("the phone again", |ui| ready(ui) && ui.get_first().problem.is_empty() && desk.names() == ["DCIM"]);
+    assert_eq!(fs::read_dir(&camera).unwrap().count(), 2);
+    cable.pull_after(0);
+    crate::phones::close();
+    desk.open(&away);
+}
+
+fn enter_when(desk: &Desk, name: &str) {
+    desk.until(name, |ui| !ui.get_first().loading && desk.names() == [name]);
+    desk.ui.invoke_open_row(0);
 }
 
 fn search_results(folder: &Path, names: &[&str]) -> Arc<Mutex<crate::SearchState>> {

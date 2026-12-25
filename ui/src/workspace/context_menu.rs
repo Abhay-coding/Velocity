@@ -20,6 +20,8 @@ pub(super) enum Choice {
     Bin(i32),
     /// In an archive: 0 extract, 1 extract to a folder, 2 test, 3 add files.
     Inside(i32),
+    /// From a phone: 0 copy to a folder.
+    Phone(i32),
     ForgetMissing,
     Properties,
     Refresh,
@@ -101,6 +103,12 @@ impl Browser {
                 *request.borrow_mut() = Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), vec![], rows));
                 return;
             }
+            if browser.phone_here().is_some() {
+                let rows = browser.phone_rows(&ui, folder);
+                browser.show_menu(&ui, &rows, 0, -1, rows.len());
+                *request.borrow_mut() = Some((ui.get_active_tab(), ui.get_active_pane(), Some(path), vec![], rows));
+                return;
+            }
             let files = browser.selected_files();
             let (rows, submenu, main) = browser.file_rows(
                 &ui,
@@ -163,6 +171,7 @@ impl Browser {
                 Choice::Refresh => ui.invoke_refresh(),
                 Choice::Bin(action) => browser.bin_action(&ui, action),
                 Choice::Inside(action) => browser.run_inside(&ui, action),
+                Choice::Phone(action) => browser.phone_action(&ui, action),
                 Choice::ForgetMissing => browser.forget_missing(&ui),
                 Choice::Properties if !ui.get_transfer_busy() => ui.invoke_inspect_file(0),
                 _ => {}
@@ -305,6 +314,9 @@ impl Browser {
     fn folder_menu(&self, ui: &WorkspaceWindow) -> Vec<Row> {
         if self.in_archive() {
             return self.archive_folder_menu();
+        }
+        if self.phone_here().is_some() {
+            return self.phone_folder_menu();
         }
         if self.in_bin() {
             return vec![

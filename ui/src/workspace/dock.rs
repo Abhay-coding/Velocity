@@ -66,7 +66,7 @@ impl Dock {
                 ui.set_preview_shown(true);
             }
             let outer = pane.view().location.archive().map(|(path, _)| path.to_owned());
-            (quick || ui.get_preview_shown()).then(|| (entry.path.clone(), entry.row.name.clone(), outer))
+            (quick || ui.get_preview_shown()).then(|| (entry.path.clone(), entry.row.name.clone(), outer, entry.row.folder))
         });
         let mut active = self.active.lock().unwrap();
         if active.as_ref().map(|(path, _)| path) == target.as_ref().map(|(path, ..)| path) {
@@ -80,10 +80,10 @@ impl Dock {
         ui.set_preview_name(
             target
                 .as_ref()
-                .map(|(_, name, _)| name.clone())
+                .map(|(_, name, ..)| name.clone())
                 .unwrap_or_default(),
         );
-        let Some((path, _, outer)) = target else {
+        let Some((path, _, outer, folder)) = target else {
             if ui.get_quick_files() {
                 ui.set_preview_data(PreviewView {
                     kind: PreviewKind::Metadata,
@@ -109,6 +109,21 @@ impl Dock {
             let cancelled = token.clone();
             let loaded = tokio::task::spawn_blocking(move || {
                 let _slot = slot;
+                let most = if quick { MAX_QUICK } else { limit };
+                if crate::phones::is_phone(&path) {
+                    if folder {
+                        return Some(Shown::Note("On the phone. Open it to see what is inside".into()));
+                    }
+                    let switches = Switches { cancel: cancelled.clone(), ..Switches::default() };
+                    return match crate::phones::hold(&path, &switches, most) {
+                        Ok(held) => {
+                            let loaded = crate::preview::load(&held.path, limit, &cancelled)?;
+                            *kept.lock().unwrap() = Some(held);
+                            Some(Shown::Loaded(loaded))
+                        }
+                        Err(error) => Some(Shown::Note(super::phones::trouble(&error))),
+                    };
+                }
                 let Some(outer) = outer else { return crate::preview::load(&path, limit, &cancelled).map(Shown::Loaded) };
                 let switches = Switches { cancel: cancelled.clone(), ..Switches::default() };
                 match archive::visit(&outer, &path, &switches) {
@@ -119,7 +134,7 @@ impl Dock {
                     }
                     _ => {}
                 }
-                match archive::fetch(&outer, &path, &switches, if quick { MAX_QUICK } else { limit }) {
+                match archive::fetch(&outer, &path, &switches, most) {
                     Ok((_, _, held)) => {
                         let loaded = crate::preview::load(&held.path, limit, &cancelled)?;
                         *kept.lock().unwrap() = Some(held);

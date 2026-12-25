@@ -230,7 +230,7 @@ impl SearchMenu {
                     }
                 });
             }
-            Choice::Bin(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
+            Choice::Bin(_) | Choice::Phone(_) | Choice::ForgetMissing | Choice::Options | Choice::Refresh => {}
         }
     }
 

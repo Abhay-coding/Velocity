@@ -4,7 +4,7 @@ import { PreviewContent, PreviewView, PreviewDivider, PreviewHost, Slider } from
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
-import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, DropHint, DropSpot, FileDesk, Question, TransferPanel, TransferStrip } from "files.slint";
+import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, DropHint, DropSpot, FileDesk, PhoneBar, PhoneView, Question, TransferPanel, TransferStrip } from "files.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
 import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
@@ -17,7 +17,7 @@ export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
 export struct WorkspacePane {
     location: string, title: string, scope: string, query: string, status: string, problem: string,
-    indexed: bool, computer: bool, bin: bool, archive: ArchiveView, recursive: bool, loading: bool, descending: bool, selected: int,
+    indexed: bool, computer: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
     siblings: [WorkspaceRow],
     view: FolderView,
@@ -320,6 +320,7 @@ component PanePanel inherits Rectangle {
         }
         if pane.bin: BinBar { chosen: pane.selected >= 0; filled: pane.rows.length > 0; }
         if pane.archive.shown: ArchiveBar { view: pane.archive; slot: slot; }
+        if pane.phone.shown: PhoneBar { view: pane.phone; slot: slot; }
         if pane.view.mode == 0: Rectangle {
             height: max(30px, 26px * Theme.text-scale);
             property <length> corner: position-label == "" && !(filter-expanded || pane.indexed || pane.query != "" || pane.recursive) ? 11px : 0px;
@@ -1100,7 +1101,7 @@ export component WorkspaceShell inherits Rectangle {
                 // Every icon is as wide as the next one, so the number that fits is known.
                 property <int> fits: icons-only ? max(1, floor((self.width - (self.width > 520px ? 130px : 50px) * Theme.text-scale) / 31px)) : 1000;
                 property <bool> chosen: selected-row >= 0 && !current.computer;
-                property <bool> in-folder: location != "" && !current.computer && !current.indexed && !current.archive.shown;
+                property <bool> in-folder: location != "" && !current.computer && !current.indexed && !current.archive.shown && !current.phone.shown;
                 height: max(36px, 32px * Theme.text-scale);
                 background: Theme.surface; border-radius: 10px; border-width: 1px; border-color: Theme.rim;
                 accessible-role: groupbox; accessible-label: "File commands";
@@ -1119,6 +1120,7 @@ export component WorkspaceShell inherits Rectangle {
                             hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
                             active: item.id == "preview" && preview-shown;
                             enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder) || (item.id == "paste" && current.archive.editable)) && !(item.waits && FileDesk.job-running)
+                                && !(current.phone.shown && (item.id == "cut" || item.id == "rename" || item.id == "delete" || item.id == "reveal"))
                                 && !(current.archive.shown && (item.id == "cut" || (!current.archive.editable && (item.id == "rename" || item.id == "delete"))));
                             clicked => { bar-run(item.id); }
                             context(x, y) => { close-menus(); BarDesk.customize(); }
@@ -1519,7 +1521,7 @@ export component WorkspaceShell inherits Rectangle {
                     MenuButton { text: "Size column"; filter: true; active: current.view.size; clicked => { change-view(4, current.view.size ? 0 : 1); } }
                     MenuButton { text: "Type column"; filter: true; active: current.view.kind; clicked => { change-view(5, current.view.kind ? 0 : 1); } }
                 }
-                if current.view.mode == 0: MenuButton { text: "Folder sizes"; accessible-name: "Show folder sizes in the Size column"; filter: true; active: current.view.folder-sizes; enabled: current.view.size && !current.computer; clicked => { change-view(7, current.view.folder-sizes ? 0 : 1); } }
+                if current.view.mode == 0: MenuButton { text: "Folder sizes"; accessible-name: "Show folder sizes in the Size column"; filter: true; active: current.view.folder-sizes; enabled: current.view.size && !current.computer && !current.phone.shown; clicked => { change-view(7, current.view.folder-sizes ? 0 : 1); } }
                 Rectangle { height: 1px; background: Theme.divider; }
                 MenuButton { text: "Windows accent"; filter: true; active: Theme.windows-accent; clicked => { Theme.windows-accent = !Theme.windows-accent; } }
             }

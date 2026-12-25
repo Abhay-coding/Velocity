@@ -261,6 +261,13 @@ impl Drop for Apartment {
 
 pub(super) fn computer(request: &ReadRequest) -> io::Result<Listing> {
     let mut entries = devices(request).unwrap_or_default();
+    for (phone, id) in super::phones::devices() {
+        // Windows lists the phone too, but only its own windows can open that entry.
+        if let Some(id) = id.map(|id| id.to_lowercase()) {
+            entries.retain(|entry| !entry.shell || !entry.path.to_string_lossy().to_lowercase().contains(&id));
+        }
+        entries.push(phone);
+    }
     let drives = unsafe { GetLogicalDrives() };
     for drive in 0..26 {
         if request.cancelled.load(Ordering::Acquire) {

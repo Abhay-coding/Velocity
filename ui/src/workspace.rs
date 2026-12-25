@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     commands::{self, Action, Commands, Context, Target},
-    open_path, shell_open, ArchiveView, FileCommand, FolderView, OpenError, Theme, WorkspacePane,
+    open_path, shell_open, ArchiveView, FileCommand, FolderView, OpenError, PhoneView, Theme, WorkspacePane,
     WorkspacePlace, WorkspaceTab, WorkspaceWindow,
 };
 
@@ -45,6 +45,7 @@ mod file_commands;
 mod found;
 mod handed;
 mod model;
+mod phones;
 mod photos;
 mod places;
 pub(crate) mod quick;
@@ -188,6 +189,7 @@ impl Browser {
         crate::explorer_menu::wire(ui);
         browser.wire_drag(ui);
         browser.wire_archives(ui);
+        browser.wire_phones(ui);
         browser.wire_questions(ui);
         browser.wire_places(ui);
         browser.wire_tags(ui);
@@ -428,11 +430,13 @@ impl Browser {
         }
         (0..2).for_each(|slot| self.measure_pane(ui, slot));
         self.tidy_archives();
+        self.follow_phones();
     }
 
     fn load(&self, ui: &WorkspaceWindow, request: ReadRequest) {
         let (weak, state, services) = (ui.as_weak(), self.state.clone(), self.services.clone());
         let (dock, runtime) = (self.dock.clone(), self.services.runtime.clone());
+        let early = (ui.as_weak(), self.state.clone());
         self.services.runtime.spawn(async move {
             let key = request.key;
             let listing = if request.view.location == Location::Indexed {
@@ -466,6 +470,22 @@ impl Browser {
                 }
                 tokio::task::spawn_blocking(move || {
                     let _slot = slot;
+                    if let Some(path) = request.view.location.phone() {
+                        return phones::list(&request, path, &|entries| {
+                            let state = early.1.clone();
+                            let _ = early.0.upgrade_in_event_loop(move |ui| {
+                                let mut state = state.lock().unwrap();
+                                if let Some(pane) = state.active_mut().filter(|tab| tab.id == key.tab).and_then(|tab| {
+                                    tab.panes.iter_mut().enumerate().find(|(_, pane)| pane.key(key.tab) == key && !pane.entries.is_empty())
+                                }) {
+                                    pane.1.set_scroll(ui.invoke_pane_scroll(pane.0 as i32));
+                                }
+                                if let Some(slot) = state.early(key, entries) {
+                                    paint_pane(&ui, &state.active().unwrap().panes[slot], slot, true);
+                                }
+                            });
+                        });
+                    }
                     model::list(&request)
                 })
                 .await
@@ -615,6 +635,10 @@ impl Browser {
                 this.navigate(&ui, archive::up);
                 return;
             }
+            if this.phone_here().is_some() {
+                this.navigate(&ui, phones::up);
+                return;
+            }
             this.navigate(&ui, |pane| {
                 let Some(parent) = pane
                     .view()
@@ -645,6 +669,18 @@ impl Browser {
                 } else {
                     this.problem(&ui, "Choose a name from Places, such as shell:Downloads".into());
                 }
+            } else if address.eq_ignore_ascii_case("This PC") {
+                ui.invoke_close_address();
+                this.navigate(&ui, |pane| {
+                    pane.visit_location(Location::Computer);
+                    true
+                });
+            } else if let Some(path) = crate::phones::typed(address) {
+                ui.invoke_close_address();
+                this.navigate(&ui, |pane| {
+                    pane.visit_location(Location::Phone { path });
+                    true
+                });
             } else if let Some(path) = places::address_path(address) {
                 ui.invoke_close_address();
                 if !archive::may_lead_inside(&path) {
@@ -898,7 +934,7 @@ impl Browser {
         else {
             return;
         };
-        if pane_ui.revision != revision(pane) {
+        if pane_ui.revision != revision(pane) || (pane.loading() && pane.view().location.phone().is_some()) {
             return;
         }
         let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
@@ -912,7 +948,7 @@ impl Browser {
             .skip(first)
             .take((end - first) * 2)
             .filter(|(index, entry)| {
-                !entry.row.folder && !entry.shell && !ready.contains(index) && crate::preview::has_thumbnail(&entry.path)
+                !entry.row.folder && (!entry.shell || crate::phones::is_phone(&entry.path)) && !ready.contains(index) && crate::preview::has_thumbnail(&entry.path)
             })
             .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
@@ -945,7 +981,7 @@ impl Browser {
             files: tab.is_some_and(|tab| {
                 let pane = tab.active();
                 pane.selected()
-                    .is_some_and(|index| !pane.entries[index].shell || pane.archive.is_some())
+                    .is_some_and(|index| !pane.entries[index].shell || pane.archive.is_some() || pane.view().location.phone().is_some())
                     || pane
                         .entries
                         .iter()
@@ -1075,6 +1111,13 @@ impl Browser {
                 .map(|index| pane.entries[index].path.clone());
             match pane.view().location.archive() {
                 Some(_) if action == Action::OpenContaining => return,
+                None if pane.view().location.phone().is_some() => {
+                    if action == Action::OpenContaining {
+                        return;
+                    }
+                    let paths = pane.chosen_items();
+                    (paths.iter().map(|path| PathBuf::from(crate::phones::display(path))).collect(), None)
+                }
                 Some(_) => (pane.chosen_items(), pane.selected().map(|index| pane.entries[index].path.clone())),
                 None => (pane.chosen(), cursor),
             }
@@ -1228,6 +1271,9 @@ impl Browser {
         if self.in_archive() {
             return self.open_inside(ui, path, folder);
         }
+        if crate::phones::is_phone(&path) {
+            return self.open_on_phone(ui, path, folder);
+        }
         if shell {
             if self.in_bin() {
                 ui.set_action_notice("Restore this item to open it".into());
@@ -1378,6 +1424,7 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
             inside.rsplit('/').next().filter(|name| !name.is_empty()).map_or_else(|| folder_name(path), str::to_owned),
             archive::display(path, inside),
         ),
+        Location::Phone { path } => (folder_name(path), crate::phones::display(path)),
         Location::Computer => ("This PC".into(), "This PC".into()),
         Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         Location::Indexed => (
@@ -1423,12 +1470,13 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     ui.set_can_back(pane.can_back());
     ui.set_can_forward(pane.can_forward());
     let archive = pane.view().location.archive();
-    ui.set_can_up(archive.is_some() || path.and_then(Path::parent).is_some_and(Path::is_absolute));
+    ui.set_can_up(archive.is_some() || pane.view().location.phone().is_some() || path.and_then(Path::parent).is_some_and(Path::is_absolute));
     ui.set_crumbs(archive::crumbs(&pane.view().location));
     let address = match &pane.view().location {
         Location::Namespace { name, .. } => name.clone(),
         Location::Tag { id, name } => tags::name(*id).unwrap_or_else(|| name.clone()),
         Location::Archive { path, inside } => archive::display(path, inside),
+        Location::Phone { path } => crate::phones::display(path),
         _ => path.map(display).unwrap_or_default(),
     };
     ui.invoke_show_address(address.into());
@@ -1449,6 +1497,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         Location::Tag { .. } => "Tagged items",
         Location::Archive { .. } if visit.recursive => "Archive folder and subfolders",
         Location::Archive { .. } => "In the archive",
+        Location::Phone { .. } if visit.recursive => "Phone folder and subfolders",
+        Location::Phone { .. } => "On the phone",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
     };
@@ -1501,6 +1551,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         location: match &visit.location {
             Location::Namespace { name, .. } => name.as_str().into(),
             Location::Archive { path, inside } => archive::display(path, inside).into(),
+            Location::Phone { path } => crate::phones::display(path).into(),
             _ => visit.location.path().map(display).unwrap_or_default().into(),
         },
         title: match &visit.location {
@@ -1514,6 +1565,12 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
         bin: visit.location.is_bin(),
+        phone: visit.location.phone().map_or_else(Default::default, |path| PhoneView {
+            shown: true,
+            ready: !pane.loading() && !pane.entries.is_empty(),
+            summary: phones::summary(path, pane.room).into(),
+            chosen: visit.marks.count().max(usize::from(selected.is_some())) as i32,
+        }),
         archive: ArchiveView {
             shown: visit.location.archive().is_some(),
             ready: pane.archive.is_some(),
@@ -1621,6 +1678,10 @@ fn paint_tags(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
 
 fn revision(pane: &Pane) -> slint::SharedString {
     let key = pane.key(0);
+    if pane.view().location.phone().is_some() {
+        // Rows move while a phone is still read, so no picture may stay from before.
+        return format!("{}:{}:{}:{}", key.pane, key.generation, pane.entries.len(), pane.loading()).into();
+    }
     format!("{}:{}", key.pane, key.generation).into()
 }
 
