@@ -196,6 +196,43 @@ fn files_that_cannot_be_read_are_left_out_and_named() {
     }
 }
 
+/// More than one block at a time: programs, files that are larger than a block, and many small ones.
+#[test]
+fn seven_zip_blocks_packed_side_by_side_are_whole() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let room = Room::new();
+    let from = room.at("from/Trip");
+    // Real machine code, so the filter for programs has something to do.
+    let mut program = vec![0; 17 << 20];
+    File::open(std::env::current_exe().unwrap()).unwrap().read_exact(&mut program).unwrap();
+    for (name, size) in [("one.exe", 17 << 20), ("two.DLL", 3 << 20), ("three.dll", 100_001)] {
+        fs::write(from.join(name), &program[..size]).unwrap();
+    }
+    fs::write(from.join("first.csv"), text(5 << 20)).unwrap();
+    fs::write(from.join("second.csv"), text(17 << 20)).unwrap();
+    for number in 0..2500 {
+        fs::write(from.join(format!("días/{number}.txt")), text(number * 7)).unwrap();
+    }
+    let expected = tree(&room.at("from"));
+    let secret = Secret::new("Password 1");
+    let recipe = Recipe { name: "Blocks".into(), container: Container::SevenZip, effort: Effort::Fast, secret: secret.clone(), hide_names: true, part: None };
+    let (made, problems) = room.create(&recipe);
+    let made = made.unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    same(&expected, &room.unpack(&made.files[0], &secret), "all");
+    seven_agrees(&made.files[0], "Password 1", &expected);
+    room.switches.progress.copied.store(0, Ordering::Relaxed);
+
+    let locked = ["one.exe", "second.csv", "días/1200.txt", "días/2499.txt"];
+    let _held: Vec<_> = locked.iter().map(|name| fs::OpenOptions::new().read(true).share_mode(0).open(from.join(name)).unwrap()).collect();
+    let (made, problems) = room.create(&Recipe { secret: Secret::default(), hide_names: false, ..recipe });
+    assert_eq!(problems.len(), locked.len(), "{problems:?}");
+    let mut rest = expected;
+    rest.retain(|name, _| !locked.iter().any(|locked| name.ends_with(locked)));
+    same(&rest, &room.unpack(&made.unwrap().files[0], &Secret::default()), "without the locked files");
+    assert_eq!(room.switches.progress.copied.load(Ordering::Relaxed), total(&room));
+}
+
 /// Counted from the listing, because the locked files cannot be read.
 fn total(room: &Room) -> u64 {
     plan_for(&room.sources(), &Switches::default(), &mut vec![]).unwrap().bytes
@@ -289,7 +326,7 @@ fn time_to_pack() {
             let plan = plan_for(&[PathBuf::from(&from)], &switches, &mut problems).unwrap();
             let (files, bytes) = (plan.sources.len(), plan.bytes);
             let made = create(plan, &Recipe { name: name.clone(), container, effort, ..Recipe::default() }, Path::new(&to), &switches, &mut problems).unwrap();
-            println!("{name}: {files} items, {} MB to {} MB in {:.1?}, most memory {} MB, {} problems", bytes >> 20, made.size >> 20, started.elapsed(), most_memory() >> 20, problems.len());
+            println!("{name}: {files} items, {} MB to {:.1} MB in {:.1?}, most memory {} MB, {} problems", bytes >> 20, made.size as f64 / f64::from(1 << 20), started.elapsed(), most_memory() >> 20, problems.len());
         }
     }
 }

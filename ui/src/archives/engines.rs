@@ -245,7 +245,7 @@ pub(super) fn member(path: &Path, member: &Member, switches: &Switches, mut outp
 }
 
 /// Memory for dictionaries: half of what is free now.
-fn spare_memory() -> u64 {
+pub(super) fn spare_memory() -> u64 {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX { dwLength: size_of_val(&MEMORYSTATUSEX::default()) as u32, ..Default::default() };
     let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
@@ -463,7 +463,6 @@ fn seven_fit(parts: &[PathBuf], switches: &Switches) -> Result<Fit> {
 }
 
 fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
-    use sevenz_rust2::BlockDecoder;
     let switches = output.switches();
     let mut disc = Disc::open(parts, switches)?;
     let archive = open_seven(&mut disc, parts, switches)?;
@@ -478,45 +477,85 @@ fn seven(parts: &[PathBuf], output: &Arc<Output>) -> Result<()> {
             output.pour(&entry.name, Some(0), seven_time(entry), &mut io::empty(), &mut buffer)?;
         }
     }
-    let password = switches.secret.seven();
-    for block in 0..archive.blocks.len() {
-        let mut handled = 0;
-        let decoder = BlockDecoder::new_with_memory_limit(1, limit, block, &archive, &password, &mut disc);
-        let count = decoder.entry_count();
-        let first = archive.stream_map.block_first_file_index[block];
-        // Files after the last chosen one need not be read.
-        let Some(last) = archive.files[first..first + count].iter().rposition(|entry| entry.has_stream && output.wants(&entry.name)) else { continue };
-        let result = decoder.for_each_entries(&mut |entry, data| {
-            if handled > last {
-                return Ok(false);
-            }
-            handled += 1;
-            if !entry.has_stream {
-                return Ok(true);
-            }
-            // The data of a skipped file still has to pass, because the next one follows it.
-            let whole = if seven_link(entry) {
-                output.problem(&entry.name, LINK);
-                drain(data, output, &mut buffer)?;
-                true
-            } else {
-                output.pour(&entry.name, Some(entry.size), seven_time(entry), data, &mut buffer)?
-            };
-            if whole { Ok(true) } else { Err(sevenz_rust2::Error::Other(AFTER.into())) }
-        });
-        let Err(error) = result else { continue };
-        if output.halted() {
-            break;
+    // The first file with a name stays, so repeated names need the order of the archive.
+    let mut seen = HashSet::new();
+    let repeated = archive.files.iter().any(|entry| !seen.insert(entry.name.to_lowercase()));
+    drop(seen);
+    let needed = archive.blocks.iter().map(seven_memory).max().unwrap_or(0);
+    let room = (spare_memory() / needed.max(1)).min(WORKERS as u64) as usize;
+    let workers = if repeated { 1 } else { room.clamp(1, archive.blocks.len().max(1)) };
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (mut disc, archive, next) = (disc.clone(), &archive, &next);
+            scope.spawn(move || {
+                let mut buffer = vec![0; CHUNK];
+                loop {
+                    let block = next.fetch_add(1, Ordering::Relaxed);
+                    if block >= archive.blocks.len() || output.ended() {
+                        return;
+                    }
+                    seven_block(archive, block, &mut disc, limit / workers, output, &mut buffer);
+                }
+            });
         }
-        let reason = match error {
-            sevenz_rust2::Error::Other(text) if text == AFTER => AFTER.to_owned(),
-            error => seven_error(error, switches).to_string(),
-        };
-        for entry in archive.files[first..first + count].iter().skip(handled).filter(|entry| entry.has_stream) {
-            output.problem(&entry.name, reason.as_str());
-        }
-    }
+    });
     Ok(())
+}
+
+/// Memory for one block, or more than there is when that is not known.
+fn seven_memory(block: &sevenz_rust2::Block) -> u64 {
+    let coder = |coder: &sevenz_rust2::Coder| {
+        let method = sevenz_rust2::EncoderMethod::by_id(coder.encoder_method_id());
+        let properties = coder.properties();
+        match method.map(|method| method.name()) {
+            Some("LZMA2") => properties.first().map(|&size| if size >= 40 { u64::from(u32::MAX) } else { u64::from(2 | size & 1) << (size / 2 + 11) }),
+            Some("LZMA") => properties.get(1..5).map(|size| u64::from(u32::from_le_bytes(size.try_into().unwrap()))),
+            Some("PPMD") => None,
+            _ => Some(1 << 20),
+        }
+    };
+    block.coders.iter().map(coder).sum::<Option<u64>>().map_or(u64::MAX, |size| size + (8 << 20))
+}
+
+fn seven_block(archive: &sevenz_rust2::Archive, block: usize, disc: &mut Disc, limit: usize, output: &Arc<Output>, buffer: &mut [u8]) {
+    let switches = output.switches();
+    let password = switches.secret.seven();
+    let mut handled = 0;
+    let decoder = sevenz_rust2::BlockDecoder::new_with_memory_limit(1, limit, block, archive, &password, disc);
+    let count = decoder.entry_count();
+    let first = archive.stream_map.block_first_file_index[block];
+    // Files after the last chosen one need not be read.
+    let Some(last) = archive.files[first..first + count].iter().rposition(|entry| entry.has_stream && output.wants(&entry.name)) else { return };
+    let result = decoder.for_each_entries(&mut |entry, data| {
+        if handled > last {
+            return Ok(false);
+        }
+        handled += 1;
+        if !entry.has_stream {
+            return Ok(true);
+        }
+        // The data of a skipped file still has to pass, because the next one follows it.
+        let whole = if seven_link(entry) {
+            output.problem(&entry.name, LINK);
+            drain(data, output, buffer)?;
+            true
+        } else {
+            output.pour(&entry.name, Some(entry.size), seven_time(entry), data, buffer)?
+        };
+        if whole { Ok(true) } else { Err(sevenz_rust2::Error::Other(AFTER.into())) }
+    });
+    let Err(error) = result else { return };
+    if output.halted() {
+        return;
+    }
+    let reason = match error {
+        sevenz_rust2::Error::Other(text) if text == AFTER => AFTER.to_owned(),
+        error => seven_error(error, switches).to_string(),
+    };
+    for entry in archive.files[first..first + count].iter().skip(handled).filter(|entry| entry.has_stream) {
+        output.problem(&entry.name, reason.as_str());
+    }
 }
 
 const AFTER: &str = "It comes after damaged data that it depends on";

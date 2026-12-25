@@ -13,6 +13,7 @@ use anyhow::{ensure, Result};
 use super::{ahead::{Ahead, Opened}, cores, volumes::Volumes, Effort, Expected, Feed, Plan, Reading, Recipe, Source};
 use crate::{
     archives::{
+        engines::spare_memory,
         system_reader::{Packer, Stream},
         unpack::Switches,
     },
@@ -107,7 +108,7 @@ pub(super) fn write(plan: &Plan, recipe: &Recipe, switches: &Switches, output: &
     let (level, threads) = match recipe.effort {
         Effort::Fast => (3, cores().min(8)),
         Effort::Balanced => (9, cores().min(3)),
-        Effort::Smallest => (16, cores().min(2)),
+        Effort::Smallest => (16, cores().min(8).min((spare_memory() / 2 / (100 << 20)) as usize).max(2)),
     };
     let fault = Rc::new(RefCell::new(None));
     let packer = Packer::new(output, level, threads, fault.clone())?;

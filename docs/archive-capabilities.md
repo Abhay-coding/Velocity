@@ -79,15 +79,24 @@ Measured on 24 December 2026 on one Windows 11 PC with 20 threads, 16 GB of memo
 
 Archives packed with a larger dictionary need about that much memory.
 
-Highest memory use while creating archives, on the same PC with a mix of text, half-packed data and JPG files. The large set has 100,000 files and 10 GB, the small one 10,000 files and 1 GB.
+### Creating archives
+
+Measured on 25 December 2026 on the same PC with 2,975 files: source code, programs and one packed video, 330 MB in all. The files were in the Windows file cache. The time of Velocity includes reading the finished archive again to check it, which the other programs do not do. Each value comes from one or two runs of an optimized test build, without the window.
 
 | Format | Fast | Balanced | Smallest |
 | --- | --- | --- | --- |
-| ZIP | 109 MB, large set | 108 MB, large set | 39 MB, small set |
-| 7z | 179 MB, large set | 259 MB, small set | 205 MB, small set |
-| tar.zst | 192 MB, small set | 249 MB, large set | 215 MB, small set |
+| Velocity, ZIP | 0.8 s, 118 MB | 0.9 s, 110 MB | 1.4 s, 109 MB |
+| Velocity, 7z | 3.1 s, 94 MB | 10.3 s, 88 MB | 29 to 32 s, 85 MB |
+| Velocity, tar.zst | 0.7 s, 105 MB | 1.9 s, 96 MB | 10.3 s, 93 MB |
+| 7-Zip, ZIP | | 6.8 s, 107 MB | |
+| 7-Zip, 7z (levels 1, 5 and 9) | 3.2 s, 95 MB | 39.4 s, 85 MB | 57.4 s, 80 MB |
+| WinRAR, RAR (normal) | | 6.6 s, 93 MB | |
 
-A run of 7z Balanced on the large set was stopped after four minutes and had reached 285 MB. 7-Zip and the `tar` command of Windows opened the archives made in these tests. 7z is the slowest format to create: Smallest needed 12 minutes for the small set.
+7-Zip makes 7z files up to 6 percent smaller. The 7z file made with Balanced unpacks in 3.0 seconds.
+
+7z packs several blocks at once. It uses up to a quarter of the free memory and at most about 1 GB, however large the archive is: here 294 MB with Fast and 920 MB with Balanced. With little free memory it uses fewer threads and takes longer. tar.zst used up to 640 MB with Smallest and 252 MB with Balanced. ZIP stayed below 110 MB with 100,000 files and 10 GB.
+
+7-Zip, WinRAR and the `tar` command of Windows opened the 7z file made with Balanced.
 
 ## Browse an archive like a folder
 

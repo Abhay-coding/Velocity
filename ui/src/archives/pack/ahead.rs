@@ -38,6 +38,7 @@ struct State {
 
 struct Shared {
     files: Vec<(PathBuf, u64)>,
+    most_bytes: u64,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -70,7 +71,7 @@ impl Shared {
             }
             let (path, size) = &self.files[state.next];
             // The one that is waited for always gets through.
-            let room = state.next == state.turn || (state.next - state.turn < MOST_FILES && state.bytes + weight(*size) <= MOST_BYTES);
+            let room = state.next == state.turn || (state.next - state.turn < MOST_FILES && state.bytes + weight(*size) <= self.most_bytes);
             if !room {
                 state = self.changed.wait(state).unwrap();
                 continue;
@@ -89,9 +90,14 @@ impl Shared {
 
 impl Ahead {
     pub fn new(files: Vec<(PathBuf, u64)>) -> Self {
-        let threads = THREADS.min(files.len());
+        Self::shared(files, 1)
+    }
+
+    /// With a part of the usual threads and memory, for `share` of these at the same time.
+    pub fn shared(files: Vec<(PathBuf, u64)>, share: usize) -> Self {
+        let threads = THREADS.div_ceil(share).max(2).min(files.len());
         let state = State { next: 0, turn: 0, bytes: 0, ready: HashMap::new(), stop: false };
-        let shared = Arc::new(Shared { files, state: Mutex::new(state), changed: Condvar::new() });
+        let shared = Arc::new(Shared { files, most_bytes: MOST_BYTES / share as u64, state: Mutex::new(state), changed: Condvar::new() });
         let threads = (0..threads)
             .map(|_| {
                 let shared = shared.clone();

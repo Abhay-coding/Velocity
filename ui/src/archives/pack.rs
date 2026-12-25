@@ -11,7 +11,7 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     time::SystemTime,
 };
 
@@ -257,6 +257,8 @@ struct Reading {
     pub count: Cell<u64>,
     /// The file that could not be read, and why.
     pub failed: Cell<Option<(usize, String)>>,
+    /// Set when another thread has failed and the rest is not needed.
+    pub over: Arc<AtomicBool>,
     /// Where files without one of their own come from.
     pub ahead: Option<Ahead>,
 }
@@ -296,7 +298,7 @@ impl Feed {
 impl Read for Feed {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if self.at == self.buffer.len() && !self.done {
-            if self.switches.halted() {
+            if self.switches.halted() || self.shared.over.load(Ordering::Relaxed) {
                 return Err(io::Error::other("Canceled"));
             }
             if let Err(error) = self.fill() {
