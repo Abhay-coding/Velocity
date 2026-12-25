@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    fs::{self, FileType, Metadata},
+    fs::{self, Metadata},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,6 +14,10 @@ use crate::{Entry, Metadata as EntryMetadata, RootCoverage, RootState};
 #[derive(Clone)]
 pub(crate) struct Exclusions {
     patterns: Vec<Pattern>,
+    /// Names from patterns like `**/node_modules/**`. Comparing a name is far quicker than a pattern.
+    folders: Vec<String>,
+    /// The patterns that need real matching.
+    others: Vec<Pattern>,
     #[cfg(windows)]
     cache_directory: Option<String>,
 }
@@ -24,10 +28,17 @@ impl Exclusions {
             .iter()
             .map(|pattern| Pattern::new(&pattern.replace('\\', "/")))
             .collect::<Result<Vec<_>, _>>()
-            .map(|patterns| Self {
-                patterns,
-                #[cfg(windows)]
-                cache_directory: None,
+            .map(|patterns| {
+                let (folders, others) = patterns.iter().partition::<Vec<_>, _>(|pattern| folder_name(pattern).is_some());
+                let folders = folders.into_iter().filter_map(folder_name).map(str::to_owned).collect();
+                let others = others.into_iter().cloned().collect();
+                Self {
+                    patterns,
+                    folders,
+                    others,
+                    #[cfg(windows)]
+                    cache_directory: None,
+                }
             })
     }
 
@@ -46,6 +57,18 @@ impl Exclusions {
         (patterns, self.cache_directory.clone())
     }
 
+    /// `matches` for something in a folder that is not excluded itself. The path is only made when needed.
+    pub(crate) fn matches_child(&self, name: &std::ffi::OsStr, is_directory: bool, path: impl FnOnce() -> PathBuf) -> bool {
+        #[cfg(windows)]
+        let simple = self.others.is_empty() && self.cache_directory.is_none();
+        #[cfg(not(windows))]
+        let simple = self.others.is_empty();
+        if simple {
+            return is_directory && self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder));
+        }
+        self.matches(&path(), is_directory)
+    }
+
     pub(crate) fn matches(&self, path: &Path, is_directory: bool) -> bool {
         #[cfg(windows)]
         if let Some(cache) = &self.cache_directory {
@@ -58,13 +81,25 @@ impl Exclusions {
                 return true;
             }
         }
-        let normalized = path.to_string_lossy().replace('\\', "/");
+        let text = path.to_string_lossy();
+        if !self.folders.is_empty() {
+            let mut parts = text.split(['/', '\\']);
+            // The last part is only a folder when the path is one.
+            if !is_directory { parts.next_back(); }
+            if parts.any(|part| self.folders.iter().any(|folder| part.eq_ignore_ascii_case(folder))) {
+                return true;
+            }
+        }
+        if self.others.is_empty() {
+            return false;
+        }
+        let normalized = text.replace('\\', "/");
         let options = MatchOptions {
             case_sensitive: false,
             require_literal_separator: true,
             require_literal_leading_dot: false,
         };
-        self.patterns.iter().any(|pattern| {
+        self.others.iter().any(|pattern| {
             pattern.matches_with(&normalized, options)
                 || (is_directory && pattern.matches_with(&format!("{normalized}/"), options))
         })
@@ -74,6 +109,12 @@ impl Exclusions {
         path.ancestors()
             .any(|ancestor| self.matches(ancestor, true))
     }
+}
+
+/// The name in `**/name/**` when it has no wildcard.
+fn folder_name(pattern: &Pattern) -> Option<&str> {
+    let name = pattern.as_str().strip_prefix("**/")?.strip_suffix("/**")?;
+    (!name.is_empty() && !name.contains(['*', '?', '[', ']', '/'])).then_some(name)
 }
 
 #[cfg(windows)]
@@ -89,29 +130,21 @@ fn cache_path_key(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn is_reparse_point(metadata: &Metadata) -> bool {
+pub(crate) fn is_reparse_point(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & 0x400 != 0
 }
 
 #[cfg(not(windows))]
-fn is_reparse_point(metadata: &Metadata) -> bool {
+pub(crate) fn is_reparse_point(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
-}
-
-fn skip_entry(file_type: FileType, path: &Path) -> bool {
-    // Windows reports junctions as symlinks. Check directory attributes too,
-    // so other directory reparse points cannot lead out of scope.
-    file_type.is_symlink()
-        || (file_type.is_dir()
-            && fs::symlink_metadata(path).map_or(true, |metadata| is_reparse_point(&metadata)))
 }
 
 pub(crate) fn make_entry(parent: &Arc<Path>, name: OsString, is_directory: bool, metadata: EntryMetadata) -> Arc<Entry> {
     entry_with_parent_key(parent, None, name, is_directory, metadata)
 }
 
-fn entry_with_parent_key(
+pub(crate) fn entry_with_parent_key(
     parent: &Arc<Path>,
     normalized_parent: Option<&Arc<str>>,
     mut name: OsString,
@@ -137,7 +170,7 @@ fn entry_with_parent_key(
     })
 }
 
-fn normalized_parent_key(parent: &Path) -> Arc<str> {
+pub(crate) fn normalized_parent_key(parent: &Path) -> Arc<str> {
     let mut key = path_key(parent);
     if !key.ends_with('/') {
         key.push('/');
@@ -249,21 +282,20 @@ pub(crate) fn reconcile_files(
     Some(updated)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan(
     root: PathBuf,
     exclusions: &Exclusions,
     visited: &mut HashSet<PathBuf>,
     entries: &mut Vec<Arc<Entry>>,
     #[cfg_attr(not(windows), allow(unused_variables))] ntfs_batch_bytes: Option<usize>,
-    cancelled: impl Fn() -> bool,
+    pace: crate::walk::Pace,
+    cancelled: impl Fn() -> bool + Sync,
     mut progress: impl FnMut(u64),
 ) -> RootCoverage {
     let mut coverage = RootCoverage::new(root.clone(), RootState::Ready);
-    let root_entries = match open_root(&root, exclusions, visited) {
-        Ok(Some((canonical, entries))) => {
-            coverage.canonical = Some(canonical);
-            entries
-        }
+    match open_root(&root, exclusions, visited) {
+        Ok(Some((canonical, _))) => coverage.canonical = Some(canonical),
         Ok(None) => {
             coverage.state = RootState::Skipped;
             return coverage;
@@ -277,7 +309,7 @@ pub(crate) fn scan(
             coverage.detail = Some(error.to_string());
             return coverage;
         }
-    };
+    }
     #[cfg(windows)]
     {
         coverage.volume = crate::windows::volume(&root);
@@ -317,55 +349,11 @@ pub(crate) fn scan(
             }
         }
     }
-    let mut pending = vec![(Arc::<Path>::from(root), root_entries)];
-    while let Some((parent, children)) = pending.pop() {
-        let key = normalized_parent_key(&parent);
-        for child in children {
-            if cancelled() {
-                return coverage;
-            }
-            let child = match child {
-                Ok(child) => child,
-                Err(error) => {
-                    coverage.skip(&parent, &error.to_string());
-                    continue;
-                }
-            };
-            let path = child.path();
-            let file_type = match child.file_type() {
-                Ok(file_type) => file_type,
-                Err(error) => {
-                    coverage.skip(&path, &error.to_string());
-                    continue;
-                }
-            };
-            if exclusions.matches(&path, file_type.is_dir()) {
-                coverage.skip(&path, "excluded");
-                continue;
-            }
-            if skip_entry(file_type, &path) {
-                coverage.skip(&path, "reparse point or unreadable directory");
-                continue;
-            }
-            // Only publish a directory after confirming that this user can list it.
-            if file_type.is_dir() {
-                match fs::read_dir(&path) {
-                    Ok(children) => pending.push((Arc::from(path), children)),
-                    Err(error) => {
-                        coverage.skip(&path, &error.to_string());
-                        continue;
-                    }
-                }
-            }
-            // Windows already returned these with the listing, so this reads nothing from the disk.
-            let metadata = child.metadata().map_or_else(|_| EntryMetadata::default(), |metadata| EntryMetadata::from(&metadata));
-            entries.push(entry_with_parent_key(&parent, Some(&key), child.file_name(), file_type.is_dir(), metadata));
-            coverage.entries += 1;
-            if coverage.entries.is_multiple_of(256) {
-                progress(coverage.entries);
-            }
-        }
-    }
+    let (found, skips) = crate::walk::walk(&root, exclusions, pace, &cancelled, &mut progress);
+    coverage.entries = found.len() as u64;
+    coverage.skipped = skips.count;
+    coverage.examples = skips.examples;
+    entries.extend(found);
     coverage
 }
 
@@ -387,4 +375,42 @@ pub(crate) fn open_root(
     }
     visited.insert(canonical.clone());
     Ok(Some((canonical, entries)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_exclude_the_same_as_their_patterns() {
+        let patterns = ["**/node_modules/**", "**/.git/**", "**/Program Files (x86)/**", "**/$Recycle.Bin/**", "**/Ärger/**"].map(String::from);
+        let quick = Exclusions::new(&patterns).unwrap();
+        assert_eq!((quick.folders.len(), quick.others.len()), (5, 0));
+        let slow = Exclusions { folders: Vec::new(), others: quick.patterns.clone(), ..quick.clone() };
+        let names = ["node_modules", "NODE_Modules", ".git", ".gitignore", "x.git", "program files (X86)", "$recycle.bin", "Ärger", "ärger", "src", "a b"];
+        let mut excluded = 0;
+        for start in [r"C:\", r"\\server\share\", "/", r"C:\Ärger\"] {
+            for one in names {
+                for two in names {
+                    for path in [format!("{start}{one}"), format!("{start}{one}\\{two}"), format!("{start}src/{one}/{two}")] {
+                        for directory in [false, true] {
+                            let path = Path::new(&path);
+                            assert_eq!(quick.matches(path, directory), slow.matches(path, directory), "{} {directory}", path.display());
+                            excluded += usize::from(quick.matches(path, directory));
+                            if !path.parent().is_some_and(|parent| slow.excludes_root(parent)) {
+                                let child = quick.matches_child(path.file_name().unwrap(), directory, || unreachable!());
+                                assert_eq!(child, slow.matches(path, directory), "{} {directory}", path.display());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(excluded > 500);
+        let mixed = Exclusions::new(&["**/*.tmp".into(), "**/a?b/**".into(), "**/one/two/**".into(), "**/kept/**".into()]).unwrap();
+        assert_eq!((mixed.folders.len(), mixed.others.len()), (1, 3));
+        assert!(mixed.matches_child("x.TMP".as_ref(), false, || PathBuf::from(r"C:\x.TMP")));
+        assert!(mixed.matches_child("two".as_ref(), true, || PathBuf::from(r"C:\one\two")));
+        assert!(!mixed.matches_child("two".as_ref(), true, || PathBuf::from(r"C:\two")));
+    }
 }

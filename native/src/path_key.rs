@@ -42,9 +42,12 @@ impl PathKey {
             _ => {
                 let (left, left_suffix) = self.parts(name);
                 let (right, right_suffix) = other.parts(other_name);
-                left.bytes()
-                    .chain(left_suffix.bytes())
-                    .cmp(right.bytes().chain(right_suffix.bytes()))
+                // Whole blocks compare much faster than single bytes, and paths share long beginnings.
+                let same = left.len().min(right.len());
+                let (left, right) = (left.as_bytes(), right.as_bytes());
+                left[..same].cmp(&right[..same]).then_with(|| {
+                    left[same..].iter().chain(left_suffix.as_bytes()).cmp(right[same..].iter().chain(right_suffix.as_bytes()))
+                })
             }
         }
     }

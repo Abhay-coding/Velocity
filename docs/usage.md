@@ -225,6 +225,8 @@ The **Places** sidebar brings together Home, Downloads, your favorites, your tag
 
 Open **Manage folders** to add, remove, pause, resume, or retry individual locations. In the compact layout, find it under **Index actions**. Ready locations stay searchable while new ones scan or unavailable folders are retried. Pausing or rebuilding the index keeps the last published results available.
 
+Velocity saves the list of each folder, so you can search right after it starts. It then scans the folders again in the background, and the status shows **Updating · Showing last index** until that is done. For those moments, a file you deleted while Velocity was closed can still appear, and a new one can be missing. The lists hold names, dates and sizes. They are stored in `%LOCALAPPDATA%\Velocity\folders` and are not encrypted. Removing a folder under **Manage folders** deletes its list. [Startup measurements](benchmarks/2026-12-25-startup-indexing.md)
+
 <details>
 <summary><strong>Set the shortcut, appearance, or search scope</strong></summary>
 
@@ -243,7 +245,7 @@ Folder choices made in the UI are stored separately. For an offline location, ch
 <details>
 <summary><strong>Use NTFS snapshots for whole drives</strong></summary>
 
-The default index scans your chosen folders at startup and skips junctions. On a whole local NTFS drive, `search.ntfs_snapshots = true` can reuse a saved snapshot in `%LOCALAPPDATA%\Velocity\index` and replay changes from the drive journal. Velocity checks current directory access before serving restored results and falls back to folder indexing if it can’t read the volume or journal.
+The default index scans your chosen folders at startup with up to eight threads, or two with low-impact indexing, and skips junctions. On a whole local NTFS drive, `search.ntfs_snapshots = true` can reuse a saved snapshot in `%LOCALAPPDATA%\Velocity\index` and replay changes from the drive journal. Velocity checks current directory access before serving restored results and falls back to folder indexing if it can’t read the volume or journal.
 
 With NTFS journal indexing active, search can find a file by a previous filename after a verified rename within the same folder. The result shows the current filename and a **Previously named** label. Velocity keeps up to 256 previous names per drive for the current session and drops ambiguous names when they are reused or the journal can no longer verify them. Type, extension, and path filters apply to the current file.
 

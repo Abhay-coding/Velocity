@@ -9,7 +9,10 @@ pub mod ntfs;
 mod path_key;
 mod query;
 mod ranked;
+#[cfg(windows)]
+mod saved;
 mod suggestions;
+mod walk;
 #[cfg(windows)]
 mod windows;
 
@@ -259,6 +262,8 @@ pub struct FolderProvider {
     snapshot_cache: Option<Arc<ntfs::disk::Cache>>,
     #[cfg(windows)]
     preferred_startup_path: Option<PathBuf>,
+    #[cfg(windows)]
+    lists: Option<Arc<saved::Lists>>,
 }
 
 impl FolderProvider {
@@ -320,6 +325,8 @@ impl FolderProvider {
             snapshot_cache: None,
             #[cfg(windows)]
             preferred_startup_path: None,
+            #[cfg(windows)]
+            lists: None,
         })
     }
 
@@ -339,6 +346,35 @@ impl FolderProvider {
             self.snapshot_cache = Some(Arc::new(ntfs::disk::Cache::new(directory)));
         }
         self
+    }
+
+    /// Save the list of each folder in a private per-user directory, and show it at the
+    /// next start until the folder was scanned again.
+    #[cfg(windows)]
+    pub fn with_saved_lists(mut self, directory: PathBuf) -> Self {
+        self.lists = Some(Arc::new(saved::Lists::new(directory)));
+        self
+    }
+
+    /// Save the lists that changed since they were last written.
+    #[cfg(windows)]
+    async fn save_lists(&self) {
+        let Some(lists) = self.lists.clone() else { return };
+        let guard = self.rebuild.clone().lock_owned().await;
+        let (state, exclusions) = (self.state.clone(), self.exclusions.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let _priority = indexing_priority::Background::enter(true);
+            let folders: Vec<_> = {
+                let state = state.read().unwrap();
+                state.published_roots.iter().cloned().zip(state.by_root.iter().cloned()).collect()
+            };
+            for (coverage, entries) in folders {
+                if coverage.state == RootState::Ready && coverage.ntfs.is_none() && !lists.holds(&coverage.root, &entries) {
+                    lists.save(&coverage, &entries, &exclusions);
+                }
+            }
+        }).await;
     }
 
     /// Use an existing local recent path only to order whole-volume cache
@@ -421,6 +457,10 @@ impl FolderProvider {
         let roots = Self::normalize_roots(roots)?;
         self.pause_epoch.fetch_add(1, Ordering::AcqRel);
         let _rebuild = self.rebuild.lock().await;
+        #[cfg(windows)]
+        if let Some(lists) = &self.lists {
+            self.roots().iter().filter(|known| !roots.contains(known)).for_each(|removed| lists.remove(removed));
+        }
         let (coverage, entries) = {
             let state = self.state.read().unwrap();
             roots.into_iter().map(|root| {
@@ -431,7 +471,7 @@ impl FolderProvider {
                 }
             }).unzip()
         };
-        publish(&self.state, coverage, entries, true, true, || false, Instant::now());
+        publish(&self.state, coverage, entries, true, true, false, || false, Instant::now());
         Ok(())
     }
 
@@ -549,7 +589,14 @@ impl FolderProvider {
         let snapshot_cache = self.snapshot_cache.clone();
         #[cfg(windows)]
         let preferred_startup_path = self.preferred_startup_path.clone();
+        #[cfg(windows)]
+        let lists = self.lists.clone();
         let low_priority = self.low_impact() && background;
+        let pace = match (self.low_impact(), background) {
+            (true, true) => walk::Pace::Low,
+            (false, false) => walk::Pace::Fast,
+            _ => walk::Pace::Quiet,
+        };
         tokio::task::spawn_blocking(move || {
             let _priority = indexing_priority::Background::enter(low_priority);
             let _guard = guard;
@@ -587,7 +634,7 @@ impl FolderProvider {
                                 restored_indices.insert(index);
                                 if needs_save { save.insert(index); }
                                 if restored_indices.len() == 1 && !cancelled() {
-                                    publish(&state, coverage.clone(), by_root.clone(), true, true, cancelled, started);
+                                    publish(&state, coverage.clone(), by_root.clone(), true, true, false, cancelled, started);
                                 }
                             }
                             Ok(None) => {}
@@ -596,7 +643,26 @@ impl FolderProvider {
                     }
                 }
                 if restored_indices.len() > 1 && !cancelled() {
-                    publish(&state, coverage.clone(), by_root.clone(), true, true, cancelled, started);
+                    publish(&state, coverage.clone(), by_root.clone(), true, true, false, cancelled, started);
+                }
+            }
+            // Folders that show their saved list until they are scanned again.
+            let mut listed = HashSet::new();
+            #[cfg(windows)]
+            let mut outdated = HashSet::new();
+            #[cfg(windows)]
+            if let (true, Some(lists)) = (startup, &lists) {
+                for (index, root) in roots.iter().enumerate() {
+                    if coverage[index].state != RootState::Scanning || coverage[index].paused || cancelled() {
+                        continue;
+                    }
+                    if let Some((known, entries)) = lists.load(root, &exclusions) {
+                        (coverage[index], by_root[index]) = (known, entries);
+                        listed.insert(index);
+                    }
+                }
+                if !listed.is_empty() && !cancelled() {
+                    publish(&state, coverage.clone(), by_root.clone(), true, true, true, cancelled, started);
                 }
             }
             for (index, root) in roots.iter().enumerate() {
@@ -711,6 +777,7 @@ impl FolderProvider {
                     &mut visited,
                     &mut found,
                     ntfs_batch_bytes,
+                    pace,
                     cancelled,
                     |count| {
                         state.write().unwrap().status.roots[index].entries = count;
@@ -727,22 +794,28 @@ impl FolderProvider {
                 #[cfg(windows)]
                 if coverage[index].ntfs.is_some() { save.insert(index); }
                 #[cfg(windows)]
-                let already_sorted = coverage[index].ntfs.is_some();
-                #[cfg(not(windows))]
-                let already_sorted = false;
-                if !already_sorted { found.sort_unstable_by(compare_entries); }
-                #[cfg(windows)]
                 let new_entries = coverage[index].ntfs.is_some();
                 #[cfg(not(windows))]
                 let new_entries = false;
                 // An NTFS snapshot keeps its own entries, so searches have to use the same ones.
-                if new_entries || !adopt_metadata(&by_root[index], &found, &mut metadata_changed) {
+                let mut dates_changed = false;
+                let replaced = new_entries || !adopt_metadata(&by_root[index], &found, &mut dates_changed);
+                metadata_changed |= dates_changed;
+                if replaced {
                     by_root[index] = Arc::new(found);
                     changed = true;
                 }
-                if startup && index + 1 < roots.len() && coverage[index].state == RootState::Ready {
+                #[cfg(windows)]
+                if let Some(lists) = lists.as_ref().filter(|_| dirty.is_none()) {
+                    let folder_source = coverage[index].state == RootState::Ready && !new_entries;
+                    if folder_source && (dates_changed || !lists.holds(root, &by_root[index])) {
+                        outdated.insert(index);
+                    }
+                }
+                // A saved list is shown already, and the rest follows at the end.
+                if startup && index + 1 < roots.len() && coverage[index].state == RootState::Ready && !listed.contains(&index) {
                     let published = changed;
-                    publish(&state, coverage.clone(), by_root.clone(), published, false, cancelled, started);
+                    publish(&state, coverage.clone(), by_root.clone(), published, false, !listed.is_empty(), cancelled, started);
                     changed = false;
                 }
             }
@@ -750,10 +823,16 @@ impl FolderProvider {
             let cache_writes = snapshot_cache.as_ref().map(|_| {
                 save.into_iter().map(|index| coverage[index].clone()).collect::<Vec<_>>()
             });
-            publish(&state, coverage, by_root, changed, dirty.is_none(), cancelled, started);
+            #[cfg(windows)]
+            let outdated: Vec<_> = outdated.into_iter().map(|index| (coverage[index].clone(), by_root[index].clone())).collect();
+            publish(&state, coverage, by_root, changed, dirty.is_none(), false, cancelled, started);
             if metadata_changed {
                 let mut state = state.write().unwrap();
                 state.status.metadata_revision = state.status.metadata_revision.wrapping_add(1);
+            }
+            #[cfg(windows)]
+            if let Some(lists) = lists.filter(|_| !cancelled()) {
+                outdated.iter().for_each(|(coverage, entries)| lists.save(coverage, entries, &exclusions));
             }
             #[cfg(windows)]
             if !cancelled() {
@@ -833,12 +912,14 @@ fn now_unix() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish(
     state: &RwLock<State>,
     coverage: Vec<RootCoverage>,
     by_root: Vec<Arc<Vec<Arc<Entry>>>>,
     changed: bool,
     force_revision: bool,
+    more_to_scan: bool,
     cancelled: impl Fn() -> bool,
     started: Instant,
 ) {
@@ -854,7 +935,8 @@ fn publish(
             .iter()
             .flat_map(|entries| entries.iter().cloned())
             .collect();
-        entries.sort_unstable_by(compare_entries);
+        // Every folder is in order already, and this sort makes use of that.
+        entries.sort_by(compare_entries);
         entries.dedup();
         Arc::new(entries)
     });
@@ -870,7 +952,7 @@ fn publish(
     let merge_us = merge_started.elapsed().as_micros();
     let publish_started = Instant::now();
     let mut state = state.write().unwrap();
-    let scanning = coverage
+    let scanning = more_to_scan || coverage
         .iter()
         .any(|root| !root.paused && root.state == RootState::Scanning);
     state.status.scanning = scanning && !cancelled();

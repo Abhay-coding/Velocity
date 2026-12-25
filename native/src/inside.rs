@@ -389,23 +389,23 @@ impl Inside {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+    pub(crate) fn take(&mut self, length: usize) -> Option<&'a [u8]> {
         let (taken, rest) = self.0.split_at_checked(length)?;
         self.0 = rest;
         Some(taken)
     }
 
-    fn count(&mut self) -> Option<usize> {
+    pub(crate) fn count(&mut self) -> Option<usize> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?) as usize)
     }
 }
 
 /// Finds damage on the disk. It is no protection against someone who changes the file on purpose,
 /// and `load` checks every number for that reason.
-fn checksum(data: &[u8]) -> u64 {
+pub(crate) fn checksum(data: &[u8]) -> u64 {
     data.chunks(8).fold(data.len() as u64, |sum, part| {
         let mut word = [0; 8];
         word[..part.len()].copy_from_slice(part);

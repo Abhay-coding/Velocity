@@ -639,6 +639,10 @@ fn main() -> VelocityResult<()> {
                     &[]
                 },
             )?.with_low_impact(low_impact);
+            let native = match std::env::var_os("LOCALAPPDATA").filter(|_| !temporary) {
+                Some(local) => native.with_saved_lists(PathBuf::from(local).join("Velocity").join("folders")),
+                None => native,
+            };
             let native = Arc::new(if config.search.ntfs_snapshots {
                 let preferred = if temporary {
                     None

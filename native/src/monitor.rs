@@ -54,6 +54,9 @@ const MAX_WRITTEN: usize = 4096;
 const WRITE_DELAY: Duration = Duration::from_millis(400);
 /// A busy drive can drop notices all day, so limit how often that causes a full walk.
 const MISSED_DELAY: Duration = Duration::from_secs(300);
+/// Saved lists only have to be good enough for the first moments of the next start.
+#[cfg(windows)]
+const SAVE_LISTS: Duration = Duration::from_secs(20 * 60);
 
 impl Signals {
     fn flag(&self, index: usize, root: &Path, reason: &str) {
@@ -161,13 +164,24 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
             let _ = signal.await;
         }
     }).await;
+    let epoch = provider.pause_epoch.load(Ordering::Acquire);
     if let Err(error) = provider.initialize().await {
         warn!(%error, "Could not initialize the folder index");
+    }
+    // Pausing one folder ends the scan of all. The others still need theirs.
+    if provider.pause_epoch.load(Ordering::Acquire) != epoch {
+        for (index, root) in provider.roots().iter().enumerate().take(signals.dirty.len()) {
+            if !provider.root_paused(root) {
+                signals.flag(index, root, "first scan interrupted");
+            }
+        }
     }
     let mut journal_tick = tokio::time::interval(Duration::from_millis(250));
     journal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut fallback_tick = tokio::time::interval(Duration::from_secs(2));
     fallback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    #[cfg(windows)]
+    let mut lists_due = tokio::time::Instant::now() + SAVE_LISTS;
     let mut writes_due = None;
     let mut walk_due = None;
     let mut last_walk = None::<tokio::time::Instant>;
@@ -176,6 +190,11 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
             break;
         }
         let now = tokio::time::Instant::now();
+        #[cfg(windows)]
+        if now >= lists_due {
+            provider.save_lists().await;
+            lists_due = now + SAVE_LISTS;
+        }
         tokio::select! {
             _ = provider.stopped.notified() => break,
             _ = signals.changed.notified() => {
