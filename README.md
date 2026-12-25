@@ -27,7 +27,7 @@
 </p>
 
 > [!NOTE]
-> **New in 0.9:** Velocity can replace your archive app. Open ZIP, 7z, RAR and more like folders, extract and create them with passwords or in parts, and find files inside them from the main search. It also adds an optional [Velocity menu in File Explorer](docs/usage.md#use-the-file-explorer-menu). The app is about 6 MB smaller.
+> **New in 0.10:** Plug in an Android phone and [open it like a folder](docs/file-management.md#phones). Files, folders and drives have colorful icons, pictures can be shown as large thumbnails, and search is ready right after the start. There is also a [Settings page](docs/usage.md#settings), an option to start with Windows, and **Open with** and **Properties** in the right-click menu.
 >
 > The download button gives you the latest [published release](https://github.com/Abhay-coding/Velocity/releases/latest).
 
@@ -117,6 +117,9 @@ Or describe it: `PDFs in Downloads from last week`, `videos larger than 200 MB`.
 | Open, switch, or close a tab | <kbd>Ctrl</kbd> + <kbd>T</kbd> / <kbd>Tab</kbd> / <kbd>W</kbd> |
 | Switch between split panes | <kbd>F6</kbd> |
 | Collapse or expand the folder sidebar | <kbd>F9</kbd> |
+| Show hidden items | <kbd>Ctrl</kbd> + <kbd>H</kbd> |
+| Properties of the selected items | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
+| Settings | <kbd>Ctrl</kbd> + <kbd>,</kbd> |
 
 [More shortcuts, settings, and PowerShell examples](docs/usage.md)
 
