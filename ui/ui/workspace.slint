@@ -39,6 +39,9 @@ component PlaceButton inherits Button {
         kind == "user" ? "M 11 4.8 A 3 3 0 1 1 5 4.8 A 3 3 0 1 1 11 4.8 Z M 2.5 14 C 2.5 8.9 13.5 8.9 13.5 14 Z" :
         kind == "desktop" ? "M 2.5 2.5 H 13.5 Q 14.5 2.5 14.5 3.5 V 10 Q 14.5 11 13.5 11 H 2.5 Q 1.5 11 1.5 10 V 3.5 Q 1.5 2.5 2.5 2.5 Z" :
         kind == "computer" ? "M 4 3 H 12 Q 13 3 13 4 V 10.5 H 3 V 4 Q 3 3 4 3 Z" :
+        kind == "phone" ? "M 5 1.5 H 11 Q 12 1.5 12 2.5 V 13.5 Q 12 14.5 11 14.5 H 5 Q 4 14.5 4 13.5 V 2.5 Q 4 1.5 5 1.5 Z" :
+        kind == "drive" ? "M 2.5 5 H 13.5 Q 14.5 5 14.5 6 V 10.5 Q 14.5 11.5 13.5 11.5 H 2.5 Q 1.5 11.5 1.5 10.5 V 6 Q 1.5 5 2.5 5 Z" :
+        kind == "usb" ? "M 5 6 H 11 Q 12 6 12 7 V 13.5 Q 12 14.5 11 14.5 H 5 Q 4 14.5 4 13.5 V 7 Q 4 6 5 6 Z" :
         kind == "download" ? "M 2 10.5 H 14 V 13 Q 14 14 13 14 H 3 Q 2 14 2 13 Z" :
         kind == "document" ? "M 4 1.5 H 9 L 13 5.5 V 13.5 Q 13 14.5 12 14.5 H 4 Q 3 14.5 3 13.5 V 2.5 Q 3 1.5 4 1.5 Z" :
         kind == "picture" ? "M 2.5 2.5 H 13.5 Q 14.5 2.5 14.5 3.5 V 12.5 Q 14.5 13.5 13.5 13.5 H 2.5 Q 1.5 13.5 1.5 12.5 V 3.5 Q 1.5 2.5 2.5 2.5 Z" :
@@ -54,6 +57,9 @@ component PlaceButton inherits Button {
     property <string> detail: kind == "home" ? "M 6.3 14 V 10.4 Q 6.3 9.6 7.1 9.6 H 8.9 Q 9.7 9.6 9.7 10.4 V 14" :
         kind == "desktop" ? "M 8 11 V 14 M 5 14 H 11" :
         kind == "computer" ? "M 1.2 13 H 14.8" :
+        kind == "phone" ? "M 7 12.4 H 9" :
+        kind == "drive" ? "M 11.6 8.2 V 8.4 M 4 8.3 H 8" :
+        kind == "usb" ? "M 5.5 6 V 1.8 H 10.5 V 6 M 7.2 3.8 V 4 M 8.8 3.8 V 4" :
         kind == "download" ? "M 8 1.8 V 7.8 M 5 5 L 8 8 L 11 5" :
         kind == "document" ? "M 9 1.5 V 5.5 H 13 M 5.6 8.6 H 10.4 M 5.6 11.4 H 9" :
         kind == "picture" ? "M 1.8 12 L 6 7.6 L 9 10.8 L 10.8 9 L 14.2 12.2 M 11.4 5.8 A 0.7 0.7 0 1 1 10 5.8 A 0.7 0.7 0 1 1 11.4 5.8" :
@@ -68,7 +74,7 @@ component PlaceButton inherits Button {
         "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
     glyph: self.glyph-body + " " + detail;
     // The same colors as the file icons in the lists. Windows places stay neutral.
-    glyph-color: kind == "tag" ? Theme.tag(hue) : kind == "document" || kind == "desktop" || kind == "cloud" ? Theme.document :
+    glyph-color: kind == "tag" ? Theme.tag(hue) : kind == "document" || kind == "desktop" || kind == "cloud" || kind == "phone" ? Theme.document :
         kind == "picture" || kind == "gallery" || kind == "download" ? Theme.picture :
         kind == "music" || kind == "video" ? Theme.media :
         kind == "library" ? Theme.folder : Theme.icon;
@@ -873,6 +879,8 @@ export component WorkspaceShell inherits Rectangle {
                 accessible-label: "Places";
                 for place[index] in places: Rectangle {
                     property <bool> hidden-place: place.glyph == "settings";
+                    // Connected things belong to This PC.
+                    property <length> inset: places-wide && (place.glyph == "phone" || place.glyph == "drive" || place.glyph == "usb") ? 16px : 0px;
                     // ListView never reports less than 50px, which is wider than the collapsed rail.
                     width: min(place-list.visible-width, rail.width - 12px);
                     height: hidden-place ? 0px : round(max(32px, 26px * Theme.text-scale) / 1phx) * 1phx;
@@ -880,7 +888,7 @@ export component WorkspaceShell inherits Rectangle {
                         x: 5px; y: 0px; width: parent.width - 10px; height: 1px; background: Theme.divider;
                     }
                     if !hidden-place: PlaceButton {
-                        y: 1px; width: parent.width; height: parent.height - 2px;
+                        x: inset; y: 1px; width: parent.width - inset; height: parent.height - 2px;
                         kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
                         active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "tag" && place.name == current.title) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
                         hue: place.color;

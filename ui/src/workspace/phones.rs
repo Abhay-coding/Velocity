@@ -3,7 +3,7 @@ use std::{
     cell::RefCell,
     io,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     time::Duration,
 };
 
@@ -13,13 +13,14 @@ use crate::{
     archives::{tree::Held, unpack::Switches},
     format_bytes,
     phones::{self, Room},
-    plural, FileCommand, FileDesk, WorkspaceWindow,
+    plural, FileCommand, FileDesk, PlaceDesk, WorkspaceWindow,
 };
 
 use super::{
     clipboard,
     commands::Action,
     context_menu::{Choice, Row},
+    devices,
     model::{self, Entry, Listing, Location, Pane, ReadRequest, ViewMode, MAX_ITEMS},
     queue::{Kind, Request},
     Browser,
@@ -34,9 +35,6 @@ thread_local! {
     static LOOK: RefCell<slint::Timer> = RefCell::default();
     static WINDOWS: RefCell<Vec<slint::Weak<WorkspaceWindow>>> = RefCell::default();
 }
-
-/// Phones that were there when Windows last told about a change.
-static THERE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// What windows tell themselves through `phone-action`, with -1 or a pane.
 const CHANGED: i32 = 10;
@@ -208,6 +206,7 @@ impl Browser {
             }
         });
         WINDOWS.with_borrow_mut(|windows| windows.push(ui.as_weak()));
+        self.look_for_devices();
     }
 
     pub(super) fn phone_here(&self) -> Option<Here> {
@@ -326,24 +325,23 @@ impl Browser {
         ]
     }
 
-    /// Follows phones that come and go, once a pane shows a phone or This PC.
-    pub(super) fn follow_phones(&self) {
-        let (computer, phone) = {
-            let state = self.state.lock().unwrap();
-            let Some(tab) = state.active() else { return };
-            let shown = || tab.panes.iter().take(if tab.split { 2 } else { 1 }).map(|pane| &pane.view().location);
-            (shown().any(|place| *place == Location::Computer), shown().any(|place| place.phone().is_some()))
-        };
-        if !computer && !phone {
-            return;
+    /// Looks for phones and drives now, and again whenever something is plugged in or out.
+    pub(super) fn look_for_devices(&self) {
+        fn look() {
+            if devices::look() {
+                let _ = slint::invoke_from_event_loop(|| tell_windows(CHANGED));
+            }
         }
         self.services.runtime.spawn_blocking(|| {
-            phones::watch(|| {
-                let there: Vec<_> = phones::connected().into_iter().map(|(name, _)| name).collect();
-                phones::forget_missing(&there);
-                *THERE.lock().unwrap() = there;
-                let _ = slint::invoke_from_event_loop(|| tell_windows(CHANGED));
-            });
+            phones::watch(look);
+            look();
+        });
+    }
+
+    /// Keeps asking while a pane shows a phone that is not ready.
+    pub(super) fn follow_phones(&self) {
+        let phone = self.state.lock().unwrap().active().is_some_and(|tab| {
+            tab.panes.iter().take(if tab.split { 2 } else { 1 }).any(|pane| pane.view().location.phone().is_some())
         });
         if !phone {
             return;
@@ -357,14 +355,16 @@ impl Browser {
     }
 
     fn phones_changed(&self, ui: &WorkspaceWindow) {
-        let there = THERE.lock().unwrap().clone();
+        // The rows move, so an open menu would belong to another one.
+        ui.global::<PlaceDesk>().set_menu(-1);
+        self.refresh_places(ui);
         let stale: Vec<_> = {
             let state = self.state.lock().unwrap();
             let Some(tab) = state.active() else { return };
             let count = if tab.split { 2 } else { 1 };
             let stale = |pane: &Pane| match &pane.view().location {
                 Location::Computer => true,
-                Location::Phone { path } => pane.problem.is_empty() != there.contains(&phones::name(path)),
+                Location::Phone { path } => pane.problem.is_empty() != devices::phone_is_there(&phones::name(path)),
                 _ => false,
             };
             tab.panes.iter().take(count).enumerate().filter(|(_, pane)| stale(pane)).map(|(slot, _)| slot).collect()

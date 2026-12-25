@@ -18,6 +18,7 @@ impl Place {
     pub fn location(&self) -> Location {
         match &self.destination {
             Destination::Folder(path) => Location::folder(path.clone()),
+            Destination::Phone(name) => Location::Phone { path: crate::phones::root(name) },
             Destination::Computer => Location::Computer,
             Destination::Tag(id) => Location::Tag { id: *id, name: self.name.clone() },
             Destination::Shell(target) => Location::Namespace {

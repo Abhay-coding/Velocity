@@ -387,19 +387,25 @@ pub(super) fn watch(changed: Changed) {
                 std::thread::sleep(Duration::from_millis(700));
                 BUSY.store(false, Ordering::Release);
                 changed();
+                // Some phones and drives get their name or letter later.
+                std::thread::sleep(Duration::from_millis(2500));
+                changed();
             });
         }
         0
     }
     let changed: &'static Changed = Box::leak(Box::new(changed));
-    let mut filter: CM_NOTIFY_FILTER = unsafe { std::mem::zeroed() };
-    filter.cbSize = std::mem::size_of::<CM_NOTIFY_FILTER>() as u32;
-    filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
-    filter.u.DeviceInterface.ClassGuid = windows_sys::core::GUID::from_u128(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
-    let mut handle: HCMNOTIFICATION = std::ptr::null_mut();
-    let state = unsafe { CM_Register_Notification(&filter, (changed as *const Changed).cast(), Some(told), &mut handle) };
-    if state != 0 {
-        tracing::warn!(state, "Could not watch for phones");
+    // Phones, and every drive that Windows can open.
+    for class in [0x6ac27878_a6fa_4155_ba85_f98f491d4f33, 0x53f5630d_b6bf_11d0_94f2_00a0c91efb8b] {
+        let mut filter: CM_NOTIFY_FILTER = unsafe { std::mem::zeroed() };
+        filter.cbSize = std::mem::size_of::<CM_NOTIFY_FILTER>() as u32;
+        filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE;
+        filter.u.DeviceInterface.ClassGuid = windows_sys::core::GUID::from_u128(class);
+        let mut handle: HCMNOTIFICATION = std::ptr::null_mut();
+        let state = unsafe { CM_Register_Notification(&filter, (changed as *const Changed).cast(), Some(told), &mut handle) };
+        if state != 0 {
+            tracing::warn!(state, "Could not watch for devices");
+        }
     }
 }
 

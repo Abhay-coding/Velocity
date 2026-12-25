@@ -530,7 +530,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!(desk.ui.get_detail().name, "x.txt");
 
     archives_feel_like_folders(&desk, &browser, root.path());
-    phones_feel_like_folders(&desk, root.path());
+    phones_feel_like_folders(&desk, &browser, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
 }
 
@@ -784,7 +784,7 @@ fn archives_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     desk.ui.set_preview_enabled(false);
 }
 
-fn phones_feel_like_folders(desk: &Desk, root: &Path) {
+fn phones_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     let (phone, away) = (root.join("a phone"), root.join("from the phone"));
     let camera = phone.join("Internal storage/DCIM/Camera");
     fs::create_dir_all(&camera).unwrap();
@@ -803,6 +803,15 @@ fn phones_feel_like_folders(desk: &Desk, root: &Path) {
         let index = desk.names().iter().position(|row| row == name).unwrap();
         desk.ui.invoke_open_row(index as i32);
     };
+
+    // It joins the sidebar under This PC, and a click opens it.
+    let sidebar = || desk.ui.get_places().iter().map(|place| place.name.to_string()).collect::<Vec<_>>();
+    browser.look_for_devices();
+    desk.until("the phone in the sidebar", |_| sidebar().contains(&"Test phone".into()));
+    let at = |name: &str| sidebar().iter().position(|place| place == name).unwrap();
+    assert!(at("This PC") < at("Test phone") && at("Test phone") < at("Network"));
+    desk.ui.invoke_open_place(at("Test phone") as i32);
+    shows("its storage from the sidebar", &["Internal storage"]);
 
     // The phone stands beside the drives, and its folders open like any other.
     desk.ui.invoke_enter_address(r"This PC\Test phone".into());
@@ -843,6 +852,8 @@ fn phones_feel_like_folders(desk: &Desk, root: &Path) {
     desk.ui.invoke_clear_filter();
     shows("everything", &["DCIM"]);
     cable.pull_after(0);
+    browser.look_for_devices();
+    desk.until("the sidebar without it", |_| !sidebar().contains(&"Test phone".into()));
     desk.ui.invoke_refresh();
     desk.until("the reason", |ui| ready(ui) && ui.get_first().problem.starts_with("This phone is not connected"));
     assert!(desk.names().is_empty());

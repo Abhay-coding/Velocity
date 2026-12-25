@@ -22,7 +22,7 @@ Drag files between panes, tabs, folders, places and other apps. Dropping on the 
 
 ## Phones
 
-Connect an Android phone with a cable, unlock it and choose **File transfer** in its USB notification. It appears in **This PC**, also when it is plugged in later. Its folders open in tabs like any other, with sorting, the filter, subfolders, all views, breadcrumbs and thumbnails.
+Connect an Android phone with a cable, unlock it and choose **File transfer** in its USB notification. It appears in the sidebar under **This PC**, also when it is plugged in later, and leaves when it is unplugged. Drives and USB sticks are listed there too. Its folders open in tabs like any other, with sorting, the filter, subfolders, all views, breadcrumbs and thumbnails.
 
 - **Copy to…** above the list copies the selected items, or everything listed, to a folder on your PC. **Ctrl+C** and dragging work too, also into File Explorer.
 - **Checked copies.** Each file is written to a hidden folder first and only appears under its name when its size is right. It keeps its date. Taken names are asked about, and copies can be paused, canceled and undone.

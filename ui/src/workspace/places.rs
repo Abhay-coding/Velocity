@@ -20,15 +20,17 @@ use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
 use super::model::{entry, sort, Entry, Listing, ReadRequest};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Destination {
     Folder(PathBuf),
+    /// By its name.
+    Phone(String),
     Computer,
     Shell(OsString),
     Tag(u32),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Place {
     pub name: String,
     pub glyph: String,
@@ -168,6 +170,7 @@ pub(super) fn list() -> Vec<Place> {
         push(&mut places, &label, "cloud", Destination::Folder(path));
     }
     push(&mut places, "This PC", "computer", Destination::Computer);
+    places.extend(super::devices::all());
     push(
         &mut places,
         "Network",

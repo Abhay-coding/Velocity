@@ -47,6 +47,7 @@ mod handed;
 mod model;
 mod phones;
 mod photos;
+mod devices;
 mod places;
 pub(crate) mod quick;
 mod queue;
@@ -319,6 +320,7 @@ impl Browser {
         ui.invoke_begin_browsing();
         if self.detached.is_none() {
             self.refresh_places(ui);
+            self.look_for_devices();
             return true;
         }
         let foreground = crate::window_placement::foreground_window();
@@ -354,6 +356,7 @@ impl Browser {
             }
         }
         self.refresh_places(ui);
+        self.look_for_devices();
         true
     }
 
@@ -880,6 +883,7 @@ impl Browser {
                         color: place.color,
                         address: match &place.destination {
                             places::Destination::Folder(path) => display(path).into(),
+                            places::Destination::Phone(name) => crate::phones::display(&crate::phones::root(name)).into(),
                             _ => Default::default(),
                         },
                     })
