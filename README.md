@@ -4,134 +4,287 @@
 </h1>
 
 <p align="center">
-  <strong>You saved it somewhere. Find it in a few letters.</strong><br>
-  Keyboard-first file search, preview and browsing for Windows, in one fast window.
+  <strong>Type what you remember. There it is.</strong><br>
+  Find, preview and manage every file on your Windows PC in one fast window.
 </p>
 
 <p align="center">
-  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="Velocity launch film. File names rush past and fold into the Velocity mark. Typing aurora narrows the results, the cover image opens in the preview pane, two folders sit side by side, and the window switches from dark to light."></a>
+  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="The Velocity film, one continuous shot. A laptop opens in the dark, Alt and Space light up and Velocity appears: every file on your PC, two keys away. Typing budgt, with a letter missing, still finds the budget files. The camera flies over 1,000,000 points of light, one for each file, searched in 7 ms. Space looks inside a PDF, a photo and a spreadsheet. A file is copied between two folders side by side. A ZIP opens like a folder. The theme changes from dark to light, and the laptop closes."></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe"><img src="docs/download-windows.svg" width="332" alt="Download Velocity for Windows x64 (.exe)"></a><br>
-  <sub>Portable, no installer · Windows x64 · <a href="https://github.com/Abhay-coding/Velocity/releases/latest">Release notes and SHA-256</a></sub>
+  <sub>One file, no installer · Windows x64 · <a href="https://github.com/Abhay-coding/Velocity/releases/latest">What is new and SHA-256</a></sub>
 </p>
 
 <p align="center">
   <a href="#get-started">Get started</a> ·
-  <a href="#what-it-does">What it does</a> ·
-  <a href="#search-examples">Search examples</a> ·
-  <a href="#keyboard-shortcuts">Shortcuts</a> ·
-  <a href="#performance">Performance</a> ·
+  <a href="#what-you-can-do">What you can do</a> ·
+  <a href="#the-numbers">The numbers</a> ·
+  <a href="#all-features">All features</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#questions">Questions</a> ·
   <a href="docs/usage.md">User guide</a>
 </p>
 
-> [!NOTE]
-> **New in 0.10:** Plug in an Android phone and [open it like a folder](docs/file-management.md#phones). Files, folders and drives have colorful icons, pictures can be shown as large thumbnails, and search is ready right after the start. There is also a [Settings page](docs/usage.md#settings), an option to start with Windows, and **Open with** and **Properties** in the right-click menu.
->
-> The download button gives you the latest [published release](https://github.com/Abhay-coding/Velocity/releases/latest).
+## Why Velocity
+
+- **You don't need the exact name.** Type `sunset photos from last week` or half a word, even with a typo.
+- **You see a file before you open it.** Photos, PDFs, slides, spreadsheets, code, music and video.
+- **It feels familiar.** Folders, tabs, right-click and the keys you know from File Explorer.
+- **It stays private.** Your files, file names and searches never leave your PC.
 
 ## Get started
 
-1. **[Download the EXE](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe)** and run it from a folder you can write to. Settings are saved beside it. The build is unsigned, so Windows may show a publisher warning.
-2. **Choose a folder** you know well and wait for its local index to be ready.
-3. **Type part of a name.** Press <kbd>↓</kbd> to select, <kbd>Space</kbd> to preview and <kbd>Enter</kbd> to open.
+1. **[Download Velocity](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe)** and put it in a folder of its own. Settings are saved beside it.
+2. **Open it and choose a folder** or a drive to search. The list of file names is built on your PC.
+3. **Type.** Then press <kbd>↓</kbd> to select, <kbd>Space</kbd> to look and <kbd>Enter</kbd> to open.
 
-Press <kbd>Alt</kbd> + <kbd>Space</kbd> to bring Velocity up from any app. If another app already uses that shortcut, choose your own with the keyboard button.
+From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app.
 
-**Upgrading?** Quit Velocity from the system tray, then replace the EXE in the same folder to keep your settings.
+> [!NOTE]
+> The app is not signed yet, so Windows may show a warning about an unknown publisher. You can compare the file with the SHA-256 on the [release page](https://github.com/Abhay-coding/Velocity/releases/latest).
+>
+> **Updating?** Quit Velocity from the icon near the clock, then replace the old file with the new one in the same folder. Your settings stay.
 
-## What it does
+## What you can do
 
-### Finds the file while you type
+### Find it with your own words
 
-[![Results for aurora, with the cover image selected and its details beside the list](docs/screenshots/search-results.png)](docs/screenshots/search-results.png)
+[![Search results for sunset with the filters Images and Modified last week, and the first photo shown beside the list](docs/screenshots/search.webp)](docs/screenshots/search.webp)
 
-Velocity indexes the folders you choose, on your PC. The newest matches come first. Narrow them by file type, folder or date, or write `ext:pdf in:"Client Work"` and keep going.
+Write what you remember. Velocity turns it into filters that you can remove with one click.
 
-### Shows it before you open it
+| Type this | And you get |
+| --- | --- |
+| `sunset photos from last week` | Pictures from last week with “sunset” in the name |
+| `invoice pdfs larger than 10 MB` | Big PDFs with “invoice” in the name |
+| `large videos on the D drive` | What fills up that drive |
+| `budgt` | “Budget”, because typing mistakes are forgiven |
+| `"budget draft"` | Exactly these words, in this order |
+| `ext:pdf in:"Client Work" exclude:draft` | Exact filters, if you like them |
 
-[![A folder with an image open in the preview pane](docs/screenshots/preview.png)](docs/screenshots/preview.png)
+It can also look **inside** documents, PDFs, slides, spreadsheets and archives once you turn that on, and find files by **meaning**: “car repair” also finds “the automobile was fixed”. [Everything search understands](docs/intelligent-search.md)
 
-[![A PDF open in the floating Quick Look window with page and zoom controls](docs/screenshots/quick-look.png)](docs/screenshots/quick-look.png)
+### See it before you open it
 
-Read PDFs, slides, Office files, code and archives, look closely at photos, and play video and audio without leaving the list. Press <kbd>Space</kbd> for a floating Quick Look window. It works without Microsoft Office. [Preview details](docs/usage.md#previews)
+[![A PDF shown beside a list of files, with page and zoom buttons](docs/screenshots/preview.webp)](docs/screenshots/preview.webp)
 
-### Works across folders
+Read PDFs, flip through slides, check a spreadsheet, zoom into a photo or play a video, right beside the list. Press <kbd>Space</kbd> for a large floating view. You don't need Microsoft Office for it. [About previews](docs/usage.md#previews)
 
-[![Two folders open side by side](docs/screenshots/split-panes.png)](docs/screenshots/split-panes.png)
+### Every photo at a glance
 
-Open folders in tabs, split a tab into two panes, and copy or move files between them. Collect files from different places on the Shelf, then save the workspace to return to it later. [See how transfers, tags, batch rename and the Recycle Bin work](docs/file-management.md).
+[![A folder of photos shown as large thumbnails](docs/screenshots/thumbnails.webp)](docs/screenshots/thumbnails.webp)
 
-### Looks right in dark and light
+Show pictures as large thumbnails, or switch to details, small icons, columns or tiles. Folders, documents, music and archives have their own colorful icons, so you can tell them apart without reading.
+
+### Browse an Android phone over USB
+
+[![The camera folder of an Android phone with six chosen photos and the progress of the copy](docs/screenshots/phone.webp)](docs/screenshots/phone.webp)
+
+Connect an Android phone with a USB cable and it appears in the sidebar, like a USB stick. You can open its folders and copy photos and other files to your PC. It doesn't work over Wi-Fi, and Velocity can't copy files to the phone or change anything on it. [Phones in detail](docs/file-management.md#phones)
+
+### Open ZIP, 7z and RAR like folders
+
+[![The files inside a ZIP archive, listed like a normal folder](docs/screenshots/archive.webp)](docs/screenshots/archive.webp)
+
+Look inside, preview a file and take out only what you need. Making an archive is just as easy, with a password or in parts if you want.
+
+<details>
+<summary><strong>See the Compress window</strong></summary>
+<br>
+
+[![The Compress window with a name, the formats ZIP, 7z and tar.zst, three compression levels, a password and parts](docs/screenshots/compress.webp)](docs/screenshots/compress.webp)
+
+</details>
+
+[Formats, passwords and measured results](docs/archive-capabilities.md)
+
+### Work in two folders at once
+
+[![Two folders open side by side](docs/screenshots/split-panes.webp)](docs/screenshots/split-panes.webp)
+
+Put two folders next to each other and drag files across. Keep more folders open in tabs. Copies can be paused, continued and undone, and nothing is replaced until you say so. [How copying, tags and renaming work](docs/file-management.md)
+
+### Dark, light, or like Windows
 
 | Dark | Light |
 | --- | --- |
-| [![Home in the dark theme](docs/screenshots/home.png)](docs/screenshots/home.png) | [![Home in the light theme](docs/screenshots/light-home.png)](docs/screenshots/light-home.png) |
+| [![The home page in the dark theme](docs/screenshots/home.webp)](docs/screenshots/home.webp) | [![The home page in the light theme](docs/screenshots/home-light.webp)](docs/screenshots/home-light.webp) |
 
-Velocity can follow the Windows theme and accent color. It also supports high contrast, larger text and reduced motion.
+Velocity can follow the theme and accent color of Windows. High contrast, larger text and reduced motion work too.
 
-<sub>The film and screenshots show Velocity's interface with sample files.</sub>
+<sub>The film and the pictures show Velocity's own interface with made-up files.</sub>
 
-### And when a filename is not enough
+## The numbers
 
-| You want to | Velocity can |
+<p align="center">
+  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0 files uploaded. 0.2 seconds to show a 24 megapixel photo. 0.8 seconds to list the first 48 files on a phone. 10 seconds to pack 330 MB as 7z, where 7-Zip took 39. 44 MB for the whole app.">
+</p>
+
+A blink of an eye takes a few hundred milliseconds. These are real measurements, in plain words:
+
+| What happens | How long it takes | What that means |
+| --- | --- | --- |
+| Search 1,000,000 files and folders | **7 ms** for one common word, 2 ms for two words | Results keep up with your typing |
+| Start Velocity with 622,515 files | **0.24 s** until you can search, 1.2 s the very first time | Ready when you are |
+| Open the window | **0.4 s**, using 174 MB of memory | It can stay open all day |
+| Show a PDF with 14 pages | **0.4 s**, then 3 ms when you come back to it | You can flip through files |
+| Show a photo with 24 megapixels | **0.2 s**, then 1 ms | The same for large photos |
+| List a phone folder with 1,158 files | First files after **0.8 s**, all after 12 s, next time 0.1 s | You can start choosing at once |
+| Copy from a phone over USB | **37 MB** every second | About nine photos of 4 MB per second |
+| Unpack a ZIP with 5,002 small files | **1.5 s**. Windows `tar` 2.3 s, 7-Zip 3.7 s | Less waiting for downloads |
+| Pack 330 MB as 7z | **10 s** for 88 MB. 7-Zip 39 s for 85 MB | Four times as fast, a little larger |
+
+<details>
+<summary><strong>How this was measured, and where Velocity is slower</strong></summary>
+<br>
+
+All tests ran in December 2026 on one Windows 11 PC with an SSD, a 20-thread processor and 16 GB of memory. Your PC will give other numbers. The files were already in the Windows file cache, so the first start after a reboot takes longer. The search times are the middle value of repeated searches in a loaded index, without the short pause after your last key. The phone was a Samsung Galaxy S24+.
+
+- 7-Zip was faster with one large 7z file: 0.4 s against 0.6 s in Velocity.
+- 7z archives packed with the older PPMd method are much slower in Velocity: 16.8 s against 2.5 s.
+- 7-Zip makes 7z files up to 6 percent smaller.
+- After a start, Velocity checks its saved list in the background. For 622,515 files that took 1.6 s.
+
+Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](docs/benchmarks/2026-12-03-typing-debounce.md) · [start](docs/benchmarks/2026-12-25-startup-indexing.md) · [previews](docs/benchmarks/2026-12-23-previews.md) · [archives](docs/archive-capabilities.md#measured-results) · [large folders](docs/benchmarks/2026-12-23-file-management.md) · [phones](docs/file-management.md#phones)
+
+</details>
+
+## All features
+
+<details open>
+<summary><strong>Find</strong></summary>
+
+| | |
 | --- | --- |
-| Find a phrase | Search inside text and Markdown, and read text in screenshots with Windows OCR |
-| Clear out copies | Verify duplicates and tell hard links from separate copies |
-| Get photos off your phone | [Open an Android phone](docs/file-management.md#phones) like a folder, then copy or drag files to your PC. Nothing on the phone is changed |
-| Open an archive | Browse ZIP, 7z, RAR, tar and more like a folder. Preview, extract or drag out only the files you need, also with a password or in parts ([supported formats](docs/archive-capabilities.md)) |
-| Find a file inside an archive | Turn on [archive search](docs/archive-capabilities.md#search-inside-archives) for a folder and see `photos.zip › beach.jpg` among the results |
-| Make an archive | [Compress files and folders](docs/archive-capabilities.md#create-archives) to ZIP, 7z or tar.zst, with a password or in parts, and add files to a ZIP |
-| Work from File Explorer | [Extract and compress from its right-click menu](docs/usage.md#use-the-file-explorer-menu), which you can turn on and off |
-| Send a smaller file | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text offline, always as a separate copy |
-| Search an unplugged drive | Catalog it while connected and look up its filenames later |
+| **Plain words** | Names, kinds, dates, sizes and places in one sentence, with typing mistakes forgiven |
+| **Text inside files** | PDFs, slides, spreadsheets, documents, books, notes and code. Off until you choose a folder |
+| **By meaning** | Finds the same thing said in other English words. No graphics card and no download needed |
+| **Inside archives** | Shows files such as `photos.zip › beach.jpg` among the results. Off until you choose a folder |
+| **Text in screenshots** | Reads pictures with the text recognition built into Windows |
+| **Unplugged drives** | Remembers the names on a drive, so you can look them up later |
+| **Saved searches** | Keeps the words, filters and order. “Last week” always means last week |
 
-## Search examples
+</details>
 
-Velocity indexes the folders you choose on your PC. Try these queries with the native search engine.
+<details open>
+<summary><strong>Look</strong></summary>
 
-| Type | Find |
+| | |
 | --- | --- |
-| `budget draft` | Names containing both words in either order |
-| `"budget draft"` | Names containing the exact phrase |
-| `ext:pdf;docx budget` | PDF and Word files with “budget” in the name |
-| `folder: studio` | Folders whose names contain “studio” |
-| `ext:pdf in:"Client Work" exclude:draft` | PDFs under Client Work with drafts excluded |
+| **Preview** | Photos, PDFs, Word, Excel and PowerPoint files, Markdown, code, archives, music and video |
+| **Quick Look** | <kbd>Space</kbd> opens a floating window, and the arrow keys move to the next file |
+| **Views** | Details, large thumbnails, icons in several sizes, tiles and columns |
 
-Or describe it: `PDFs in Downloads from last week`, `videos larger than 200 MB`. Velocity turns the words into filters you can remove with a click, forgives typing mistakes and works without an online service. Searching inside documents, PDFs, slides, spreadsheets and text is available when you turn it on.
+</details>
 
-[Everything search understands](docs/intelligent-search.md)
+<details open>
+<summary><strong>Organize</strong></summary>
 
-## Keyboard shortcuts
-
-| In the unified window | Keys |
+| | |
 | --- | --- |
-| Search commands | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
-| Filter the current folder | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
-| Edit the folder address | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
+| **Tabs and two folders** | Side by side, and they come back at the next start |
+| **Safe copies** | Pause, continue, retry and undo. Replaced files go to the Recycle Bin |
+| **Rename many files** | See all new names first, then undo them together if you change your mind |
+| **Tags and favorites** | Mark files from different folders and find them in one place |
+| **Shelf** | Collect files from anywhere, then use them together |
+| **Identical files** | Finds true copies by comparing their content, and always keeps one |
+| **Folder sizes** | Shows what takes up space |
+| **Hidden items** | <kbd>Ctrl</kbd> + <kbd>H</kbd> shows or hides them |
+
+</details>
+
+<details open>
+<summary><strong>Pack, convert and connect</strong></summary>
+
+| | |
+| --- | --- |
+| **Open archives** | ZIP, 7z, RAR, tar, ISO, CAB and more, also with a password or in parts |
+| **Make archives** | ZIP, 7z or tar.zst, with a password or in parts. Add files to a ZIP you already have |
+| **Smaller files** | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text, always as a separate copy |
+| **Phones and USB sticks** | Appear in the sidebar when you plug them in |
+| **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
+| **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |
+
+</details>
+
+## Shortcuts
+
+| Do this | Press |
+| --- | --- |
+| Open Velocity from any app | <kbd>Alt</kbd> + <kbd>Space</kbd> |
+| Look at a file, or open it | <kbd>Space</kbd> / <kbd>Enter</kbd> |
+| Find any command by name | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
 | Copy, cut, paste, undo | <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> / <kbd>Z</kbd> |
 | Rename, or delete to the Recycle Bin | <kbd>F2</kbd> / <kbd>Delete</kbd> |
-| Open file actions | <kbd>Shift</kbd> + <kbd>F10</kbd> |
-| Toggle the preview pane | <kbd>Alt</kbd> + <kbd>P</kbd> |
-| Open, switch, or close a tab | <kbd>Ctrl</kbd> + <kbd>T</kbd> / <kbd>Tab</kbd> / <kbd>W</kbd> |
-| Switch between split panes | <kbd>F6</kbd> |
-| Collapse or expand the folder sidebar | <kbd>F9</kbd> |
-| Show hidden items | <kbd>Ctrl</kbd> + <kbd>H</kbd> |
-| Properties of the selected items | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
+| New tab, next tab, close tab | <kbd>Ctrl</kbd> + <kbd>T</kbd> / <kbd>Tab</kbd> / <kbd>W</kbd> |
 | Settings | <kbd>Ctrl</kbd> + <kbd>,</kbd> |
 
-[More shortcuts, settings, and PowerShell examples](docs/usage.md)
+<details>
+<summary><strong>More shortcuts</strong></summary>
 
-## Performance
+| Do this | Press |
+| --- | --- |
+| Filter the open folder | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
+| Type a folder address | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
+| Show or hide the preview | <kbd>Alt</kbd> + <kbd>P</kbd> |
+| Go to the other folder of a split tab | <kbd>F6</kbd> |
+| Make the sidebar small or wide | <kbd>F9</kbd> |
+| Show hidden items | <kbd>Ctrl</kbd> + <kbd>H</kbd> |
+| Tag the selected files | <kbd>Alt</kbd> + <kbd>T</kbd> |
+| Properties | <kbd>Alt</kbd> + <kbd>Enter</kbd> |
+| Open the file menu | <kbd>Shift</kbd> + <kbd>F10</kbd> |
 
-**76 ms** at the median and **80 ms** at p95, from the final keystroke to the first correct results in an index of **one million entries**.
+</details>
 
-This is an earlier Windows benchmark of 20 typing trials on a warm, idle index with a 30 ms typing delay. It was measured before the unified window. [Method and raw results](docs/benchmarks/2026-12-03-typing-debounce.md) · [Preview measurements](docs/benchmarks/2026-12-23-previews.md)
+You can change most of them. [All shortcuts and PowerShell examples](docs/usage.md)
 
-## Build from source
+## Questions
 
-You need Git, the Rust MSVC toolchain and Visual Studio C++ Build Tools on Windows x64.
+<details>
+<summary><strong>Does it send anything to the internet?</strong></summary>
+<br>
+
+No file names, no contents and no searches. Search, previews, text recognition and conversions all run on your PC, without an online service or a language model.
+
+</details>
+
+<details>
+<summary><strong>Does it replace File Explorer?</strong></summary>
+<br>
+
+It runs beside it. Files you copy in one can be pasted in the other, and you can drag between them.
+
+</details>
+
+<details>
+<summary><strong>Do I need a strong PC or a graphics card?</strong></summary>
+<br>
+
+No. All searching, also by meaning, runs on an ordinary processor. There is nothing extra to download.
+
+</details>
+
+<details>
+<summary><strong>Does it work with an iPhone?</strong></summary>
+<br>
+
+It was only tested with an Android phone, a Samsung Galaxy S24+.
+
+</details>
+
+<details>
+<summary><strong>How do I remove it?</strong></summary>
+<br>
+
+Turn off **Start with Windows** and the **File Explorer menu** in Settings if you used them, quit Velocity and delete its folder. The saved lists are in `%LOCALAPPDATA%\Velocity`, which you can delete too.
+
+</details>
+
+## For developers
+
+Velocity is written in Rust, and its window is made with Slint. To build it you need Git, the Rust MSVC toolchain and the Visual Studio C++ Build Tools on Windows x64.
 
 ```powershell
 git clone https://github.com/Abhay-coding/Velocity.git
@@ -139,21 +292,25 @@ cd Velocity
 cargo run --release --locked -p velocity-ui
 ```
 
-[Packaging guide](docs/download.md) · [All releases](https://github.com/Abhay-coding/Velocity/releases)
+<details>
+<summary><strong>Folders and tests</strong></summary>
+<br>
 
-## Development
+Start in [ui](ui) for the app, [native](native) for the Windows index or [core](core) for shared search types. There is also an [Everything adapter](es-cli) and an [NTFS parser](mft).
 
-Velocity uses Rust and Slint. Start in [ui](ui) for desktop behavior, [native](native) for Windows indexing, or [core](core) for shared search types. The repository also includes an [Everything adapter](es-cli) and an [NTFS parser](mft).
-
-Run the test suite and desktop checks from a Windows PowerShell session in the repository root.
+Run the tests in PowerShell from the main folder:
 
 ```powershell
 cargo test --locked --workspace --all-features
 pwsh -NoProfile -File tools/verify-desktop-controls.ps1
 ```
 
-[File operations](docs/phase-8-file-tools.md) · [Content search and offline catalogs](docs/phase-9-content-discovery.md) · [Brand assets](docs/brand.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+[Packaging](docs/download.md) · [File operations](docs/phase-8-file-tools.md) · [Content search and offline catalogs](docs/phase-9-content-discovery.md) · [Brand assets](docs/brand.md)
+
+</details>
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
-[Report a bug or suggest a workflow](https://github.com/Abhay-coding/Velocity/issues). Include your Windows version, the Velocity release or commit, and the steps to reproduce the issue. Replace private filenames and paths with examples.
+Found a bug or have an idea? [Tell us here](https://github.com/Abhay-coding/Velocity/issues). Say which version of Windows and Velocity you use and how to make it happen, and replace private file names with examples.
+
+[Third-party notices](THIRD-PARTY-NOTICES.md) · [All releases](https://github.com/Abhay-coding/Velocity/releases)
