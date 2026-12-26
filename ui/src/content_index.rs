@@ -87,6 +87,8 @@ pub(crate) struct ContentIndex {
     status: Mutex<Status>,
     /// A worker stops when this moves past the value it started with.
     run: AtomicU64,
+    /// Counts changed settings, so turning something off and on again is noticed too.
+    choices: AtomicU64,
     /// Ends the unpacking that belongs to the run.
     halt: Mutex<Arc<AtomicBool>>,
     /// Goes up whenever the searchable contents change.
@@ -104,7 +106,7 @@ impl ContentIndex {
             provider, archives, settings_path, folder,
             settings: Mutex::new(settings.clone()),
             parts: RwLock::default(), unreadable: Mutex::default(), status: Mutex::default(),
-            run: AtomicU64::new(0), halt: Mutex::default(), changes: AtomicU64::new(0), storage: Mutex::default(), wake: Default::default(),
+            run: AtomicU64::new(0), choices: AtomicU64::new(0), halt: Mutex::default(), changes: AtomicU64::new(0), storage: Mutex::default(), wake: Default::default(),
         });
         if settings.enabled {
             index.start();
@@ -134,6 +136,7 @@ impl ContentIndex {
         let was = std::mem::replace(&mut *self.settings.lock().unwrap(), next.clone());
         if next.enabled {
             if was.related && !next.related { self.forget_meanings(); }
+            self.choices.fetch_add(1, Ordering::AcqRel);
             if !was.enabled { self.start(); } else { self.wake(); }
             return Ok(());
         }
@@ -185,8 +188,9 @@ impl ContentIndex {
             while let Some(index) = index.upgrade() {
                 if index.stopped(run) { return; }
                 let status = index.provider.status();
+                let choices = index.choices.load(Ordering::Acquire);
                 let settings = index.settings();
-                let state = (status.revision, status.metadata_revision, settings.folders, settings.related);
+                let state = (status.revision, status.metadata_revision, settings.folders, settings.related, choices);
                 // Without the saved names it would look as if every archive had gone.
                 let named = index.archives.as_ref().is_none_or(|archives| archives.loaded());
                 if named && status.searchable && !status.scanning && seen.as_ref() != Some(&state) {
@@ -860,6 +864,12 @@ mod tests {
         assert_eq!(hits("shopping"), [chosen.join("a.txt")]);
         index.change(Settings { related: true, ..index.settings() }).unwrap();
         settle(&|| stored() > 0);
+        // Off and on again before the reader looks: what was forgotten is read again.
+        for _ in 0..12 {
+            index.change(Settings { related: false, ..index.settings() }).unwrap();
+            index.change(Settings { related: true, ..index.settings() }).unwrap();
+            settle(&|| stored() > 0);
+        }
         index.change(Settings { enabled: false, ..index.settings() }).unwrap();
         assert!(!folder.exists(), "turning it off removes the stored words");
         assert!(index.search("invoice", &never).is_none());
