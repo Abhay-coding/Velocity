@@ -36,11 +36,35 @@ In Workspace, enter a drive such as `D:`, a path beginning with `%USERPROFILE%`,
 
 Press **Ctrl+,** or choose **Settings** at the bottom of the sidebar or in the tray menu.
 
-- **Appearance** follows Windows light and dark mode, or stays light or dark. The accent color is Velocity's own or the one you chose in Windows.
-- **Start with Windows** opens Velocity near the clock after you sign in, without a window, so the first search is ready. It is off until you turn it on. Windows lists it under **Startup apps**, and a choice made there counts too.
-- **Search shortcut**, reopening tabs, hidden items, the File Explorer menu, search folders, keyboard shortcuts and the toolbar are on the same page.
+- **Appearance** has the theme (like Windows, light or dark), glass, the accent color, the text size and animations. **Glass** makes panels see-through with a soft blur of what is behind the window. It needs Windows 11 22H2 or newer and a graphics card that can draw it.
+- **Browsing** has the touchpad swipe, reopening tabs, hidden items and the question before deleting.
+- **Search** has the shortcut that opens search, the search folders, gentle indexing and remembered searches.
+- **Commands** has the toolbar and the keys of every command.
+- **Windows** makes Velocity your file explorer, starts it with Windows, sets up the File Explorer menu and opens [Clean up](#clean-up-this-pc).
 
-Theme and accent are stored in `appearance.toml` beside the executable. Starting Velocity while it already runs shows the window that is open.
+**Start with Windows** opens Velocity near the clock after you sign in, without a window, so the first search is ready. It is off until you turn it on. Windows lists it under **Startup apps**, and a choice made there counts too.
+
+These choices are stored in `appearance.toml` beside the executable. Starting Velocity while it already runs shows the window that is open.
+
+## Make Velocity your file explorer
+
+The first time Velocity starts, it asks whether folders should open here. **Yes, use Velocity** opens folders and drives from the desktop and from other apps in Velocity, and <kbd>Windows</kbd> + <kbd>E</kbd> too. **Not now** changes nothing, and the question does not come back.
+
+Change it at any time with **Settings → Windows → Open folders in Velocity**. Turning it off puts back what was there before. It applies to your Windows account only, and File Explorer stays on the PC. A folder that is already open in a tab comes to the front instead of opening twice. The windows for choosing or saving a file inside other apps stay those of Windows.
+
+> **Before you delete Velocity's folder**, turn **Open folders in Velocity** off. Otherwise Windows looks for a program that is gone when you open a folder. If you moved Velocity, start it once from its new place.
+
+## Clean up this PC
+
+Choose **Settings → Windows → Clean up**, or press <kbd>Ctrl</kbd> + <kbd>K</kbd> in a folder and type `clean`. Velocity looks for temporary files and for caches that apps build again: Windows, browsers, apps such as Spotify and Steam, and developer tools such as npm and Cargo.
+
+1. The window opens with a preview. It shows how much each place holds. Nothing is deleted yet.
+2. Open a line to see where the files are and which are the biggest. Untick what should stay.
+3. Choose **Clean**, then **Clean now**.
+
+The files are deleted for good and do not go to the Recycle Bin. Velocity leaves alone files in use, temporary files from the last day, files that changed since the preview, and apps that are running. It does not touch passwords, cookies, history, bookmarks or your own files. The Recycle Bin, thumbnails, crash files and a few slow caches are only cleaned when you tick them. A few places of Windows need Velocity to run as administrator, and the list says which.
+
+Your ticks and the totals of earlier cleanings are stored in `cleanup.toml` beside the executable.
 
 ## Search examples
 
@@ -80,7 +104,7 @@ Press ↑ or ↓ from the search box to focus the results, then press <kbd>Space
 - <kbd>Page Up</kbd> and <kbd>Page Down</kbd> move a screen at a time. At the last loaded row, <kbd>Page Down</kbd> fetches more results if available. The default page size is 100.
 - <kbd>Esc</kbd> returns from the full-path field to search or hides the window in the tray.
 - **All** clears the file or folder filter. If a refresh removes the selected result, select a new one before opening it.
-- The wide layout shows item details. Choose **Load metadata** for size and modification time. Switch between light and dark appearance in the app or tray. Velocity follows Windows contrast themes, animation preferences, and text size.
+- The wide layout shows item details. Choose **Load metadata** for size and modification time. Switch between light and dark appearance in Settings. Velocity follows Windows contrast themes, animation preferences, and text size.
 
 </details>
 
@@ -187,7 +211,7 @@ The bar above the files has the same actions, followed by Sort, View, Split and 
 
 In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
 
-Use **File operations** in Workspace to transfer files, review a batch rename, compress files, or inspect disk usage. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
+Choose **File operations** below the files for a panel in three groups. **Copy and move** works with the clipboard and the other pane, **Change** renames, compresses, organizes and deletes, and **Look closer** has properties, disk usage, SHA-256, identical files and Git status. **Organize…** moves files by name, extension, kind, size or age, and shows the list before anything moves. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
 
 [Phase 8 file tools and validation](phase-8-file-tools.md)
 
@@ -207,23 +231,23 @@ Choose **Compact** for a smaller search window. **Expand** restores the previous
 
 Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 100,000 items show a partial-listing status.
 
-Use the breadcrumbs or Back, Forward, and Up to navigate. <kbd>Ctrl</kbd> + <kbd>L</kbd> edits the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> opens the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches tabs, and <kbd>Ctrl</kbd> + <kbd>W</kbd> closes the current tab. <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> reopens a closed tab. From **Tabs**, you can reorder, duplicate, detach, or open an indexed search tab.
+Use the breadcrumbs or Back, Forward, and Up to navigate. On a touchpad, move two fingers from left to right to go back and from right to left to go forward. Turn this off with **Settings → Browsing → Swipe with two fingers**. <kbd>Ctrl</kbd> + <kbd>L</kbd> edits the address, <kbd>Ctrl</kbd> + <kbd>T</kbd> opens the current location in a new tab, <kbd>Ctrl</kbd> + <kbd>Tab</kbd> switches tabs, and <kbd>Ctrl</kbd> + <kbd>W</kbd> closes the current tab. <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> reopens a closed tab. From **Tabs**, you can reorder, duplicate, detach, or open an indexed search tab.
 
 Choose **Filter** or press <kbd>Ctrl</kbd> + <kbd>F</kbd> to enter a filename filter in the current folder, or select **Subfolders** to look in its descendants. Press <kbd>Esc</kbd> to return to the previous folder selection. A subfolder search scans up to 500,000 entries, and an indexed search tab shows up to 1,000 results. Velocity marks incomplete listings in the pane footer.
 
-Choose **Split** for two independent locations and <kbd>F6</kbd> to switch between them. **Show in other pane** selects the current result in its containing folder while keeping the search or folder view you started from.
+Choose **Split** for two independent locations and <kbd>F6</kbd> to switch between them. To put two open tabs side by side, right-click a tab in the sidebar and choose **Show beside the open tab**. **Unsplit** goes back to one pane, and two joined tabs become two tabs again. The arrows above the second pane swap the sides. **Show in other pane** selects the current result in its containing folder while keeping the search or folder view you started from.
 
 Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. The tabs of the last session reopen by themselves. To open a saved workspace, choose **Browse**, open **Workspaces** and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
 
 ### Commands and file selection
 
-Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Keyboard shortcuts** in the command palette to change or remove an action’s binding. Velocity rejects chords already in use or reserved for navigation.
+Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to search commands. In the workspace, <kbd>Ctrl</kbd> + <kbd>P</kbd> finds a tab, <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> lists folders visited in this session, and <kbd>Alt</kbd> + <kbd>P</kbd> toggles the preview. Choose **Settings → Commands → Keyboard shortcuts** to change or remove an action’s binding. Velocity rejects chords already in use or reserved for navigation.
 
 Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use Ctrl+click. Then press <kbd>Shift</kbd> + <kbd>F10</kbd> or right-click to open the file menu. **F2**, **Delete**, **Ctrl+C**, **Ctrl+X** and **Ctrl+Z** also work on a focused result. **Copy path** and **Copy filename** put marked items on separate lines in the order you marked them. **Open containing folder** uses the focused result. With no marks, the copy actions use the focused result too. In a folder, hold <kbd>Ctrl</kbd> with the arrow keys to move without losing the marked items.
 
 ### Folder views and places
 
-Use **View** to switch between Extra large, Large and Medium icons, List, Details, and Columns. Details supports optional Date, Type, and Size columns. Use the same menu to sort by name, modification date, size, or type, and to group results by type. Columns shows sibling folders beside the current listing. The icon views load thumbnails as they come into view. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
+Use **View** to switch between Extra large, Large and Medium icons, List, Details, and Columns. Details supports optional Date, Type, and Size columns. The icon views have a slider for the size. Use the same menu to sort by name, modification date, size, or type, to group results by type, and to turn on folder sizes, the preview pane, two panes and hidden items. Columns shows sibling folders beside the current listing. The icon views load thumbnails as they come into view. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
 
 The **Places** sidebar brings together Home, Downloads, your favorites, your tags, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
 
@@ -238,7 +262,7 @@ Velocity saves the list of each folder, so you can search right after it starts.
 <details>
 <summary><strong>Set the shortcut, appearance, or search scope</strong></summary>
 
-Use **Shortcut** in the window or **Change shortcut** in the tray to save a new global hotkey. If the hotkey is unavailable, open Velocity with **Show search** in the tray.
+Use **Settings → Search → Search shortcut** or **Change shortcut** in the tray to save a new global hotkey. If the hotkey is unavailable, open Velocity with **Show search** in the tray.
 
 Copy [config.example.toml](config.example.toml) to `config.toml` beside the executable for settings you want to manage by hand. Quit from the tray and relaunch after saving.
 

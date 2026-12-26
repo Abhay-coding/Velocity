@@ -112,7 +112,7 @@ Put two folders next to each other and drag files across. Keep more folders open
 | --- | --- |
 | [![The home page in the dark theme](docs/screenshots/home.webp)](docs/screenshots/home.webp) | [![The home page in the light theme](docs/screenshots/home-light.webp)](docs/screenshots/home-light.webp) |
 
-Velocity can follow the theme and accent color of Windows. High contrast, larger text and reduced motion work too.
+Velocity can follow the theme and accent color of Windows. High contrast, larger text and reduced motion work too, and on Windows 11 you can turn on glass. Every choice is in **Settings**, also the buttons above your files, the keys and the two-finger swipe that goes back.
 
 <sub>The film and the pictures show Velocity's own interface with made-up files.</sub>
 
@@ -191,6 +191,8 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Shelf** | Collect files from anywhere, then use them together |
 | **Identical files** | Finds true copies by comparing their content, and always keeps one |
 | **Folder sizes** | Shows what takes up space |
+| **Properties** | What takes the space, checksums, signatures and who may open a file, in one window |
+| **Clean up** | [Finds temporary files and caches](docs/usage.md#clean-up-this-pc), shows them first and deletes only what you ticked |
 | **Hidden items** | <kbd>Ctrl</kbd> + <kbd>H</kbd> shows or hides them |
 
 </details>
@@ -205,6 +207,7 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Smaller files** | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text, always as a separate copy |
 | **Phones and USB sticks** | Appear in the sidebar when you plug them in |
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
+| **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
 | **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |
 
 </details>
@@ -278,7 +281,7 @@ It was only tested with an Android phone, a Samsung Galaxy S24+.
 <summary><strong>How do I remove it?</strong></summary>
 <br>
 
-Turn off **Start with Windows** and the **File Explorer menu** in Settings if you used them, quit Velocity and delete its folder. The saved lists are in `%LOCALAPPDATA%\Velocity`, which you can delete too.
+Turn off **Open folders in Velocity**, **Start with Windows** and the **File Explorer menu** in Settings if you used them, quit Velocity and delete its folder. The saved lists are in `%LOCALAPPDATA%\Velocity`, which you can delete too.
 
 </details>
 

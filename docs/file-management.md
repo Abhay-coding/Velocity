@@ -16,7 +16,18 @@ Copies, moves and deletes run two at a time. Further jobs wait their turn. **Tra
 
 Drag files between panes, tabs, folders, places and other apps. Dropping on the same drive moves, and dropping on another drive copies. Hold **Ctrl** to copy or **Shift** to move. A label at the pointer says what will happen.
 
-**New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. **Properties**, or **Alt+Enter**, opens the Windows properties of the selected items, or of the folder when nothing is selected. Both also work for search results. They are not offered for items inside archives, on phones or in the Recycle Bin.
+**New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. Both also work for search results. **Open with…** is not offered for items inside archives, on phones or in the Recycle Bin.
+
+## Properties
+
+**Properties**, or **Alt+Enter**, opens a window for the selected items, or for the folder when nothing is selected. It is not offered for items inside archives, on phones or in the Recycle Bin.
+
+- **Overview** shows the size, the place, the dates, the app that opens the file, and the read-only and hidden switches. For a folder or several items it shows what kinds of files take the space.
+- **Details** lists what the file says about itself, such as the size of a picture, the length of a song or the version of an app.
+- **Verify** shows the SHA-256, SHA-1, MD5 and CRC-32 of a file. Paste the checksum from a download page and Velocity says whether it is the same. For signed programs it shows who signed them and whether they were changed since.
+- **Access** shows the owner and what each person or group may do.
+
+A file from the internet shows where it came from, with **Unblock**. **Windows properties** opens the window of Windows, which you need to change permissions.
 
 ## Recycle Bin
 
@@ -99,7 +110,7 @@ Right-click a folder and choose **Add to favorites**. Right-click a favorite in 
 
 ## Tabs from the last session
 
-Velocity opens the tabs of the last session when it starts, with their views, selections and split panes. Tabs from separate windows come back in the main window. Turn this off with **Workspaces → Reopen tabs at the next start**. Named workspaces are saved separately.
+Velocity opens the tabs of the last session when it starts, with their views, selections and split panes. Tabs from separate windows come back in the main window. Turn this off with **Settings → Browsing → Reopen tabs**. Named workspaces are saved separately.
 
 ## Hidden items
 
@@ -109,9 +120,9 @@ Copying, moving or deleting a folder always includes its hidden items, and searc
 
 ## Toolbar and shortcuts
 
-Right-click the toolbar, or choose the dots at its end, to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**. Rest the pointer on any button to see what it does and its shortcut.
+Choose **Settings → Commands → Toolbar** to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**. Rest the pointer on any button to see what it does and its shortcut.
 
-Press **Ctrl+K** and choose **Keyboard shortcuts** to change the keys of a command, including Copy, Paste, Rename and Delete. A key can belong to one command only. **Restore all default shortcuts** at the end of that list resets every key. These keys cannot be changed: **Ctrl+K**, **Shift+F10**, **Ctrl+Tab**, **Ctrl+Shift+L**, and the keys that move the selection.
+Choose **Settings → Commands → Keyboard shortcuts** to change the keys of a command, including Copy, Paste, Rename and Delete. A key can belong to one command only. **Restore all default shortcuts** at the end of that list resets every key. These keys cannot be changed: **Ctrl+K**, **Shift+F10**, **Ctrl+Tab**, **Ctrl+Shift+L**, and the keys that move the selection.
 
 ## Limits and speed
 

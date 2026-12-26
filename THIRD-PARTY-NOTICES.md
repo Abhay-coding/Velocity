@@ -24,6 +24,10 @@ These Rust libraries read and write archives.
 - [libbz2-rs-sys](https://github.com/trifectatechfoundation/libbzip2-rs) · bzip2 license
 - [ppmd-rust](https://github.com/hasenbanck/ppmd-rust) · CC0 1.0 or MIT-0
 
+## Clean up
+
+The list of places that **Clean up** looks at is based on [Out of Windows](https://github.com/Harshul1484/out-of-windows) by Harshul1484 · MIT. The code is Velocity's own.
+
 ## MIT license
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
