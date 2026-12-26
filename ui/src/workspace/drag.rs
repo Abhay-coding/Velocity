@@ -744,6 +744,10 @@ fn drag(hwnd: isize, paths: &[PathBuf], supply: Option<Supply>) -> windows_core:
 
 /// The same data object that File Explorer offers, so every app understands it.
 pub(crate) fn data_object(paths: &[PathBuf]) -> windows_core::Result<IDataObject> {
+    unsafe { shell_items(paths)?.BindToHandler(None, &BHID_DataObject) }
+}
+
+pub(crate) fn shell_items(paths: &[PathBuf]) -> windows_core::Result<windows::Win32::UI::Shell::IShellItemArray> {
     struct Items(Vec<*const ITEMIDLIST>);
     impl Drop for Items {
         fn drop(&mut self) {
@@ -764,7 +768,7 @@ pub(crate) fn data_object(paths: &[PathBuf]) -> windows_core::Result<IDataObject
         unsafe { SHParseDisplayName(windows_core::PCWSTR(name.as_ptr()), None, &mut item, 0, None) }?;
         items.0.push(item);
     }
-    unsafe { SHCreateShellItemArrayFromIDLists(&items.0)?.BindToHandler(None, &BHID_DataObject) }
+    unsafe { SHCreateShellItemArrayFromIDLists(&items.0) }
 }
 
 #[cfg(test)]

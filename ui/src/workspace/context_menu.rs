@@ -267,12 +267,26 @@ impl Browser {
                 true,
             ),
         ];
+        let single = files.first().filter(|_| one);
+        if local && files.iter().all(|file| file.parent().is_some()) {
+            rows.insert(9, (Choice::Command(Action::CreateShortcut), "Create shortcut", "shortcut", editable, false));
+        }
+        if local {
+            rows.push((Choice::Command(Action::WindowsMenu), "More options…", "more", true, false));
+        }
         if let ([path], true) = (files, folder && local) {
             let label = favorite_label(path);
-            rows.insert(11, (Choice::Command(Action::Favorite), label, "favorite", true, false));
+            let place = rows.iter().position(|row| matches!(row.0, Choice::Options)).unwrap_or(rows.len());
+            rows.insert(place, (Choice::Command(Action::Favorite), label, "favorite", true, false));
         }
         if one && !folder {
             rows.insert(5, (Choice::Command(Action::OpenWith), "Open with…", "open", true, false));
+        }
+        if single.is_some_and(|file| !folder && crate::shell_windows::can_run_as_admin(file)) {
+            rows.insert(5, (Choice::Command(Action::RunAsAdmin), "Run as administrator", "shield", true, false));
+        }
+        if single.is_some_and(|drive| super::devices::ejectable(drive)) {
+            rows.insert(5, (Choice::Command(Action::Eject), "Eject", "eject", editable, false));
         }
         // One file without a known name is recognised by its content. A network file could take too long.
         let archives = local
@@ -371,6 +385,7 @@ impl Browser {
                 true,
                 true,
             ),
+            (Choice::Command(Action::InvertSelection), "Invert selection", "invert", true, false),
             (Choice::Refresh, "Refresh", "refresh", true, false),
             (
                 Choice::Command(Action::Terminal),

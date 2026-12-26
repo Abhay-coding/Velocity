@@ -133,6 +133,16 @@ pub(crate) fn watch_contents(
     watch_filtered(root, stop, &mut vec![0u32; 16_384], filters, signal)
 }
 
+static LEAVING: std::sync::RwLock<Vec<std::path::PathBuf>> = std::sync::RwLock::new(Vec::new());
+
+pub(crate) fn let_go_of(drives: Vec<std::path::PathBuf>) {
+    *LEAVING.write().unwrap() = drives;
+}
+
+fn is_leaving(root: &Path) -> bool {
+    LEAVING.read().unwrap().iter().any(|drive| root.starts_with(drive))
+}
+
 fn directory_id(handle: &Handle) -> io::Result<(u32, u32, u32)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
@@ -146,6 +156,9 @@ fn directory_id(handle: &Handle) -> io::Result<(u32, u32, u32)> {
 }
 
 fn open_directory(root: &Path) -> io::Result<Handle> {
+    if is_leaving(root) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the drive is being ejected"));
+    }
     use std::os::windows::fs::MetadataExt;
     let root_metadata = std::fs::symlink_metadata(root)?;
     if !root_metadata.is_dir() || root_metadata.file_attributes() & 0x400 != 0 {

@@ -575,7 +575,7 @@ impl Queue {
                 self.close(id, &problems, &mut outcome);
                 return outcome;
             }
-            self.recycle(id, items, &control, &problems);
+            outcome.receipts = self.recycle(id, items, &control, &problems);
             self.close(id, &problems, &mut outcome);
             return outcome;
         }
@@ -1148,11 +1148,11 @@ impl Queue {
         Ok(())
     }
 
-    fn recycle(&self, id: i32, items: Vec<Item>, control: &TransferControl<'_>, problems: &Mutex<Vec<Problem>>) {
+    fn recycle(&self, id: i32, items: Vec<Item>, control: &TransferControl<'_>, problems: &Mutex<Vec<Problem>>) -> Vec<Receipt> {
         self.edit(id, |job| job.phase = Phase::Running);
         let paths: Vec<_> = items.into_iter().map(|item| item.source).collect();
         let mut handled = HashSet::new();
-        file_jobs::recycle_many(&paths, control, |path, result| {
+        let receipts = file_jobs::recycle_many(&paths, control, |path, result| {
             handled.insert(path.to_owned());
             if let Err(error) = &result {
                 problems.lock().unwrap().push(Problem {
@@ -1174,6 +1174,7 @@ impl Queue {
                 .map(|source| Item { source, folder: None })
                 .collect();
         });
+        receipts
     }
 
     fn close(&self, id: i32, problems: &Mutex<Vec<Problem>>, outcome: &mut Finished) {

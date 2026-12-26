@@ -324,7 +324,9 @@ pub(super) fn list(request: &ReadRequest, id: u32) -> io::Result<Listing> {
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|time| time.as_secs());
-        entries.push(entry(path, name, folder, (!folder).then_some(data.len()), modified, true));
+        let mut found = entry(path, name, folder, (!folder).then_some(data.len()), modified, true);
+        found.set_created(&data);
+        entries.push(found);
     }
     sort(&mut entries, request.descending, &request.layout);
     Ok(Listing { entries, ..Listing::default() })

@@ -179,9 +179,125 @@ impl Browser {
                 ui.set_result_notice(true);
                 self.open_with(ui, files.to_vec());
             }
+            super::Action::RunAsAdmin => {
+                ui.set_result_notice(true);
+                self.run_as_admin(ui, files.to_vec());
+            }
+            super::Action::CreateShortcut => {
+                ui.set_result_notice(true);
+                self.create_shortcuts(ui, files.to_vec());
+            }
+            super::Action::WindowsMenu => {
+                ui.set_result_notice(true);
+                self.windows_menu(ui, files.to_vec());
+            }
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn run_as_admin(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
+        match files.as_slice() {
+            [file] if crate::shell_windows::can_run_as_admin(file) => crate::shell_windows::run_as_admin(file.clone(), tell(ui)),
+            _ => ui.set_action_notice("Select one program to run it as administrator".into()),
+        }
+    }
+
+    pub(super) fn create_shortcuts(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            ui.set_action_notice("Select files or folders first".into());
+            return;
+        }
+        let state = self.state.clone();
+        self.job(ui, "Creating shortcuts…", move |cancel| {
+            let (mut receipts, mut made, mut problems) = (vec![], vec![], vec![]);
+            for file in files {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    problems.push("Canceled".to_owned());
+                    break;
+                }
+                match file_jobs::create_shortcut(&file) {
+                    Ok((path, receipt)) => {
+                        made.push(path);
+                        receipts.push(receipt);
+                    }
+                    Err(error) => problems.push(format!("{} · {error:#}", super::folder_name(&file))),
+                }
+            }
+            let mut message = match made.as_slice() {
+                [one] => format!("Created {}", super::folder_name(one)),
+                _ => format!("{} shortcuts created", made.len()),
+            };
+            if !problems.is_empty() {
+                message.push_str(&format!(" · {} failed · {}", problems.len(), problems[0]));
+            }
+            if let Some(folder) = made.first().and_then(|path| path.parent()).map(Path::to_owned) {
+                arrive(&state, &folder, made, false);
+            }
+            Ok((message, receipts))
+        });
+    }
+
+    /// The menu of File Explorer, with everything that other programs add to it.
+    pub(super) fn windows_menu(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
+        use crate::windows_menu::News;
+        if files.is_empty() {
+            ui.set_action_notice("Select files or folders first".into());
+            return;
+        }
+        ui.set_action_notice("Opening the Windows menu…".into());
+        let place = crate::window_placement::on_screen(ui.window(), ui.get_menu_x(), ui.get_menu_y());
+        let (weak, browser) = (ui.as_weak(), self.clone());
+        // The browser belongs to this thread, so the news come back here.
+        let (send, receive) = std::sync::mpsc::channel();
+        crate::windows_menu::show(files.clone(), place, ui.get_dark(), move |news| {
+            let _ = send.send(news);
+        });
+        let timer = std::rc::Rc::new(slint::Timer::default());
+        let held = timer.clone();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(30), move || {
+            let Some(ui) = weak.upgrade() else { return held.stop() };
+            loop {
+                let message = match receive.try_recv() {
+                    Ok(News::Shown) => "".to_owned(),
+                    Ok(News::Own(verb)) => {
+                        browser.own_command(&ui, &verb, &files);
+                        continue;
+                    }
+                    Ok(News::Problem(text)) => text,
+                    Ok(News::Ended) => {
+                        // Something in the menu may have changed the folder.
+                        if ui.get_browsing() && !ui.get_renaming() {
+                            ui.invoke_transfer_done();
+                        }
+                        return held.stop();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return held.stop(),
+                };
+                ui.set_action_notice(message.into());
+            }
+        });
+    }
+
+    /// A line of the Windows menu that Velocity does itself.
+    fn own_command(&self, ui: &WorkspaceWindow, verb: &str, files: &[PathBuf]) {
+        let command = match verb {
+            "rename" => FileCommand::Rename,
+            "delete" => FileCommand::Delete,
+            "cut" => FileCommand::Cut,
+            "copy" => FileCommand::Copy,
+            "link" => return self.create_shortcuts(ui, files.to_vec()),
+            _ if ui.get_browsing() => return ui.invoke_open_row(ui.get_selected_row()),
+            _ => return ui.invoke_result_opened(ui.get_detail().id),
+        };
+        if !ui.get_browsing() {
+            ui.invoke_result_command(command);
+        } else if self.selected_files() == files {
+            ui.invoke_file_command(command);
+        } else {
+            ui.set_action_notice("Selection changed. Open the menu again.".into());
+        }
     }
 
     pub(super) fn properties_of(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
@@ -310,7 +426,7 @@ impl Browser {
         }
     }
 
-    fn finish_rename(&self, ui: &WorkspaceWindow, follow: bool) {
+    pub(super) fn finish_rename(&self, ui: &WorkspaceWindow, follow: bool) {
         let Some(path) = self.renaming.lock().unwrap().take() else {
             return;
         };

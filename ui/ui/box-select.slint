@@ -1,0 +1,61 @@
+import { Theme } from "theme.slint";
+
+// Lengths of the list, not of the window. In details one line is one item.
+export struct BoxReach { top: length, bottom: length, left: length, right: length, line: length, heading: length, columns: int, cell: length, down: bool }
+
+// The box that is drawn over empty space to select what it touches.
+export global BoxDesk {
+    // The pane that is being drawn in, or -1.
+    out property <int> slot: -1;
+    // The pointer in the window.
+    out property <length> x;
+    out property <length> y;
+    // Ctrl turns what the box touches around, Shift adds to the selection.
+    callback began(int, bool, bool);
+    callback reached(BoxReach);
+    callback ended(bool);
+    public function begin(pane: int, toggle: bool, add: bool) { slot = pane; began(pane, toggle, add); }
+    public function move-to(to-x: length, to-y: length) { x = to-x; y = to-y; }
+    public function end(keep: bool) { if slot >= 0 { slot = -1; ended(keep); } }
+}
+
+// Where the drawing started can scroll away and take its pointer with it. This lies over the whole window and goes on.
+export component BoxCatcher inherits TouchArea {
+    x: -20000px; y: -20000px; width: 40000px; height: 40000px;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move { BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        if event.kind == PointerEventKind.up { BoxDesk.end(true); }
+    }
+}
+
+export component SelectionBox inherits Rectangle {
+    border-width: 1px; border-color: Theme.accent; border-radius: 3px;
+    background: Theme.high-contrast ? transparent : Theme.accent.with-alpha(Theme.dark ? 0.07 : 0.10);
+    accessible-role: none;
+}
+
+// Empty space in a list: a click clears the selection, drawing selects.
+export component EmptySpace inherits TouchArea {
+    callback draw(length, length, bool, bool);
+    callback tapped();
+    callback menu(length, length);
+    callback over();
+    property <bool> toggle;
+    property <bool> add;
+    property <bool> drawn;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move { over(); }
+        if event.kind == PointerEventKind.down { toggle = event.modifiers.control; add = event.modifiers.shift; drawn = false; }
+        if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { BoxDesk.end(true); }
+    }
+    moved => {
+        if BoxDesk.slot >= 0 { BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); return; }
+        if self.pressed && !drawn && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+            drawn = true;
+            draw(self.absolute-position.x + self.pressed-x, self.absolute-position.y + self.pressed-y, toggle, add);
+            BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+    clicked => { if !drawn && !toggle && !add { tapped(); } }
+}

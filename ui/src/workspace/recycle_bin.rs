@@ -62,6 +62,11 @@ fn read(record: &Path) -> Option<Deleted> {
 
 /// The bin of each local drive. Every user has their own folder, named by their security identifier.
 fn bins() -> Vec<PathBuf> {
+    bins_on(|_| true)
+}
+
+/// Other drives are not touched, because one that sleeps takes seconds to answer.
+fn bins_on(wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, LocalFree},
         Security::{
@@ -96,6 +101,7 @@ fn bins() -> Vec<PathBuf> {
     (0..26u8)
         .filter(|drive| drives & (1 << drive) != 0)
         .map(|drive| format!("{}:\\", char::from(b'A' + drive)))
+        .filter(|root| wanted(root))
         .filter(|root| {
             let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
             unsafe { GetDriveTypeW(wide.as_ptr()) == 3 }
@@ -118,6 +124,46 @@ fn deleted(bins: &[PathBuf], cancel: &AtomicBool) -> Vec<Deleted> {
         }
     }
     found
+}
+
+/// Finds what was just deleted. A bin can hold thousands of older items, whose records are not opened.
+pub(crate) fn in_bin_since(mut gone: Vec<PathBuf>, since: std::time::SystemTime) -> Vec<(PathBuf, PathBuf)> {
+    if gone.is_empty() {
+        return vec![];
+    }
+    let since = since - std::time::Duration::from_secs(2);
+    let mut folders = std::collections::HashMap::new();
+    gone.retain(|path| path.parent().is_some_and(|folder| {
+        folders.entry(folder.to_owned()).or_insert_with(|| file_jobs::long_name(folder));
+        true
+    }));
+    let same = |path: &Path| {
+        let folder = path.parent().and_then(|folder| folders.get(folder));
+        let long = folder.zip(path.file_name()).map(|(folder, name)| folder.join(name));
+        super::display(long.as_deref().unwrap_or(path)).to_lowercase()
+    };
+    let starts: std::collections::HashSet<_> = gone.iter().map(|path| same(path).chars().take(3).collect::<String>()).collect();
+    let mut found = std::collections::HashMap::new();
+    for bin in bins_on(|root| starts.contains(&root.to_lowercase())) {
+        for child in fs::read_dir(bin).into_iter().flatten().flatten() {
+            let new = child.file_name().to_string_lossy().starts_with("$I")
+                && child.metadata().and_then(|data| data.created()).is_ok_and(|created| created >= since);
+            if let Some(item) = new.then(|| read(&child.path())).flatten() {
+                let place = found.entry(same(&item.original)).or_insert_with(|| item.clone());
+                if item.deleted > place.deleted {
+                    *place = item;
+                }
+            }
+        }
+    }
+    gone.dedup();
+    gone.into_iter().filter_map(|path| found.remove(&same(&path)).map(|item| (path, item.item))).collect()
+}
+
+/// Puts one item of the bin back and returns where it is now.
+pub(crate) fn undelete(item: &Path) -> Result<PathBuf> {
+    let bin = item.parent().context("This item is not in the Recycle Bin")?.to_owned();
+    Ok(restore(&find(&[bin], item)?)?.0)
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {

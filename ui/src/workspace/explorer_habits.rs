@@ -443,9 +443,14 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     );
     // Hovering moves the highlight, so Enter runs the row under the pointer: Copy, not Open.
     // One movement onto an item is enough.
+    let top = {
+        let (main, tools) = (desk.ui.get_explorer_main(), desk.ui.get_explorer_tools());
+        let gaps = desk.ui.get_explorer_commands().row_data(main as usize - 1).unwrap().gaps;
+        row(1.).min(760. - 8. - (62. + 33. * (main - tools) as f32 + 12. + 7. * gaps as f32)).max(8.)
+    };
     let hover = |x: f32, down: f32| {
         desk.window.dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(700. + x, row(1.) + down),
+            position: LogicalPosition::new(700. + x, top + down),
         });
         desk.turn();
     };
@@ -572,11 +577,197 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!(found(&desk.ui), ["x.txt"]);
     assert_eq!(desk.ui.get_detail().name, "x.txt");
 
+    everyday_basics(&desk, &browser, root.path());
     archives_feel_like_folders(&desk, &browser, root.path());
     hidden_items_come_and_go(&desk, &browser, root.path());
     icons_look_like_explorer(&desk, root.path());
     phones_feel_like_folders(&desk, &browser, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
+}
+
+/// Drawing a box, Ctrl+Z after a delete, shortcuts, the creation date and what belongs to Windows.
+fn everyday_basics(desk: &Desk, browser: &Browser, root: &Path) {
+    use crate::commands::{Action, Target};
+    let place = root.join("basics");
+    fs::create_dir(&place).unwrap();
+    let names: Vec<_> = (0..60).map(|index| format!("item {index:02}.txt")).collect();
+    names.iter().for_each(|name| fs::write(place.join(name), "made up").unwrap());
+    fs::write(place.join("setup.exe"), "made up").unwrap();
+    assert!(browser.open_tab(&desk.ui, place.clone(), true));
+    desk.ui.invoke_begin_browsing();
+    desk.ui.invoke_change_view(0, 0);
+    desk.ui.invoke_change_view(1, 0);
+    desk.until("the list by name", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0 && ui.get_first().rows.row_data(0).is_some_and(|row| row.name == "item 00.txt"));
+    let left = PointerEventButton::Left;
+    let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+    let move_to = |x: f32, y: f32| {
+        desk.window.dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+        desk.turn();
+    };
+    let down = |x: f32, y: f32| {
+        move_to(x, y);
+        desk.window.dispatch_event(WindowEvent::PointerPressed { position: at(x, y), button: left });
+        desk.turn();
+    };
+    let up = |x: f32, y: f32| {
+        desk.window.dispatch_event(WindowEvent::PointerReleased { position: at(x, y), button: left });
+        desk.turn();
+    };
+    let boxes = desk.ui.global::<crate::BoxDesk>();
+
+    if let Some(path) = std::env::var_os("HABIT_SHOT") {
+        desk.window.request_redraw();
+        desk.window.draw_if_needed(|renderer| {
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 1200 * 760];
+            renderer.render(&mut buffer, 1200);
+            let bytes: Vec<u8> = buffer.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+            image::save_buffer(&path, &bytes, 1200, 760, image::ColorType::Rgb8).unwrap();
+        });
+    }
+    // From beside the third name down to the fifth.
+    let mut first = 330.;
+    while desk.chosen() != ["item 00.txt"] {
+        first -= 6.;
+        assert!(first > 150., "The first row was not found");
+        desk.click(&[], first, left);
+    }
+    let row = |index: f32| first - 12. + index * 36.;
+    down(700., row(2.));
+    move_to(710., row(2.) + 8.);
+    assert_eq!(boxes.get_slot(), 0);
+    move_to(760., row(4.));
+    assert_eq!(desk.chosen(), names[2..5]);
+    assert!(desk.ui.get_first().status.contains('3'), "{}", desk.ui.get_first().status);
+    move_to(760., row(3.));
+    assert_eq!(desk.chosen(), names[2..4]);
+    up(760., row(3.));
+    assert_eq!((boxes.get_slot(), desk.chosen()), (-1, names[2..4].to_vec()));
+
+    // Ctrl keeps the others. Escape brings back what was selected before.
+    desk.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    down(700., row(6.));
+    move_to(720., row(7.));
+    up(720., row(7.));
+    desk.window.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    let four = [2, 3, 6, 7].map(|index| names[index].clone());
+    assert_eq!(desk.chosen(), four);
+    down(700., row(9.));
+    move_to(720., row(11.));
+    assert_eq!(desk.chosen(), names[9..12]);
+    desk.press(&[], Key::Escape);
+    assert_eq!((boxes.get_slot(), desk.chosen()), (-1, four.to_vec()));
+    up(720., row(11.));
+    assert_eq!(desk.chosen(), four);
+
+    // Below the window the list goes on, also after the first row has left it.
+    down(700., row(1.));
+    move_to(720., row(2.));
+    move_to(720., 800.);
+    desk.until("the end of the list", |ui| ui.get_first().rows.iter().filter(|row| row.marked).count() == 60);
+    move_to(720., row(5.));
+    up(720., row(5.));
+    assert_eq!(boxes.get_slot(), -1);
+    let some = desk.chosen();
+    assert!(some.len() > 20 && some[0] == names[1], "{some:?}");
+
+    browser.run_command(&desk.ui, Target::Action(Action::InvertSelection));
+    assert_eq!(desk.chosen().len(), 61 - some.len());
+    desk.press(&[Key::Control], "a");
+    browser.run_command(&desk.ui, Target::Action(Action::InvertSelection));
+    assert!(desk.chosen().is_empty());
+
+    // Over tiles as well.
+    desk.ui.invoke_change_view(0, 1);
+    desk.until("the tiles", |ui| ui.get_first().view.mode == 1);
+    desk.press(&[], Key::Home);
+    let empty = [(0..60).map(|step| 1180. - step as f32 * 4.).find(|&x| {
+        down(x, 300.);
+        move_to(x - 9., 309.);
+        let drawing = boxes.get_slot() == 0;
+        if !drawing {
+            up(x - 9., 309.);
+        }
+        drawing
+    })];
+    if let [Some(_)] = empty {
+        move_to(420., 420.);
+        assert!(desk.chosen().len() > 1, "{:?}", desk.chosen());
+        up(420., 420.);
+    } else {
+        panic!("No empty space between the tiles");
+    }
+    desk.ui.invoke_change_view(0, 0);
+    desk.until("the list again", |ui| ui.get_first().view.mode == 0);
+
+    // Deleted files come back with Ctrl+Z, are selected, and go again with Ctrl+Y.
+    let select = |name: &str| {
+        let index = desk.names().iter().position(|row| row == name).unwrap();
+        desk.ui.invoke_pick_row(index as i32, false, false);
+        desk.ui.invoke_focus_list();
+        desk.turn();
+    };
+    select("item 10.txt");
+    desk.press(&[Key::Shift], Key::DownArrow);
+    desk.ui.invoke_recycle_selection();
+    desk.until("the deleted files", |ui| ui.get_first().rows.row_count() == 59 && !ui.get_transfer_busy());
+    assert!(!place.join("item 10.txt").exists());
+    desk.ui.invoke_focus_list();
+    desk.press(&[Key::Control], "z");
+    desk.until("the restored files", |ui| ui.get_first().rows.row_count() == 61 && !ui.get_transfer_busy());
+    assert_eq!(fs::read(place.join("item 11.txt")).unwrap(), b"made up");
+    assert_eq!(desk.chosen(), names[10..12]);
+    assert!(desk.ui.get_action_notice().contains("2 restored from the Recycle Bin"), "{}", desk.ui.get_action_notice());
+    desk.press(&[Key::Control], "y");
+    desk.until("the files gone again", |ui| ui.get_first().rows.row_count() == 59 && !ui.get_transfer_busy());
+    desk.press(&[Key::Control], "z");
+    desk.until("the files back again", |ui| ui.get_first().rows.row_count() == 61 && !ui.get_transfer_busy());
+
+    select("item 03.txt");
+    browser.run_command(&desk.ui, Target::Action(Action::CreateShortcut));
+    desk.until("the shortcut", |ui| ui.get_first().rows.row_count() == 62 && !ui.get_transfer_busy());
+    assert_eq!(desk.chosen(), ["item 03.txt - Shortcut"]);
+    desk.press(&[Key::Control], "z");
+    desk.until("no shortcut", |ui| ui.get_first().rows.row_count() == 61 && !ui.get_transfer_busy());
+
+    // Newest first, with a heading for the day.
+    desk.ui.invoke_change_view(8, 1);
+    desk.ui.invoke_change_view(1, 6);
+    desk.until("the creation dates", |ui| {
+        let pane = ui.get_first();
+        !pane.loading && pane.view.sort == 6 && pane.view.created && pane.descending && pane.rows.iter().all(|row| !row.created.is_empty())
+    });
+    assert_eq!(desk.ui.get_first().rows.row_data(0).unwrap().date_group, "Today");
+    desk.ui.invoke_change_view(8, 0);
+    desk.ui.invoke_change_view(1, 0);
+    desk.until("the names again", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0);
+
+    // What belongs to Windows is only offered where it makes sense.
+    let menu = |name: &str| {
+        let index = desk.names().iter().position(|row| row == name).unwrap();
+        desk.ui.invoke_prepare_context(index as i32);
+        desk.ui.get_explorer_commands().iter().map(|command| command.label.to_string()).collect::<Vec<_>>()
+    };
+    let run = |name: &str, label: &str| {
+        let index = menu(name).iter().position(|item| item == label).unwrap_or_else(|| panic!("{label} is missing"));
+        desk.ui.invoke_run_context(index as i32);
+        desk.turn();
+    };
+    let asked = || crate::shell_windows::ASKED.lock().unwrap().last().cloned().unwrap();
+    assert!(!menu("item 01.txt").contains(&"Run as administrator".to_owned()));
+    run("setup.exe", "Run as administrator");
+    assert_eq!(asked(), ("run as administrator", vec![place.join("setup.exe")]));
+    run("item 01.txt", "More options…");
+    assert_eq!(asked(), ("windows menu", vec![place.join("item 01.txt")]));
+
+    // Ejecting leaves the drive first. The one here is made up.
+    let drive = Path::new(r"Q:\");
+    super::devices::pretend(drive);
+    assert!(super::devices::ejectable(drive) && !super::devices::ejectable(&place));
+    browser.eject(&desk.ui, Some(drive));
+    desk.until("the ejected drive", |ui| ui.get_action_notice() == "Sample stick (Q:) can be unplugged now");
+    assert_eq!(asked().0, "eject");
+    browser.eject(&desk.ui, Some(Path::new(r"C:\")));
+    assert_eq!(desk.ui.get_action_notice(), "Open or select a USB drive first");
 }
 
 fn results_in_archives_work_like_files(desk: &Desk, browser: &Browser, root: &Path, search: &Arc<Mutex<crate::SearchState>>) {

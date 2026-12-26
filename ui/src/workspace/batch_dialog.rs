@@ -339,19 +339,20 @@ impl Browser {
             ui.global::<CopyFinder>().set_open(false);
             let weak = ui.as_weak();
             this.job(ui, "Comparing copies again…", move |cancel| {
+                let receipts = std::cell::RefCell::new(vec![]);
                 let (gone, freed, problems) = duplicates::clean(
                     &state.groups,
                     cancel,
                     |done| {
                         let _ = weak.upgrade_in_event_loop(move |ui| ui.set_action_notice(format!("{done} of {count} copies moved to the Recycle Bin…").into()));
                     },
-                    |paths, control, done| file_jobs::recycle_many(paths, control, done),
+                    |paths, control, done| receipts.borrow_mut().extend(file_jobs::recycle_many(paths, control, done)),
                 );
                 let mut message = format!("{} identical copies sent to the Recycle Bin · {}", gone.len(), format_bytes(freed));
                 if !problems.is_empty() {
                     message.push_str(&format!(" · {} kept · {}", problems.len(), problems[0]));
                 }
-                Ok((message, vec![]))
+                Ok((message, receipts.into_inner()))
             });
         });
     }

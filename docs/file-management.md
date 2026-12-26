@@ -12,13 +12,17 @@ Copies, moves and deletes run two at a time. Further jobs wait their turn. **Tra
 - **Folders with the same name.** Replace merges them. Files that exist only in the target stay.
 - **Moves between drives.** The source leaves for the Recycle Bin only after every byte was copied and checked. If one item could not be copied, the source stays.
 - **Links.** Symbolic links and junctions are not followed. They are listed as skipped.
-- **Undo** covers copied files, moved files and folders, renames, new folders and new text files. It does not cover copied folders, or deleted items, which you restore from the Recycle Bin.
+- **Undo** covers copied files, moved files and folders, renames, new folders, new text files, shortcuts and items sent to the Recycle Bin. **Ctrl+Z** puts deleted items back where they were, and **Ctrl+Y** deletes them again. Copied folders are not covered, and neither is anything that has left the Recycle Bin.
 
 Drag files between panes, tabs, folders, places and other apps. Dropping on the same drive moves, and dropping on another drive copies. Hold **Ctrl** to copy or **Shift** to move. A label at the pointer says what will happen.
 
 **New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. Both also work for search results. **Open with…** is not offered for items inside archives, on phones or in the Recycle Bin.
 
 ## Properties
+
+**Create shortcut** puts a shortcut beside each selected item. **Run as administrator** is offered for programs, scripts and shortcuts to them. Windows asks before it starts them.
+
+**More options…** opens the full right-click menu of Windows, with everything that other programs add, such as antivirus, cloud storage or **Send to**. It runs in a process of its own, so a program that fails in there does not stop Velocity. Rename, delete, cut, copy and shortcuts from that menu are done by Velocity, so they can be undone.
 
 **Properties**, or **Alt+Enter**, opens a window for the selected items, or for the folder when nothing is selected. It is not offered for items inside archives, on phones or in the Recycle Bin.
 
@@ -32,6 +36,10 @@ A file from the internet shows where it came from, with **Unblock**. **Windows p
 ## Recycle Bin
 
 **Recycle Bin** in Places shows where each item came from and when it was deleted. **Restore** puts items back in their folder and never replaces a file that has taken the name. **Delete permanently** and **Empty Recycle Bin** ask first. This is the only place where Velocity deletes for good.
+
+## USB drives
+
+Right-click a USB stick or an external drive in the sidebar and choose **Eject**. Velocity closes its folders on that drive in this window, lets go of it and asks Windows to release the whole device. It then says that the drive can be unplugged. If a program still uses the drive, nothing is cut off and Velocity says so. Other drives on the same device leave with it.
 
 ## Phones
 

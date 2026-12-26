@@ -345,7 +345,7 @@ pub(crate) fn connect_viewer<T: ComponentHandle + 'static>(ui: &T, host: fn(&T) 
 }
 
 /// The app starts itself again to read untrusted files in another process.
-fn program() -> io::Result<PathBuf> {
+pub(crate) fn program() -> io::Result<PathBuf> {
     let current = std::env::current_exe()?;
     if cfg!(test) {
         let built = current.ancestors().map(|folder| folder.join("velocity-ui.exe")).find(|path| path.is_file());

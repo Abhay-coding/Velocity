@@ -396,11 +396,12 @@ fn volume(path: PathBuf, label: String, shell: bool) -> Entry {
             2 => ("Removable drive", "usb"),
             4 => ("Mapped network drive", "drive"),
             5 => ("Optical drive", "drive"),
+            _ if super::devices::ejectable(&path) => ("External drive", "usb"),
             _ => ("Drive", "drive"),
         }
     };
     // Asking a network drive that is away could take half a minute.
-    let room = matches!(kind, "Drive" | "Removable drive").then(|| crate::file_jobs::room(&path)).flatten().filter(|(_, total)| *total > 0);
+    let room = matches!(kind, "Drive" | "Removable drive" | "External drive").then(|| crate::file_jobs::room(&path)).flatten().filter(|(_, total)| *total > 0);
     let mut item = entry(path, label, true, room.map(|(_, total)| total), None, false);
     if let Some((free, total)) = room {
         item.row.used = (1. - free as f64 / total as f64).clamp(0.001, 1.) as f32;

@@ -58,6 +58,7 @@ mod result_icons;
 mod shelf;
 mod shell_windows;
 mod window_placement;
+mod windows_menu;
 mod workspace;
 
 #[cfg(feature = "desktop-acceptance")]
@@ -546,6 +547,9 @@ fn main() -> VelocityResult<()> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-worker")) {
         return preview::run_worker(args).map_err(|error| VelocityError::Config(error.to_string()));
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(windows_menu::START)) {
+        windows_menu::run();
     }
     if explorer_menu::dispatch().map_err(|error| VelocityError::Config(error.to_string()))? {
         return Ok(());

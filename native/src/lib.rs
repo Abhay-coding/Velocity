@@ -21,6 +21,12 @@ pub fn local_volume(path: &std::path::Path) -> Option<Volume> {
     windows::volume(path)
 }
 
+/// Stops watching these drives, so that Windows can eject them. An empty list lets everything be watched again.
+#[cfg(windows)]
+pub fn let_go_of(drives: Vec<std::path::PathBuf>) {
+    windows::let_go_of(drives);
+}
+
 use std::{
     collections::HashSet,
     ffi::OsString,

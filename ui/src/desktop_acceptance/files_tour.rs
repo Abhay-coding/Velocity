@@ -90,6 +90,12 @@ impl Tour<'_> {
 
     async fn pick(&self, name: &str) -> VelocityResult<()> {
         let wanted = name.to_owned();
+        let there = wanted.clone();
+        ui_wait(self.ui, &format!("{name} in the list"), move |ui| {
+            let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
+            pane.rows.iter().any(|row| row.name == there.as_str())
+        })
+        .await?;
         let found = on_ui(self.ui, move |ui| {
             let pane = if ui.get_active_pane() == 1 { ui.get_second() } else { ui.get_first() };
             let row = pane.rows.iter().position(|row| row.name == wanted.as_str());
@@ -880,6 +886,108 @@ impl Tour<'_> {
         }
     }
 
+    /// Presses, moves in small steps as a hand does, and stays down.
+    async fn draw_box(&self, from: (f32, f32), to: (f32, f32)) -> VelocityResult<()> {
+        let send = |x: f32, y: f32, press: bool| {
+            on_ui(self.ui, move |ui| {
+                let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+                let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerMoved { position });
+                if press {
+                    let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerPressed { position, button });
+                }
+            })
+        };
+        send(from.0, from.1, true).await?;
+        for step in 1..=20 {
+            let part = step as f32 / 20.;
+            send(from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part, false).await?;
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
+    async fn release(&self, x: f32, y: f32) -> VelocityResult<()> {
+        on_ui(self.ui, move |ui| {
+            let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerReleased { position: slint::LogicalPosition::new(x, y), button: PointerEventButton::Left });
+        })
+        .await
+    }
+
+    async fn everyday(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio plans");
+        std::fs::create_dir_all(folder.join("Drawings"))?;
+        for name in ["Budget 2026.xlsx", "Floor plan.pdf", "Garden.jpg", "Invoice 114.pdf", "Letter.docx", "Meeting notes.md", "Paint list.txt", "Quote.pdf", "Setup.exe", "Site photo.jpg", "Timeline.xlsx", "Window sizes.csv"] {
+            std::fs::write(folder.join(name), format!("Contents of {name}"))?;
+        }
+        self.go(folder.clone()).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_change_view(0, 0);
+            ui.invoke_change_view(1, 0);
+        })
+        .await?;
+        ui_wait(self.ui, "the names", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0).await?;
+        let count = |ui: &SearchBar| ui.get_first().rows.iter().filter(|row| row.marked).count();
+        self.draw_box((880., 640.), (420., 380.)).await?;
+        self.shot("box-details").await?;
+        let some = on_ui(self.ui, move |ui| count(&ui)).await?;
+        ensure((3..12).contains(&some), &format!("The box took {some}"))?;
+        on_ui(self.ui, |ui| ui.set_dark(false)).await?;
+        self.shot("box-light").await?;
+        self.release(420., 380.).await?;
+        ensure(on_ui(self.ui, move |ui| count(&ui)).await? == some, "Letting go changed the selection")?;
+        on_ui(self.ui, |ui| {
+            ui.set_dark(true);
+            ui.invoke_change_view(0, 1);
+        })
+        .await?;
+        ui_wait(self.ui, "the tiles", |ui| ui.get_first().view.mode == 1).await?;
+        sleep(Duration::from_millis(300)).await;
+        self.draw_box((1150., 690.), (560., 330.)).await?;
+        self.shot("box-tiles").await?;
+        ensure(on_ui(self.ui, move |ui| count(&ui)).await? > 1, "The box took no tiles")?;
+        self.release(560., 330.).await?;
+
+        on_ui(self.ui, |ui| {
+            ui.invoke_change_view(0, 0);
+            ui.invoke_change_view(8, 1);
+            ui.invoke_change_view(1, 6);
+        })
+        .await?;
+        ui_wait(self.ui, "the creation dates", |ui| !ui.get_first().loading && ui.get_first().view.sort == 6 && ui.get_first().view.created).await?;
+        self.shot("date-created").await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_change_view(8, 0);
+            ui.invoke_change_view(1, 0);
+        })
+        .await?;
+        ui_wait(self.ui, "the names", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0).await?;
+
+        for (name, shot) in [("Setup.exe", "menu-program"), ("Drawings", "menu-folder")] {
+            self.pick(name).await?;
+            on_ui(self.ui, |ui| {
+                ui.invoke_focus_list();
+                press(&ui, slint::platform::Key::Menu);
+            })
+            .await?;
+            self.shot(shot).await?;
+            on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Escape)).await?;
+        }
+        self.pick("Quote.pdf").await?;
+        on_ui(self.ui, |ui| command(&ui, "Create shortcut")).await?;
+        until("the shortcut", || folder.join("Quote.pdf - Shortcut.lnk").exists()).await?;
+        ui_wait(self.ui, "the shortcut in the list", |ui| ui.get_first().rows.iter().any(|row| row.name == "Quote.pdf - Shortcut")).await?;
+        self.shot("shortcut-made").await?;
+        self.pick("Quote.pdf").await?;
+        on_ui(self.ui, |ui| ui.invoke_recycle_selection()).await?;
+        until("the deletion", || !folder.join("Quote.pdf").exists()).await?;
+        ui_wait(self.ui, "the end of the deletion", |ui| !ui.get_transfer_busy() && !ui.get_first().loading).await?;
+        self.shot("deleted").await?;
+        on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::Undo)).await?;
+        until("the restored file", || std::fs::read(folder.join("Quote.pdf")).is_ok_and(|text| text == b"Contents of Quote.pdf")).await?;
+        ui_wait(self.ui, "the end of the undo", |ui| !ui.get_transfer_busy() && !ui.get_first().loading).await?;
+        self.shot("deletion-undone").await
+    }
+
     async fn large_folder(&self) -> VelocityResult<()> {
         const FILES: usize = 30_000;
         const SOME: usize = 3_000;
@@ -897,6 +1005,26 @@ impl Tour<'_> {
         on_ui(self.ui, |ui| ui.invoke_file_command(FileCommand::SelectAll)).await?;
         println!("{FILES} files: selected in {:?}", started.elapsed());
         self.shot("large-folder").await?;
+        // A box over everything, and back again.
+        on_ui(self.ui, |ui| ui.invoke_pick_row(-1, false, false)).await?;
+        self.draw_box((900., 420.), (860., 470.)).await?;
+        let few = on_ui(self.ui, |ui| ui.get_first().rows.iter().filter(|row| row.marked).count()).await?;
+        ensure((1..5).contains(&few), &format!("The small box took {few}"))?;
+        let (drawn, back, marked) = on_ui(self.ui, |ui| {
+            let desk = ui.global::<crate::BoxDesk>();
+            let reach = |bottom: f32| crate::BoxReach { top: 0., bottom, left: 0., right: 40., line: 36., heading: 0., columns: 1, cell: 0., down: true };
+            let started = Instant::now();
+            desk.invoke_reached(reach(2_000_000.));
+            let drawn = started.elapsed();
+            let marked = ui.get_first().rows.iter().filter(|row| row.marked).count();
+            let started = Instant::now();
+            desk.invoke_reached(reach(100.));
+            (drawn, started.elapsed(), marked)
+        })
+        .await?;
+        println!("{FILES} files: a box over all in {drawn:?}, back in {back:?}");
+        ensure(marked == FILES, &format!("The box took {marked}"))?;
+        self.release(860., 470.).await?;
         on_ui(self.ui, |ui| ui.invoke_apply_filter("2999".into(), false)).await?;
         let filtered = self.timed("the filter", |ui| ui.get_first().rows.row_count() == 13 && !ui.get_first().loading).await?;
         println!("{FILES} files: filtered in {:?}, longest wait {:?}", filtered.0, filtered.1);
@@ -1820,6 +1948,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(found);
     stage!(hard_places);
     stage!(large_folder);
+    stage!(everyday);
     stage!(long_session);
     if only.contains("leave_session") {
         tour.leave_session().await?;

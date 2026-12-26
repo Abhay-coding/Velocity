@@ -557,6 +557,8 @@ pub(crate) struct Receipt {
     transfer: Transfer,
     fingerprint: Identity,
     saved: Option<std::sync::Arc<tempfile::TempDir>>,
+    /// Where a deleted item lies in the Recycle Bin.
+    bin: Option<PathBuf>,
     undone: bool,
     new_folder: bool,
     /// What a new folder held when it was made. It is only removed while that is still true.
@@ -758,6 +760,7 @@ pub(crate) fn transfer_with_options(
         transfer,
         fingerprint,
         saved: None,
+        bin: None,
         undone: false,
         new_folder: false,
         contents: None,
@@ -867,10 +870,72 @@ impl Receipt {
             transfer: Transfer::Copy,
             fingerprint: file_identity(target)?,
             saved: None,
+            bin: None,
             undone: false,
             new_folder: false,
             contents,
         })
+    }
+
+    /// For an item that Windows moved from `original` to `item` in the Recycle Bin.
+    fn binned(original: PathBuf, item: PathBuf) -> Result<Self> {
+        Ok(Self {
+            fingerprint: file_identity(&item)?,
+            source: original.clone(),
+            destination: original,
+            transfer: Transfer::Move,
+            saved: None,
+            bin: Some(item),
+            undone: false,
+            new_folder: false,
+            contents: None,
+        })
+    }
+
+    /// Where a deleted item is back again.
+    pub(crate) fn restored(&self) -> Option<&Path> {
+        (self.bin.is_some() && self.undone).then_some(self.destination.as_path())
+    }
+
+    /// The Recycle Bin was emptied, so trying again would never help.
+    pub(crate) fn is_hopeless(&self) -> bool {
+        !self.undone && self.bin.as_ref().is_some_and(|item| item.symlink_metadata().is_err())
+    }
+
+    /// Deletes restored items once more. Finding all of them in the Recycle Bin takes one look.
+    pub(crate) fn delete_again(receipts: Vec<Self>, cancel: &AtomicBool) -> (Vec<Self>, Vec<Self>, Vec<String>) {
+        let (ready, mut kept): (Vec<_>, Vec<_>) = receipts.into_iter().partition(|receipt| {
+            receipt.undone && file_identity(&receipt.destination).is_ok_and(|now| now.same_object(receipt.fingerprint))
+        });
+        let mut problems: Vec<_> = kept.iter().map(|receipt| format!("{} was moved or replaced", receipt.destination.display())).collect();
+        let paths: Vec<_> = ready.iter().map(|receipt| receipt.destination.clone()).collect();
+        let mut gone = std::collections::HashSet::new();
+        let done = recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
+            Ok(()) => { gone.insert(path.to_owned()); }
+            Err(error) => problems.push(format!("{error:#}")),
+        });
+        kept.extend(ready.into_iter().filter(|receipt| !gone.contains(&receipt.destination)));
+        (done, kept, problems)
+    }
+
+    pub(crate) fn is_deletion(&self) -> bool {
+        self.bin.is_some()
+    }
+
+    fn leave_bin(&mut self) -> Result<()> {
+        let item = self.bin.as_ref().context("This item was not deleted")?;
+        let name = || self.source.file_name().unwrap_or_default().to_string_lossy();
+        let now = file_identity(item).map_err(|_| anyhow::anyhow!("{} is no longer in the Recycle Bin", name()))?;
+        ensure!(now.same_object(self.fingerprint), "{} is no longer in the Recycle Bin", name());
+        let back = crate::workspace::undelete(item)?;
+        // Windows notes the long name of the folder, but the list may show it by another one.
+        self.destination = match (self.source.parent(), back.parent(), back.file_name()) {
+            (Some(folder), Some(there), Some(name)) if folder != there && long_name(folder) == long_name(there) => folder.join(name),
+            _ => back,
+        };
+        self.fingerprint = file_identity(&self.destination)?;
+        self.undone = true;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -882,6 +947,10 @@ impl Receipt {
     pub(crate) fn toggle_with(&mut self, parking: &mut Parking) -> Result<()> {
         if self.new_folder {
             return self.toggle_folder();
+        }
+        if self.bin.is_some() {
+            ensure!(!self.undone, "This item was already restored");
+            return self.leave_bin();
         }
         let parked;
         let (from, to) = match (self.transfer, self.undone) {
@@ -1064,6 +1133,66 @@ pub(crate) fn inspect(path: &Path, kind: i32, cancel: &AtomicBool) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_lie_beside_the_item_and_can_be_undone() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("report पत्र.txt");
+        fs::write(&file, "made up").unwrap();
+        let (first, mut receipt) = create_shortcut(&file).unwrap();
+        let (second, _) = create_shortcut(&file).unwrap();
+        assert_eq!(first.file_name().unwrap(), "report पत्र.txt - Shortcut.lnk");
+        assert!(first != second && fs::metadata(&second).unwrap().len() > 0);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+        receipt.toggle().unwrap();
+        assert!(!first.exists() && second.exists());
+        receipt.toggle().unwrap();
+        assert!(first.exists());
+        assert!(create_shortcut(&root.path().join("gone.txt")).is_err());
+    }
+
+    #[test]
+    fn deleted_items_come_back_and_go_again() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("album");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside.txt"), "inside").unwrap();
+        let files = ["one.txt", "two.txt"].map(|name| root.path().join(name));
+        files.iter().for_each(|file| fs::write(file, file.file_name().unwrap().to_str().unwrap()).unwrap());
+        let paths = vec![files[0].clone(), folder.clone(), files[1].clone()];
+        let cancel = AtomicBool::new(false);
+        let mut receipts = recycle_many(&paths, &TransferControl::new(&cancel), |_, result| result.unwrap());
+        assert_eq!(receipts.len(), 3);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        // Someone took one of the names in the meantime.
+        fs::write(&files[0], "new").unwrap();
+        for receipt in &mut receipts {
+            assert!(receipt.is_deletion() && !receipt.is_hopeless() && receipt.restored().is_none());
+            receipt.toggle().unwrap();
+        }
+        assert_eq!(fs::read(&files[0]).unwrap(), b"new");
+        assert_eq!(fs::read(root.path().join("one (2).txt")).unwrap(), b"one.txt");
+        assert_eq!(fs::read(folder.join("inside.txt")).unwrap(), b"inside");
+        assert_eq!(receipts.iter().filter(|receipt| receipt.restored().is_some_and(Path::exists)).count(), 3);
+
+        // Redo deletes the same items, but not one that was replaced since.
+        fs::remove_file(&files[1]).unwrap();
+        fs::write(&files[1], "another").unwrap();
+        let (mut done, kept, problems) = Receipt::delete_again(receipts, &cancel);
+        assert_eq!((done.len(), kept.len(), problems.len()), (2, 1, 1), "{problems:?}");
+        assert_eq!(fs::read(&files[1]).unwrap(), b"another");
+        assert!(!folder.exists());
+        // What left the bin cannot come back, and says so.
+        let item = done.iter().position(|receipt| receipt.source.ends_with("one (2).txt")).unwrap();
+        let gone = done[item].bin.clone().unwrap();
+        fs::remove_file(gone.with_file_name(gone.file_name().unwrap().to_str().unwrap().replacen("$R", "$I", 1))).unwrap();
+        fs::remove_file(&gone).unwrap();
+        let error = done[item].toggle().unwrap_err().to_string();
+        assert!(error.contains("no longer in the Recycle Bin") && done[item].is_hopeless(), "{error}");
+        done.remove(item);
+        done[0].toggle().unwrap();
+        assert!(folder.join("inside.txt").exists());
+    }
 
     #[test]
     fn locked_destination_stays_unchanged_on_skip_and_keep_both() {
@@ -1292,6 +1421,7 @@ fn rename_verified(
         transfer: Transfer::Move,
         fingerprint,
         saved: None,
+        bin: None,
         undone: false,
         new_folder: false,
         contents: None,
@@ -1328,12 +1458,14 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
     Ok(())
 }
 
-/// Sends many items in groups, and reports each one as it leaves or fails.
-pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) {
+/// Sends many items in groups, and reports each one as it leaves or fails. The receipts bring them back.
+pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    let started = std::time::SystemTime::now();
+    let mut sent = Vec::new();
     for group in paths.chunks(100) {
         if !control.ready() {
-            return;
+            break;
         }
         let mut parents = std::collections::HashMap::new();
         let mut ready = Vec::new();
@@ -1356,9 +1488,15 @@ pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut
         drop(ready);
         for path in names {
             let gone = path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-            done(path, if gone { Ok(()) } else { recycle_verified(path, None, control.cancel) });
+            let result = if gone { Ok(()) } else { recycle_verified(path, None, control.cancel) };
+            if result.is_ok() {
+                sent.push(path.to_owned());
+            }
+            done(path, result);
         }
     }
+    let found = crate::workspace::in_bin_since(sent, started);
+    found.into_iter().filter_map(|(original, item)| Receipt::binned(original, item).ok()).collect()
 }
 
 /// Returns true when Windows stopped before the end.
@@ -1419,6 +1557,7 @@ pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
         transfer: Transfer::Copy,
         fingerprint: file_identity(&target)?,
         saved: None,
+        bin: None,
         undone: false,
         new_folder: true,
         contents: None,
@@ -1436,10 +1575,51 @@ pub(crate) fn new_text_file(parent: &Path) -> Result<(PathBuf, Receipt)> {
         transfer: Transfer::Copy,
         fingerprint: Identity::read(&file)?,
         saved: None,
+        bin: None,
         undone: false,
         new_folder: false,
         contents: None,
     };
+    Ok((target, receipt))
+}
+
+/// Folder names like ABHAYK~1 written out, because that is how the Recycle Bin notes them.
+pub(crate) fn long_name(folder: &Path) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let name: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut long = vec![0u16; 1024];
+    let length = unsafe { windows_sys::Win32::Storage::FileSystem::GetLongPathNameW(name.as_ptr(), long.as_mut_ptr(), long.len() as u32) } as usize;
+    if length == 0 || length > long.len() { folder.to_owned() } else { std::ffi::OsString::from_wide(&long[..length]).into() }
+}
+
+/// Makes a shortcut beside the item, as File Explorer does. An existing one stays.
+pub(crate) fn create_shortcut(item: &Path) -> Result<(PathBuf, Receipt)> {
+    use windows::{
+        core::{Interface, HSTRING},
+        Win32::{
+            System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER},
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+    let folder = item.parent().context("A drive has no folder for its shortcut")?;
+    item.symlink_metadata().with_context(|| format!("Could not open {}", item.display()))?;
+    let _parents = pin_folders(folder)?;
+    let _apartment = crate::shell_windows::Apartment::enter()?;
+    // It is written aside first, so a full drive leaves nothing half done.
+    let staging = tempfile::Builder::new().prefix(".velocity-shortcut-").tempdir_in(folder)?;
+    let staged = staging.path().join("new.lnk");
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(item.as_os_str())).context("Windows cannot make a shortcut to this item")?;
+        if item.is_file() {
+            link.SetWorkingDirectory(&HSTRING::from(folder.as_os_str()))?;
+        }
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(staged.as_os_str()), true)?;
+    }
+    let mut name = item.file_name().context("The item has no name")?.to_owned();
+    name.push(" - Shortcut.lnk");
+    let target = available_output(folder, &name)?;
+    let receipt = Receipt::publish_new(&staged, &target)?;
     Ok((target, receipt))
 }
 
@@ -1467,6 +1647,7 @@ pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf,
         transfer: Transfer::Copy,
         fingerprint,
         saved: None,
+        bin: None,
         undone: false,
         new_folder: false,
         contents: None,

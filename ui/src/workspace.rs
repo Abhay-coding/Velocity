@@ -31,6 +31,7 @@ use crate::{
 
 mod archive;
 mod batch_dialog;
+mod box_select;
 mod clipboard;
 mod compress;
 mod context_menu;
@@ -53,9 +54,10 @@ mod places;
 pub(crate) mod quick;
 mod queue;
 mod recycle_bin;
+pub(crate) use recycle_bin::{in_bin_since, undelete};
 mod rename_batch;
 mod search_menu;
-pub(crate) use drag::data_object;
+pub(crate) use drag::{data_object, shell_items};
 pub(crate) use places::home_folder;
 mod resume;
 mod sessions;
@@ -197,6 +199,7 @@ impl Browser {
         browser.wire_phones(ui);
         browser.wire_questions(ui);
         browser.wire_places(ui);
+        browser.wire_box(ui);
         browser.wire_tags(ui);
         browser.wire_toolbar(ui);
         // The primary window routes commands and close requests for both views in main.
@@ -797,7 +800,7 @@ impl Browser {
                             pane.descending = !pane.descending;
                         } else {
                             pane.layout.sort = sort;
-                            pane.descending = matches!(sort, SortBy::Modified | SortBy::Saved);
+                            pane.descending = sort.is_date() || sort == SortBy::Saved;
                         }
                     }
                     2 => pane.layout.grouped = value != 0,
@@ -805,6 +808,7 @@ impl Browser {
                     4 => pane.layout.size = value != 0,
                     5 => pane.layout.kind = value != 0,
                     7 => pane.layout.folder_sizes = value != 0,
+                    8 => pane.layout.created = value != 0,
                     _ => return false,
                 }
                 true
@@ -1130,6 +1134,17 @@ impl Browser {
                 Action::NewTextFile => self.new_text_file(ui),
                 Action::Properties => self.show_properties(ui),
                 Action::OpenWith => self.open_with(ui, self.real_files()),
+                Action::RunAsAdmin => self.run_as_admin(ui, self.real_files()),
+                Action::CreateShortcut => self.create_shortcuts(ui, self.real_files()),
+                Action::WindowsMenu => self.windows_menu(ui, self.real_files()),
+                Action::InvertSelection => {
+                    self.finish_rename(ui, false);
+                    self.change_selection(ui, Pane::invert_selection);
+                }
+                Action::Eject => {
+                    let here = self.real_files().into_iter().next().or_else(|| self.active_folder());
+                    self.eject(ui, here.as_deref().and_then(|path| path.ancestors().last()));
+                }
                 // The closing command list gives the focus back to the files first.
                 Action::Address | Action::Filter => {
                     let weak = ui.as_weak();
@@ -1536,14 +1551,8 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     ui.invoke_show_address(address.into());
 }
 
-fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
-    let previous = if slot == 0 {
-        ui.get_first()
-    } else {
-        ui.get_second()
-    };
-    let visit = pane.view();
-    let scope = match &visit.location {
+fn scope_name(visit: &model::Visit) -> &'static str {
+    match &visit.location {
         Location::Indexed => "Indexed search",
         Location::Computer => "Drives and devices",
         location if location.is_bin() => "Recycle Bin",
@@ -1555,9 +1564,14 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         Location::Phone { .. } => "On the phone",
         Location::Folder { .. } if visit.recursive => "Folder and subfolders",
         Location::Folder { .. } => "Current folder",
-    };
-    let selected = pane.selected();
-    let status = if pane.loading() {
+    }
+}
+
+/// The line below the files. `marked` and `bytes` tell what is selected.
+fn status_text(pane: &Pane, (marked, bytes): (usize, u64)) -> String {
+    let visit = pane.view();
+    let scope = scope_name(visit);
+    if pane.loading() {
         let action = if pane.entries.is_empty() {
             "Loading…"
         } else {
@@ -1570,18 +1584,12 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         "Enter a query to search indexed files".into()
     } else {
         let count = pane.entries.len();
-        let marked = pane
-            .entries
-            .iter()
-            .filter(|entry| visit.marks.contains(&entry.path))
-            .count();
         let selection = if marked > 0 {
             // Folders are left out until their size is known.
-            let bytes: u64 = pane.entries.iter().filter(|entry| visit.marks.contains(&entry.path)).filter_map(|entry| entry.size).sum();
             let size = if bytes > 0 { format!(" · {}", crate::format_bytes(bytes)) } else { String::new() };
             format!(" · {marked} selected{size}")
         } else {
-            selected.map_or_else(String::new, |index| {
+            pane.selected().map_or_else(String::new, |index| {
                 let entry = &pane.entries[index];
                 let size = entry.size.map_or_else(String::new, |bytes| format!(" · {}", crate::format_bytes(bytes)));
                 format!(" · Selected {}{size}", entry.row.name)
@@ -1599,7 +1607,20 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             "{scope}{}{hidden}{partial}{selection}",
             crate::plural(count, "item")
         )
+    }
+}
+
+fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
+    let previous = if slot == 0 {
+        ui.get_first()
+    } else {
+        ui.get_second()
     };
+    let visit = pane.view();
+    let scope = scope_name(visit);
+    let selected = pane.selected();
+    let marked = pane.entries.iter().filter(|entry| visit.marks.contains(&entry.path));
+    let status = status_text(pane, marked.fold((0, 0), |(count, bytes), entry| (count + 1, bytes + entry.size.unwrap_or(0))));
     let revision = revision(pane);
     let images = if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
     {
@@ -1659,6 +1680,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             sort: pane.layout.sort.number(),
             grouped: pane.layout.grouped,
             date: pane.layout.date,
+            created: pane.layout.created,
             size: pane.layout.size,
             kind: pane.layout.kind,
         },

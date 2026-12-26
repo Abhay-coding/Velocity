@@ -217,7 +217,7 @@ impl SearchMenu {
                 crate::shelf::add(files, None);
                 crate::shelf::show(ui.get_dark());
             }
-            Choice::Command(action @ Action::OpenWith) => {
+            Choice::Command(action @ (Action::OpenWith | Action::RunAsAdmin | Action::CreateShortcut | Action::WindowsMenu)) => {
                 self.browser.windows_command(ui, action, &files);
             }
             Choice::Command(Action::Tags) => self.browser.edit_tags(ui, files),
@@ -320,11 +320,11 @@ impl SearchMenu {
         self.notify(ui, "");
         let (weak, search) = (ui.as_weak(), self.search.clone());
         self.browser
-            .single_job(ui, "Sending files to the Recycle Bin…", move |cancel| {
-                let (sent, message) = transfers::recycle_all(files, cancel);
+            .job(ui, "Sending files to the Recycle Bin…", move |cancel| {
+                let (sent, message, receipts) = transfers::recycle_all(files, cancel);
                 let gone: Vec<_> = sent.into_iter().map(|path| (path, None)).collect();
                 let _ = weak.upgrade_in_event_loop(move |ui| settle(&ui, &search, &gone));
-                Ok((message, None))
+                Ok((message, receipts))
             });
     }
 }

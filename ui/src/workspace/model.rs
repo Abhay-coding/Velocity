@@ -111,13 +111,19 @@ pub(super) enum SortBy {
     /// These two only exist in archives.
     Packed,
     Saved,
+    Created,
 }
 
 impl SortBy {
-    const ALL: [Self; 6] = [Self::Name, Self::Modified, Self::Size, Self::Type, Self::Packed, Self::Saved];
+    const ALL: [Self; 7] = [Self::Name, Self::Modified, Self::Size, Self::Type, Self::Packed, Self::Saved, Self::Created];
 
     pub fn number(self) -> i32 {
         self as i32
+    }
+
+    /// Files and folders lie between each other, under headings such as Today.
+    pub fn is_date(self) -> bool {
+        matches!(self, Self::Modified | Self::Created)
     }
 
     pub fn from_number(number: i32) -> Self {
@@ -132,6 +138,7 @@ pub(super) struct ViewSettings {
     pub sort: SortBy,
     pub grouped: bool,
     pub date: bool,
+    pub created: bool,
     pub size: bool,
     pub kind: bool,
     /// Width of a thumbnail before Windows scaling.
@@ -148,6 +155,7 @@ impl Default for ViewSettings {
             sort: SortBy::Name,
             grouped: false,
             date: true,
+            created: false,
             size: true,
             kind: true,
             tile: 168,
@@ -169,12 +177,18 @@ pub(super) struct Entry {
     pub row: WorkspaceRow,
     pub shell: bool,
     pub modified: Option<u64>,
+    pub created: Option<u64>,
     pub size: Option<u64>,
     /// What it takes in its archive.
     pub packed: Option<u64>,
 }
 
 impl Entry {
+    pub fn set_created(&mut self, data: &fs::Metadata) {
+        self.created = data.created().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map(|time| time.as_secs());
+        self.row.created = self.created.map(format_timestamp).unwrap_or_default().into();
+    }
+
     /// How much smaller an archive made it, in percent.
     pub fn saved(&self) -> Option<u64> {
         let (size, packed) = self.size.zip(self.packed)?;
@@ -270,7 +284,7 @@ pub(super) struct Pane {
 }
 
 impl Pane {
-    fn restore(id: u64, snapshot: PaneSnapshot) -> Self {
+    pub fn restore(id: u64, snapshot: PaneSnapshot) -> Self {
         Self {
             id,
             generation: 0,
@@ -465,10 +479,39 @@ impl Pane {
         self.arrival = visit.selected.is_some().then_some(rename);
     }
 
+    pub fn selection_mut(&mut self) -> (&mut Marks, &mut Option<PathBuf>) {
+        let visit = &mut self.history[self.current];
+        (&mut visit.marks, &mut visit.selected)
+    }
+
+    pub fn set_anchor(&mut self, anchor: Option<PathBuf>) {
+        self.anchor = anchor;
+    }
+
     pub fn clear_selection(&mut self) {
         let visit = &mut self.history[self.current];
         visit.marks = Marks::default();
         visit.selected = None;
+        self.anchor = None;
+    }
+
+    pub fn invert_selection(&mut self) {
+        let single = self.view().marks.count() == 0;
+        let cursor = self.selected();
+        let visit = &mut self.history[self.current];
+        let before = std::mem::take(&mut visit.marks);
+        let mut left = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let was = if single { cursor == Some(index) } else { before.contains(&entry.path) };
+            if !was {
+                left.push(&entry.path);
+            }
+        }
+        visit.selected = left.first().map(|path| (*path).clone());
+        // One item is simply selected, as after a click.
+        if left.len() > 1 {
+            left.into_iter().for_each(|path| visit.marks.insert(path));
+        }
         self.anchor = None;
     }
 
@@ -610,7 +653,7 @@ impl Pane {
             if self.outside.is_none() {
                 self.outside = Some((self.layout.sort, self.descending));
                 // Dates in an archive are often old or missing.
-                if self.layout.sort == SortBy::Modified {
+                if self.layout.sort.is_date() {
                     (self.layout.sort, self.descending) = (SortBy::Name, false);
                 }
             }
@@ -1257,11 +1300,15 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 .filter(|_| !directory)
                 .map(|meta| meta.len());
             let modified = metadata
+                .as_ref()
                 .and_then(|meta| meta.modified().ok())
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|time| time.as_secs());
             let mut found = entry(path, name, directory, size, modified, request.view.recursive);
             found.row.dim = hidden;
+            if let Some(data) = &metadata {
+                found.set_created(data);
+            }
             entries.push(found);
         }
     }
@@ -1356,6 +1403,14 @@ pub(super) fn indexed(results: SearchResults, descending: bool, layout: &ViewSet
             )
         })
         .collect();
+    // The index does not keep this date.
+    if layout.created || layout.sort == SortBy::Created {
+        for entry in &mut entries {
+            if let Ok(data) = entry.path.symlink_metadata() {
+                entry.set_created(&data);
+            }
+        }
+    }
     sort(&mut entries, descending, layout);
     Listing {
         entries,
@@ -1402,6 +1457,7 @@ pub(super) fn entry(
         packed: "".into(),
         saved: "".into(),
         modified: modified.map(format_timestamp).unwrap_or_default().into(),
+        created: "".into(),
         parent: if show_parent {
             path.parent()
                 .unwrap_or(&path)
@@ -1417,6 +1473,7 @@ pub(super) fn entry(
         row,
         size,
         modified,
+        created: None,
         packed: None,
         shell: false,
     }
@@ -1462,13 +1519,14 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
         let name = natural(&entry.row.name);
         let (number, text) = match layout.sort {
             SortBy::Modified => (entry.modified, name.clone()),
+            SortBy::Created => (entry.created, name.clone()),
             SortBy::Size => (entry.size, name.clone()),
             SortBy::Packed => (entry.packed, name.clone()),
             SortBy::Saved => (entry.saved(), name.clone()),
             SortBy::Type => (None, kind),
             SortBy::Name => (None, name.clone()),
         };
-        (layout.sort != SortBy::Modified && !entry.row.folder, group, number, text, name)
+        (!layout.sort.is_date() && !entry.row.folder, group, number, text, name)
     };
     use std::cmp::Reverse;
     if descending {
@@ -1480,12 +1538,13 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
         entries.sort_by_cached_key(key);
     }
     // Drives and storages have no dates at all, so a heading would tell nothing.
-    if layout.sort == SortBy::Modified && !layout.grouped && entries.iter().any(|entry| entry.modified.is_some()) {
+    let date = |entry: &Entry| if layout.sort == SortBy::Created { entry.created } else { entry.modified };
+    if layout.sort.is_date() && !layout.grouped && entries.iter().any(|entry| date(entry).is_some()) {
         let today = chrono::Local::now().date_naive();
         let mut last = "";
         let mut sections = 0;
         for item in entries.iter_mut() {
-            let label = item.modified
+            let label = date(item)
                 .and_then(|time| chrono::DateTime::from_timestamp(i64::try_from(time).ok()?, 0))
                 .map(|date| today.signed_duration_since(date.with_timezone(&chrono::Local).date_naive()).num_days());
             let label = match label {

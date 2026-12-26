@@ -185,9 +185,9 @@ PDFs, slides, Office files, large photos and media are opened in separate helper
 
 ### Folder actions
 
-Right-click a file or folder in search results or in a folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Cut, Copy, Rename and Delete. Delete asks before it moves anything to the Recycle Bin. Right-click the empty space around the files for **New folder**, **Paste**, **Undo**, **Select all**, **Refresh** and **Open in Terminal**. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.
+Right-click a file or folder in search results or in a folder, or focus it and press **Shift+F10**. Choose **Open**, **Open containing folder**, **Add to Shelf**, or **Copy path**. The top row groups Cut, Copy, Rename and Delete. Delete asks before it moves anything to the Recycle Bin. Right-click the empty space around the files for **New folder**, **Paste**, **Undo**, **Select all**, **Invert selection**, **Refresh** and **Open in Terminal**. Use the arrow keys to move through the menu, **Enter** to choose, or **Esc** to return to the list.
 
-Click selects one item, Ctrl+click adds or removes items, and Shift+click selects a range. Click empty space to clear the selection. Right-clicking a selected item keeps the group. Right-clicking another item targets only that item. Commands that need a single file are dimmed for a group.
+Click selects one item, Ctrl+click adds or removes items, and Shift+click selects a range. Click empty space to clear the selection. Press on empty space, also beside a name in the details view, and draw a box to select what it touches. Ctrl turns the items in the box around, Shift adds them, and Esc brings the old selection back. The list scrolls when the pointer leaves it. Right-clicking a selected item keeps the group. Right-clicking another item targets only that item. Commands that need a single file are dimmed for a group.
 
 ### Coming from File Explorer
 
@@ -209,7 +209,7 @@ The bar above the files has the same actions, followed by Sort, View, Split and 
 
 [Transfers, drag and drop, batch rename, tags, favorites and the custom toolbar](file-management.md)
 
-In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns. Press **Alt+P** to toggle the preview pane.
+In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns, such as **Date created**. Press **Alt+P** to toggle the preview pane.
 
 Choose **File operations** below the files for a panel in three groups. **Copy and move** works with the clipboard and the other pane, **Change** renames, compresses, organizes and deletes, and **Look closer** has properties, disk usage, SHA-256, identical files and Git status. **Organize…** moves files by name, extension, kind, size or age, and shows the list before anything moves. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
 
@@ -247,7 +247,7 @@ Focus a result and press <kbd>Ctrl</kbd> + <kbd>Space</kbd> to mark it, or use C
 
 ### Folder views and places
 
-Use **View** to switch between Extra large, Large and Medium icons, List, Details, and Columns. Details supports optional Date, Type, and Size columns. The icon views have a slider for the size. Use the same menu to sort by name, modification date, size, or type, to group results by type, and to turn on folder sizes, the preview pane, two panes and hidden items. Columns shows sibling folders beside the current listing. The icon views load thumbnails as they come into view. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
+Use **View** to switch between Extra large, Large and Medium icons, List, Details, and Columns. Details supports optional Date, Date created, Type, and Size columns. The icon views have a slider for the size. Use the same menu to sort by name, modification date, size, or type, use **Sort** for the creation date, to group results by type, and to turn on folder sizes, the preview pane, two panes and hidden items. Columns shows sibling folders beside the current listing. The icon views load thumbnails as they come into view. Select a folder and choose **Calculate folder size** from **File actions** to measure its logical size.
 
 The **Places** sidebar brings together Home, Downloads, your favorites, your tags, available OneDrive locations, and This PC. This PC lists drives, mapped shares, and devices reported by Windows. Network, Libraries, Gallery (when available) and Recycle Bin open inside Velocity. Back and Forward follow the current tab’s history. Network results depend on what Windows can discover. Drag the sidebar edge to resize it or use <kbd>F9</kbd> to collapse and reopen it. Narrow windows initially use a compact rail.
 

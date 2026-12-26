@@ -1,4 +1,4 @@
-//! The windows that belong to Windows itself: Properties and Open with.
+//! What Windows itself shows: Properties, Open with, and the question before a program runs as administrator.
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -109,6 +109,68 @@ pub(crate) fn properties(paths: Vec<PathBuf>, tell: impl FnOnce(String) + Send +
     }
 }
 
+/// Whether Windows can start this as administrator. A shortcut counts when it leads to a program.
+pub(crate) fn can_run_as_admin(path: &Path) -> bool {
+    let kind = |path: &Path| path.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let program = |path: &Path| matches!(kind(path).as_str(), "exe" | "com" | "bat" | "cmd" | "msc" | "cpl");
+    program(path) || (kind(path) == "lnk" && shortcut_target(path).is_some_and(|target| program(&target)))
+}
+
+/// Where a shortcut leads, as it is written in the file.
+fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::{
+        core::Interface,
+        Win32::{System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ}, UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH}},
+    };
+    // A slow server must not hold up the menu.
+    if path.as_os_str().to_string_lossy().starts_with(r"\\") {
+        return None;
+    }
+    let _apartment = Apartment::enter().ok()?;
+    let name = wide(path);
+    let mut target = [0u16; 1024];
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(PCWSTR(name.as_ptr()), STGM_READ).ok()?;
+        link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+    }
+    let end = target.iter().position(|&unit| unit == 0)?;
+    (end > 0).then(|| std::ffi::OsString::from_wide(&target[..end]).into())
+}
+
+/// Starts a program after Windows has asked. `tell` only runs when that fails, and not when the user says no.
+pub(crate) fn run_as_admin(path: PathBuf, tell: impl FnOnce(String) + Send + 'static) {
+    #[cfg(any(test, feature = "desktop-acceptance"))]
+    if std::env::var_os("VELOCITY_REAL_WINDOWS").is_none() {
+        return ASKED.lock().unwrap().push(("run as administrator", vec![path]));
+    }
+    // Windows waits for the answer in here.
+    let _ = std::thread::Builder::new().name("velocity-run-as-admin".into()).spawn(move || {
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+        let (name, folder) = (wide(&path), wide(path.parent().unwrap_or(&path)));
+        let started = Apartment::enter().and_then(|_apartment| {
+            let mut request = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                lpVerb: windows::core::w!("runas"),
+                lpFile: PCWSTR(name.as_ptr()),
+                lpDirectory: PCWSTR(folder.as_ptr()),
+                nShow: 1,
+                ..Default::default()
+            };
+            unsafe { ShellExecuteExW(&mut request) }
+        });
+        if let Err(error) = started {
+            if error.code() != CANCELLED {
+                tell(format!("Windows could not start this program. {}", error.message()));
+            }
+        }
+    });
+}
+
+const CANCELLED: windows::core::HRESULT = windows::core::HRESULT(0x8007_04C7_u32 as i32);
+
 /// Lets the user pick an app for this file. Windows then opens it.
 pub(crate) fn open_with(path: PathBuf, tell: impl FnOnce(String) + Send + 'static) {
     ask_for_app(path, OAIF_ALLOW_REGISTRATION | OAIF_EXEC, tell, || {});
@@ -126,7 +188,6 @@ fn ask_for_app(path: PathBuf, flags: OPEN_AS_INFO_FLAGS, tell: impl FnOnce(Strin
     }
     // The list waits for an answer, so it gets its own thread.
     let _ = std::thread::Builder::new().name("velocity-open-with".into()).spawn(move || {
-        const CANCELLED: windows::core::HRESULT = windows::core::HRESULT(0x8007_04C7_u32 as i32);
         let name = wide(&path);
         let shown = Apartment::enter().and_then(|_apartment| {
             if !path.is_file() {
@@ -165,6 +226,23 @@ mod tests {
         let mut list = Vec::new();
         unsafe { EnumWindows(Some(add), std::ptr::from_mut(&mut list) as LPARAM) };
         list
+    }
+
+    #[test]
+    fn only_programs_and_their_shortcuts_run_as_administrator() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, "made up").unwrap();
+            path
+        };
+        let (program, text) = (file("Setup é.EXE"), file("notes.txt"));
+        assert!(can_run_as_admin(&program) && can_run_as_admin(&file("start.cmd")));
+        assert!(!can_run_as_admin(&text) && !can_run_as_admin(folder.path()) && !can_run_as_admin(&file("broken.lnk")));
+        let _apartment = Apartment::enter().unwrap();
+        let shortcut = |path: &Path| crate::file_jobs::create_shortcut(path).unwrap().0;
+        assert!(can_run_as_admin(&shortcut(&program)));
+        assert!(!can_run_as_admin(&shortcut(&text)) && !can_run_as_admin(&shortcut(folder.path())));
     }
 
     #[test]

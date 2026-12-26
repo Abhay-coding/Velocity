@@ -70,10 +70,15 @@ pub(crate) enum Action {
     Properties,
     OpenWith,
     NewTextFile,
+    RunAsAdmin,
+    CreateShortcut,
+    InvertSelection,
+    WindowsMenu,
+    Eject,
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 55] = [
+    pub(crate) const ALL: [Self; 60] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -129,6 +134,11 @@ impl Action {
         Self::Properties,
         Self::OpenWith,
         Self::NewTextFile,
+        Self::RunAsAdmin,
+        Self::CreateShortcut,
+        Self::InvertSelection,
+        Self::WindowsMenu,
+        Self::Eject,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -188,6 +198,11 @@ impl Action {
             Self::Properties => "Properties",
             Self::OpenWith => "Open with another app",
             Self::NewTextFile => "New text file",
+            Self::RunAsAdmin => "Run as administrator",
+            Self::CreateShortcut => "Create shortcut",
+            Self::InvertSelection => "Invert selection",
+            Self::WindowsMenu => "Full Windows menu",
+            Self::Eject => "Eject USB drive",
         }
     }
 
@@ -222,6 +237,11 @@ impl Action {
             Self::Places => "Places",
             Self::Toolbar => "Toolbar",
             Self::OpenWith => "Open with",
+            Self::RunAsAdmin => "Run as admin",
+            Self::CreateShortcut => "Shortcut",
+            Self::InvertSelection => "Invert",
+            Self::WindowsMenu => "Windows menu",
+            Self::Eject => "Eject",
             _ => self.name(),
         }
     }
@@ -262,6 +282,11 @@ impl Action {
             Self::Favorite => "favorite",
             Self::AddToShelf | Self::Shelf | Self::Downloads => "shelf",
             Self::Shortcuts => "keyboard",
+            Self::RunAsAdmin => "shield",
+            Self::CreateShortcut => "shortcut",
+            Self::InvertSelection => "invert",
+            Self::WindowsMenu => "more",
+            Self::Eject => "eject",
         }
     }
 
@@ -270,7 +295,8 @@ impl Action {
         match self {
             Self::Rename => (1, true),
             Self::NewFolder | Self::NewTextFile => (2, true),
-            Self::OpenWith => (1, false),
+            Self::OpenWith | Self::RunAsAdmin | Self::WindowsMenu => (1, false),
+            Self::CreateShortcut => (1, true),
             Self::Properties => (2, false),
             Self::Cut | Self::Copy | Self::Delete | Self::Notepad | Self::Reveal | Self::FolderSize | Self::Tags => (1, false),
             action if action.file() => (1, false),
@@ -311,6 +337,8 @@ impl Action {
                     | Self::Undo
                     | Self::Redo
                     | Self::SelectAll
+                    | Self::InvertSelection
+                    | Self::CreateShortcut
                     | Self::Tags
             )
     }
@@ -549,6 +577,8 @@ impl Context {
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp => true,
             Action::Properties => self.files || self.local_folder,
             Action::OpenWith => self.files && !self.folder && (!self.workspace || self.editable_file),
+            Action::RunAsAdmin => self.files && !self.folder && (!self.workspace || self.editable_file),
+            Action::CreateShortcut | Action::WindowsMenu => self.files,
             Action::NewTextFile => self.local_folder,
             Action::SwitchPane => self.split,
             Action::Preview => self.preview,
@@ -1139,7 +1169,7 @@ pub(crate) fn wire_search(
                     return;
                 }
                 Target::Action(action) if action.on_results(ui) => return,
-                Target::Action(action) if action.file() || matches!(action, Action::Properties | Action::OpenWith) => action,
+                Target::Action(action) if action.file() || matches!(action, Action::Properties | Action::OpenWith | Action::RunAsAdmin | Action::CreateShortcut | Action::WindowsMenu) => action,
                 _ => return,
             };
             let (paths, cursor, archives) = {

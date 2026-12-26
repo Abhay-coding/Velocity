@@ -114,10 +114,10 @@ impl State {
 }
 
 /// Recycles each item and returns the ones that left, with a message for the user.
-pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<PathBuf>, String) {
+pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<PathBuf>, String, Vec<Receipt>) {
     let mut sent = Vec::new();
     let mut problems = Vec::new();
-    file_jobs::recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
+    let receipts = file_jobs::recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
         Ok(()) => sent.push(path.to_owned()),
         Err(error) => problems.push(format!("{} · {error:#}", path.display())),
     });
@@ -128,7 +128,7 @@ pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<Path
     if !problems.is_empty() {
         result.push_str(&format!(" · {}", problems.join(" / ")));
     }
-    (sent, result)
+    (sent, result, receipts)
 }
 
 fn time_left(seconds: u64) -> String {
@@ -777,7 +777,7 @@ impl Browser {
         let Some(cancel) = jobs.begin(ui) else {
             return;
         };
-        let weak = ui.as_weak();
+        let (weak, state) = (ui.as_weak(), self.state.clone());
         self.services.runtime.spawn_blocking(move || {
             let mut history = jobs.history.lock().unwrap();
             let entries = if redo {
@@ -789,29 +789,50 @@ impl Browser {
             let mut unchanged = Vec::new();
             let mut errors = Vec::new();
             let mut parking = Default::default();
-            if let Some(mut operation) = entries.pop() {
+            let mut operation = entries.pop().unwrap_or_default();
+            if redo && !operation.is_empty() && operation.iter().all(Receipt::is_deletion) {
+                (changed, unchanged, errors) = Receipt::delete_again(operation, &cancel);
+            } else {
                 while let Some(mut receipt) = operation.pop() {
                     if cancel.load(Ordering::Acquire) {
                         unchanged.push(receipt);
                     } else if let Err(error) = receipt.toggle_with(&mut parking) {
                         errors.push(format!("{error:#}"));
-                        unchanged.push(receipt);
+                        // What left the Recycle Bin would only stand in the way of older steps.
+                        if !receipt.is_hopeless() {
+                            unchanged.push(receipt);
+                        }
                     } else {
                         changed.push(receipt);
                     }
                 }
             }
+            let deleted = changed.iter().chain(&unchanged).any(Receipt::is_deletion) || errors.iter().any(|error| error.contains("Recycle Bin"));
             if !unchanged.is_empty() {
                 unchanged.reverse();
                 entries.push(unchanged);
             }
-            let mut message = format!(
-                "{} {}",
-                changed.len(),
-                if redo { "redone" } else { "undone" }
-            );
+            let done = match (deleted, redo) {
+                (true, false) => "restored from the Recycle Bin",
+                (true, true) => "sent to the Windows Recycle Bin again",
+                (false, false) => "undone",
+                (false, true) => "redone",
+            };
+            let mut message = format!("{} {done}", changed.len());
+            // Everything that is back in the open folder is selected there.
+            let back: Vec<_> = changed.iter().filter_map(Receipt::restored).map(PathBuf::from).collect();
+            if let Some(folder) = back.first().and_then(|path| path.parent()).map(PathBuf::from) {
+                let here = back.into_iter().filter(|path| path.parent() == Some(folder.as_path())).collect();
+                arrive(&state, &folder, here, false);
+            }
             if !errors.is_empty() {
+                errors.dedup();
+                let more = errors.len().saturating_sub(3);
+                errors.truncate(3);
                 message.push_str(&format!(" · {}", errors.join(" / ")));
+                if more > 0 {
+                    message.push_str(&format!(" and {more} more"));
+                }
             }
             if !changed.is_empty() {
                 if redo {

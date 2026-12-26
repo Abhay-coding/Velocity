@@ -19,6 +19,8 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
 export { FileDesk, TransferRow } from "files.slint";
+import { BoxCatcher, BoxDesk } from "box-select.slint";
+export { BoxDesk, BoxReach } from "box-select.slint";
 import { BarDesk, BarSheet } from "toolbar.slint";
 export { BarDesk, BarItem } from "toolbar.slint";
 import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
@@ -431,8 +433,8 @@ export component SearchBar inherits VelocityWindow {
         if browsing { show-quick-look(false); root.focus-list(); }
         else { close-preview(); }
     }
-    property <length> menu-x;
-    property <length> menu-y;
+    out property <length> menu-x;
+    out property <length> menu-y;
     shell := WorkspaceShell {
         x: 0px; y: 0px; width: root.width; height: root.height;
         context-requested(index, mx, my) => {
@@ -2602,6 +2604,7 @@ export component SearchBar inherits VelocityWindow {
             if browsing { root.focus-list(); run-context(i); } else { result-keys.focus(); run-result-menu(i); }
         }
     }
+    if BoxDesk.slot >= 0: BoxCatcher { }
     if PlaceDesk.menu >= 0: PlaceMenu {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }

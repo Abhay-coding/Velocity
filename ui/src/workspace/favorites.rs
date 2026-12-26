@@ -83,6 +83,11 @@ impl Browser {
                     Ok(format!("{} was removed from favorites. The folder is still there.", place.name))
                 }),
                 (4, _) => this.edit_tags(&ui, vec![]),
+                (5, _) => {
+                    if let super::places::Destination::Folder(path) = &place.destination {
+                        this.eject(&ui, Some(path));
+                    }
+                }
                 _ => {}
             }
         });

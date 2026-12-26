@@ -26,6 +26,16 @@ pub fn window_handle(window: &slint::Window) -> Option<HWND> {
     }
 }
 
+/// Where a point of the window lies on the screen, in pixels.
+pub fn on_screen(window: &slint::Window, x: f32, y: f32) -> (i32, i32) {
+    let scale = window.scale_factor();
+    let mut at = windows_sys::Win32::Foundation::POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+    if let Some(hwnd) = window_handle(window) {
+        unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at) };
+    }
+    (at.x, at.y)
+}
+
 /// Brings a window that was open already back to the front.
 pub fn raise(window: &slint::Window) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};

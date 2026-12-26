@@ -186,6 +186,8 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | --- | --- |
 | **Tabs and two folders** | Side by side, and they come back at the next start |
 | **Safe copies** | Pause, continue, retry and undo. Replaced files go to the Recycle Bin |
+| **Undo a delete** | <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings files back from the Recycle Bin |
+| **USB drives** | Eject them from the sidebar when nothing uses them |
 | **Rename many files** | See all new names first, then undo them together if you change your mind |
 | **Tags and favorites** | Mark files from different folders and find them in one place |
 | **Shelf** | Collect files from anywhere, then use them together |
@@ -206,6 +208,7 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Make archives** | ZIP, 7z or tar.zst, with a password or in parts. Add files to a ZIP you already have |
 | **Smaller files** | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text, always as a separate copy |
 | **Phones and USB sticks** | Appear in the sidebar when you plug them in |
+| **Full Windows menu** | Everything other programs add to a right-click, under **More options** |
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
 | **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
 | **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |

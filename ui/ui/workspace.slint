@@ -10,15 +10,16 @@ import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
 import { SettingsDesk } from "settings.slint";
 import { SwipeArea, SwipeArrow } from "swipe.slint";
+import { BoxDesk, EmptySpace, SelectionBox } from "box-select.slint";
 import { FileTools, SwitchLine, Tile } from "file-tools.slint";
 import { Segments } from "rows.slint";
 
 // Two tabs beside each other are one tab, and pair has both names.
 export struct WorkspaceTab { id: int, name: string, address: string, pair: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
+export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, created: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string }
 export struct WorkspacePlace { name: string, glyph: string, address: string, color: int }
 export struct WorkspaceCrumb { name: string, address: string }
-export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
+export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, created: bool, size: bool, kind: bool, tile: int, folder-sizes: bool }
 export struct WorkspacePane {
     location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
     indexed: bool, computer: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
@@ -216,6 +217,9 @@ component PanePanel inherits Rectangle {
     property <length> taken: pane.archive.shown ? 160px : 0px;
     property <bool> show-date: pane.view.date && root.width >= 385px + taken;
     property <bool> show-kind: pane.view.kind && root.width >= 490px + taken;
+    // It gives way first when there is little room.
+    property <bool> show-created: pane.view.created && dated && root.width >= 385px + (pane.view.date ? 148px : 0px) + (pane.view.kind ? 93px : 0px);
+    property <bool> dated: !pane.bin && !pane.archive.shown && !pane.phone.shown && !pane.computer;
     property <length> date-width: 138px;
     property <length> type-width: 83px;
     property <length> size-width: 66px;
@@ -293,6 +297,45 @@ component PanePanel inherits Rectangle {
             // A scroll that is still being restored would overwrite this one.
             if pending-scroll >= 0px { pending-scroll = target; }
             if tiled { tiles.content-y = -target; } else { entries.content-y = -target; }
+        }
+    }
+    // Drawing a box over empty space selects what it touches. It stays where it began while the list scrolls.
+    property <bool> boxing: BoxDesk.slot == slot;
+    property <length> scrolled: tiled ? -tiles.content-y : -entries.content-y;
+    property <length> list-left: tiled ? 0px : viewport.column-width;
+    property <length> list-width: tiled ? tiles.visible-width : entries.visible-width;
+    property <length> from-x;
+    property <length> from-y;
+    property <length> pointer-y: BoxDesk.y - viewport.absolute-position.y;
+    property <length> to-x: clamp(BoxDesk.x - viewport.absolute-position.x - list-left, 0px, list-width);
+    property <length> to-y: clamp(pointer-y, 0px, viewport.height) + scrolled;
+    changed to-x => { box-reach(); }
+    changed to-y => { box-reach(); }
+    function box-start(x: length, y: length, toggle: bool, add: bool) {
+        if BoxDesk.slot >= 0 || FileDesk.dropping || pane.rows.length == 0 { return; }
+        activate(); keys.focus();
+        from-x = x - viewport.absolute-position.x - list-left;
+        from-y = y - viewport.absolute-position.y + scrolled;
+        BoxDesk.move-to(x, y);
+        BoxDesk.begin(slot, toggle, add);
+    }
+    function box-reach() {
+        if !boxing { return; }
+        BoxDesk.reached({
+            top: min(from-y, to-y), bottom: max(from-y, to-y), left: min(from-x, to-x), right: max(from-x, to-x),
+            line: tiled ? tile-height : row-height, heading: tiled ? 0px : section-height,
+            columns: tiled ? tile-columns : 1, cell: tiled ? (tiles.visible-width - 4px) / tile-columns : 0px, down: to-y >= from-y
+        });
+    }
+    // Near an edge the list follows, faster the further the pointer goes.
+    property <length> beyond: pointer-y < 16px ? pointer-y - 16px : pointer-y > viewport.height - 16px ? pointer-y - viewport.height + 16px : 0px;
+    Timer {
+        interval: 16ms;
+        running: boxing && beyond != 0px;
+        triggered => {
+            let step = beyond * (0.2 + abs(beyond / 1px) / 160);
+            if tiled { tiles.content-y = clamp(tiles.content-y - step, min(0px, tiles.visible-height - tiles.content-height), 0px); }
+            else { entries.content-y = clamp(entries.content-y - step, min(0px, entries.visible-height - entries.content-height), 0px); }
         }
     }
     property <int> page-rows: max(1, floor(viewport.height / (tiled ? tile-height : row-height)) - 1) * (tiled ? tile-columns : 1);
@@ -389,6 +432,11 @@ component PanePanel inherits Rectangle {
                     width: date-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
                     clicked => { activate(); sort-column(1); }
                 }
+                if show-created: Button {
+                    text: "Date created" + (pane.view.sort == 6 ? pane.descending ? " ↓" : " ↑" : "");
+                    width: date-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
+                    clicked => { activate(); sort-column(6); }
+                }
                 if show-kind: Button {
                     text: "Type" + (pane.view.sort == 3 ? pane.descending ? " ↓" : " ↑" : "");
                     width: type-width; inset: 0px; quiet: true; compact: true; fill-width: true; align-left: true;
@@ -415,6 +463,7 @@ component PanePanel inherits Rectangle {
         keys := FocusScope {
             width: 0px; height: 0px;
             key-pressed(event) => {
+                if boxing { if event.text == Key.Escape { BoxDesk.end(false); } return accept; }
                 if ((event.text == Key.F10 && event.modifiers.shift) || event.text == Key.Menu) && pane.selected < 0 {
                     file-menu(-1, viewport.absolute-position.x + 24px, viewport.absolute-position.y + 24px);
                     return accept;
@@ -525,7 +574,7 @@ component PanePanel inherits Rectangle {
                         }
                         VerticalLayout {
                             horizontal-stretch: 1; alignment: center;
-                            Text {
+                            label := Text {
                                 text: item.name; opacity: item.dim ? 0.62 : 1;
                                 font-weight: index == pane.selected ? 600 : 400;
                                 color: index == pane.selected ? Theme.selection-ink : Theme.ink;
@@ -550,21 +599,28 @@ component PanePanel inherits Rectangle {
                             }
                         }
                         if show-date && pane.view.mode == 0: Text { text: item.modified; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
+                        if show-created && pane.view.mode == 0: Text { text: item.created; width: date-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
                         if show-kind && pane.view.mode == 0: Text { text: item.kind; width: type-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; }
                         if show-size && pane.view.mode == 0: Text { text: item.size; width: size-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
                         if show-packed && pane.view.mode == 0: Text { text: item.packed; width: size-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
                         if show-saved && pane.view.mode == 0: Text { text: item.saved; width: saved-width; color: index == pane.selected ? Theme.selection-ink : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; vertical-alignment: center; horizontal-alignment: right; }
                     }
                     row := TouchArea {
+                        // Beside the name of an item that is not selected there is empty space, as in File Explorer.
+                        property <bool> beside: self.pressed-x > 46px + label.preferred-width && index != pane.selected && !item.marked;
                         mouse-cursor: pointer;
                         pointer-event(event) => {
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; shift-click = event.modifiers.shift; dragged = false; }
                             if event.kind == PointerEventKind.move { FileDesk.drop-at(1, slot, index); }
                             if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(index, row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
+                            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { BoxDesk.end(true); }
                         }
                         moved => {
+                            if boxing { BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); return; }
                             if self.pressed && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
-                                dragged = true; FileDesk.drag-out(slot, index);
+                                dragged = true;
+                                if beside { box-start(self.absolute-position.x + self.pressed-x, self.absolute-position.y + self.pressed-y, ctrl-click, shift-click); BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                else { FileDesk.drag-out(slot, index); }
                             }
                         }
                         clicked => { if !dragged { pick(index, ctrl-click, shift-click); } keys.focus(); }
@@ -587,6 +643,13 @@ component PanePanel inherits Rectangle {
                     horizontal-scrollbar-policy: always-off; accessible-label: "File grid";
                     for line in tile-rows: Rectangle {
                         height: tile-height;
+                        EmptySpace {
+                            scroll-event(event) => { return wheel(event); }
+                            over => { FileDesk.drop-at(2, slot, -1); }
+                            draw(x, y, toggle, add) => { box-start(x, y, toggle, add); }
+                            tapped => { activate(); pick(-1, false, false); keys.focus(); }
+                            menu(x, y) => { file-menu(-1, x, y); }
+                        }
                         HorizontalLayout {
                             padding: 5px; spacing: 6px;
                             for column in tile-columns: Rectangle {
@@ -613,22 +676,16 @@ component PanePanel inherits Rectangle {
                                             x: round((parent.width - self.width) / 2 / 1phx) * 1phx; y: parent.height - self.height;
                                             source: thumbnail; image-fit: contain; opacity: item.dim ? 0.5 : 1;
                                         }
-                                        if thumbnail.width > 0 && item.marked: Rectangle {
-                                            x: 2px; y: 2px; width: 20px * Theme.text-scale; height: self.width; border-radius: self.width / 2; background: Theme.accent;
+                                        if item.marked: Rectangle {
+                                            z: 1; x: 2px; y: 2px; width: 20px * Theme.text-scale; height: self.width; border-radius: self.width / 2; background: Theme.accent;
                                             Text { text: "✓"; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 700; }
-                                        }
-                                        if thumbnail.width == 0 && item.marked: Text {
-                                            width: parent.width; height: parent.height;
-                                            text: "✓";
-                                            color: Theme.accent; font-size: 30px * Theme.text-scale;
-                                            horizontal-alignment: center; vertical-alignment: center;
                                         }
                                         if item.tags > 0: Rectangle {
                                             x: parent.width - self.width - 2px; y: 2px; width: tile-dots.preferred-width + 8px; height: 15px; border-radius: 7.5px;
                                             background: Theme.chrome; border-width: 1px; border-color: Theme.rim;
                                             tile-dots := Dots { x: 4px; y: 3px; width: self.preferred-width; height: 9px; colors: item.tags; }
                                         }
-                                        if thumbnail.width == 0 && !item.marked: EntryIcon {
+                                        if thumbnail.width == 0: EntryIcon {
                                             width: round((pictures ? clamp(tile-width * 0.6, 56px, 168px) : 64px) / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; opacity: item.dim ? 0.5 : 1;
                                             selected: row-index == pane.selected;
                                             x: round((parent.width - self.width) / 2 / 1phx) * 1phx; y: round((parent.height - self.height) * 0.7 / 1phx) * 1phx;
@@ -654,10 +711,14 @@ component PanePanel inherits Rectangle {
                                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl = event.modifiers.control; shift = event.modifiers.shift; dragged = false; }
                                         if event.kind == PointerEventKind.move { FileDesk.drop-at(exists ? 1 : 2, slot, exists ? row-index : -1); }
                                         if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(exists ? row-index : -1, tile-hit.absolute-position.x + tile-hit.mouse-x, tile-hit.absolute-position.y + tile-hit.mouse-y); }
+                                        if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { BoxDesk.end(true); }
                                     }
                                     moved => {
-                                        if self.pressed && exists && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
-                                            dragged = true; FileDesk.drag-out(slot, row-index);
+                                        if boxing { BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); return; }
+                                        if self.pressed && !dragged && !FileDesk.dropping && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) {
+                                            dragged = true;
+                                            if exists { FileDesk.drag-out(slot, row-index); }
+                                            else { box-start(self.absolute-position.x + self.pressed-x, self.absolute-position.y + self.pressed-y, ctrl, shift); BoxDesk.move-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
                                         }
                                     }
                                     clicked => { if !dragged && (exists || !(ctrl || shift)) { pick(exists ? row-index : -1, ctrl, shift); } keys.focus(); }
@@ -693,19 +754,20 @@ component PanePanel inherits Rectangle {
                 }
             }
             // The empty space below the last item belongs to the folder itself.
-            blank := TouchArea {
+            blank := EmptySpace {
                 property <length> used: pane.rows.length == 0 ? 0px : tiled ?
                     tile-rows * tile-height + tiles.content-y : row-top(pane.rows.length - 1) + row-height + entries.content-y;
-                property <bool> modified;
                 scroll-event(event) => { return wheel(event); }
                 x: tiled ? 0px : viewport.column-width; width: parent.width - self.x;
                 y: max(0px, used); height: max(0px, parent.height - self.y);
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.move { FileDesk.drop-at(2, slot, -1); }
-                    if event.kind == PointerEventKind.down { modified = event.modifiers.control || event.modifiers.shift; }
-                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(-1, blank.absolute-position.x + blank.mouse-x, blank.absolute-position.y + blank.mouse-y); }
-                }
-                clicked => { activate(); if !modified { pick(-1, false, false); } keys.focus(); }
+                over => { FileDesk.drop-at(2, slot, -1); }
+                draw(x, y, toggle, add) => { box-start(x, y, toggle, add); }
+                tapped => { activate(); pick(-1, false, false); keys.focus(); }
+                menu(x, y) => { file-menu(-1, x, y); }
+            }
+            if boxing: SelectionBox {
+                x: list-left + min(from-x, to-x); y: min(from-y, to-y) - scrolled;
+                width: max(1px, abs(to-x - from-x)); height: max(1px, abs(to-y - from-y));
             }
             if FileDesk.drop-ok && FileDesk.drop-kind == 2 && FileDesk.drop-slot == slot: Rectangle {
                 border-width: 2px; border-color: Theme.accent; border-radius: 9px;
@@ -1583,11 +1645,15 @@ export component WorkspaceShell inherits Rectangle {
             x: min(keyboard.width - self.width - 8px, bar-menu-x - sidebar-space);
             y: command-bar.absolute-position.y - header-height + command-bar.height + 1px;
             width: max(190px, 168px * Theme.text-scale);
-            height: (current.archive.shown ? 7 : 5) * max(28px, 24px * Theme.text-scale) + (current.archive.shown ? 25px : 21px);
+            height: (current.archive.shown ? 7 : dated ? 6 : 5) * max(28px, 24px * Theme.text-scale) + (current.archive.shown ? 25px : dated ? 23px : 21px);
+            property <bool> dated: !current.bin && !current.archive.shown && !current.phone.shown && !current.computer;
             VerticalLayout {
                 padding: 6px; spacing: 2px;
-                for label[index] in current.archive.shown ? ["Name", "Date modified", "Size", "Type", "Packed size", "Saved space"] : ["Name", "Date modified", "Size", "Type"]: MenuButton {
-                    text: label + (current.view.sort == index ? current.descending ? " ↓" : " ↑" : "");
+                for option in current.archive.shown ? [{ label: "Name", index: 0 }, { label: "Date modified", index: 1 }, { label: "Size", index: 2 }, { label: "Type", index: 3 }, { label: "Packed size", index: 4 }, { label: "Saved space", index: 5 }] :
+                    dated ? [{ label: "Name", index: 0 }, { label: "Date modified", index: 1 }, { label: "Date created", index: 6 }, { label: "Size", index: 2 }, { label: "Type", index: 3 }] :
+                    [{ label: "Name", index: 0 }, { label: "Date modified", index: 1 }, { label: "Size", index: 2 }, { label: "Type", index: 3 }]: MenuButton {
+                    property <int> index: option.index;
+                    text: option.label + (current.view.sort == index ? current.descending ? " ↓" : " ↑" : "");
                     filter: true; active: current.view.sort == index;
                     init => { if index == current.view.sort { self.focus-button(); } }
                     clicked => { change-view(1, index); }
@@ -1647,6 +1713,7 @@ export component WorkspaceShell inherits Rectangle {
                     padding-left: 9px; spacing: 4px;
                     Text { text: "Columns"; color: Theme.ink; font-size: 12.5px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                     Button { text: "Date"; accessible-name: "Date column"; tip: ""; compact: true; filter: true; active: current.view.date; clicked => { change-view(3, current.view.date ? 0 : 1); } }
+                    Button { text: "Created"; accessible-name: "Date created column"; tip: ""; compact: true; filter: true; active: current.view.created; clicked => { change-view(8, current.view.created ? 0 : 1); } }
                     Button { text: "Size"; accessible-name: "Size column"; tip: ""; compact: true; filter: true; active: current.view.size; clicked => { change-view(4, current.view.size ? 0 : 1); } }
                     Button { text: "Type"; accessible-name: "Type column"; tip: ""; compact: true; filter: true; active: current.view.kind; clicked => { change-view(5, current.view.kind ? 0 : 1); } }
                 }

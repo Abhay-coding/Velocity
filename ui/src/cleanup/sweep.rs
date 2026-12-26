@@ -365,7 +365,7 @@ mod tests {
     use super::*;
     use std::{fs::FileTimes, time::Duration};
 
-    struct Pc(tempfile::TempDir, Places);
+    struct Pc(#[allow(dead_code)] tempfile::TempDir, Places);
 
     impl Pc {
         fn new() -> Self {
