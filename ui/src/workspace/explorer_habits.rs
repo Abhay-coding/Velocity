@@ -421,6 +421,19 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.idle();
     assert!(!from.join("Note.txt").exists() && !from.join("New text file (2).txt").exists());
     fs::remove_file(from.join("New text file.txt")).unwrap();
+    fingers_go_back_and_forward(&desk, &from, &to);
+    // Windows asks for a folder: a new tab, or the one that shows it already.
+    let tabs = || desk.ui.get_tabs().row_count();
+    let before = tabs();
+    let home = desk.ui.get_active_tab();
+    browser.browse(&desk.ui, Some(to.clone()));
+    desk.until("the folder from Windows", |ui| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == to);
+    browser.browse(&desk.ui, Some(from.clone()));
+    desk.until("the tab from before", |ui| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == from);
+    assert_eq!((tabs(), desk.ui.get_active_tab()), (before + 1, home));
+    let extra = desk.ui.get_tabs().iter().find(|tab| tab.id != home && tab.name == to.file_name().unwrap().to_string_lossy().as_ref()).unwrap().id;
+    desk.ui.invoke_close_tab(extra);
+    desk.ui.invoke_focus_list();
     desk.press(&[], Key::F5);
     desk.idle();
     desk.click(&[], row(1.), PointerEventButton::Right);
@@ -974,6 +987,43 @@ fn phones_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     cable.pull_after(0);
     crate::phones::close();
     desk.open(&away);
+}
+
+fn fingers_go_back_and_forward(desk: &Desk, from: &Path, to: &Path) {
+    let settings = desk.ui.global::<crate::SettingsDesk>();
+    let at = |ui: &WorkspaceWindow, folder: &Path| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == folder;
+    let swipe = |steps: usize, delta_x: f32, delta_y: f32| {
+        let position = LogicalPosition::new(700., 400.);
+        for _ in 0..steps {
+            desk.window.dispatch_event(WindowEvent::PointerScrolled { position, delta_x, delta_y });
+            desk.turn();
+        }
+    };
+    let rest = || {
+        std::thread::sleep(Duration::from_millis(230));
+        desk.turn();
+    };
+    settings.set_swipe(true);
+    desk.open(to);
+    desk.open(from);
+    // Too short, up and down, and a wheel that tilts all do nothing.
+    for (steps, x, y) in [(6, 13., 0.), (30, 2., 13.), (8, 60., 0.)] {
+        swipe(steps, x, y);
+        rest();
+        assert!(at(&desk.ui, from), "{steps} steps of {x} and {y}");
+    }
+    // One long movement goes back once, also while it runs out.
+    swipe(40, 13., 0.);
+    desk.until("back", |ui| at(ui, to));
+    rest();
+    swipe(20, -13., 0.);
+    desk.until("forward", |ui| at(ui, from));
+    rest();
+    settings.set_swipe(false);
+    swipe(20, 13., 0.);
+    rest();
+    assert!(at(&desk.ui, from), "The gesture is off");
+    desk.ui.invoke_focus_list();
 }
 
 fn enter_when(desk: &Desk, name: &str) {

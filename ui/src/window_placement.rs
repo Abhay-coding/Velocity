@@ -26,6 +26,18 @@ pub fn window_handle(window: &slint::Window) -> Option<HWND> {
     }
 }
 
+/// Brings a window that was open already back to the front.
+pub fn raise(window: &slint::Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    let Some(hwnd) = window_handle(window) else { return };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+    }
+}
+
 pub fn position(window: &slint::Window, foreground: usize, preference: SearchPlacement) {
     let Some(hwnd) = window_handle(window) else {
         return;

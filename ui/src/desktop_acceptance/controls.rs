@@ -34,7 +34,7 @@ use windows_sys::Win32::{
 };
 
 use super::{failure, key, on_ui};
-use crate::{SearchBar, WorkspaceWindow};
+use crate::{SearchBar, SettingsDesk, WorkspaceWindow};
 
 #[path = "selection_preview.rs"]
 pub(super) mod selection_preview;
@@ -549,12 +549,9 @@ async fn verify(
         ui.window().is_visible()
     })
     .await?;
-    let dark = on_ui(ui, |ui| ui.get_dark()).await?;
-    tray.post(1)?;
-    ui_wait(ui, "the tray theme command", move |ui| {
-        ui.get_dark() != dark
-    })
-    .await?;
+    tray.post(2)?;
+    ui_wait(ui, "Settings from the tray", |ui| ui.global::<SettingsDesk>().get_open()).await?;
+    on_ui(ui, |ui| ui.global::<SettingsDesk>().set_open(false)).await?;
     println!("Escape, window close, {shortcut}, and the Windows tray menu passed");
 
     ui_wait(ui, "a settled index before the shutdown trial", |ui| {
@@ -574,7 +571,7 @@ async fn verify(
     .await
     .map_err(|_| failure("The rebuild did not start before the quit command"))?;
     println!("Quitting from the tray while the provider is indexing");
-    tray.post(2)?;
+    tray.post(3)?;
     Ok(())
 }
 
@@ -1346,7 +1343,7 @@ async fn expect_folder(ui: &Weak<SearchBar>, path: &Path) -> VelocityResult<()> 
 #[derive(Clone, Copy)]
 struct TrayCommands {
     window: usize,
-    commands: [u32; 3],
+    commands: [u32; 4],
 }
 
 impl TrayCommands {

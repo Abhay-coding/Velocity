@@ -191,6 +191,7 @@ impl Browser {
         browser.wire_packing(ui);
         crate::explorer_menu::wire(ui);
         crate::options::wire(ui);
+        browser.wire_clean_up(ui);
         browser.wire_drag(ui);
         browser.wire_archives(ui);
         browser.wire_phones(ui);
@@ -298,6 +299,24 @@ impl Browser {
         self.show_window(ui)
     }
 
+    /// Shows a folder that Windows asked for, or This PC. A tab that has it already comes to the front.
+    pub(crate) fn browse(&self, ui: &WorkspaceWindow, folder: Option<PathBuf>) {
+        let location = folder.map_or(Location::Computer, Location::folder);
+        let open = self.state.lock().unwrap().tabs.iter().find(|tab| !tab.split && tab.active().view().location == location).map(|tab| tab.id);
+        match open {
+            Some(id) => ui.invoke_activate_tab(id),
+            None => self.add_tab(ui, TabSnapshot::at(location)),
+        }
+        self.show_window(ui);
+    }
+
+    /// Opens the folder of an item in a new tab and selects the item.
+    fn reveal(&self, ui: &WorkspaceWindow, path: PathBuf) {
+        let Some(folder) = path.parent().map(Path::to_owned) else { return };
+        self.add_tab(ui, TabSnapshot::at(Location::folder(folder.clone())));
+        file_commands::arrive(&self.state, &folder, vec![path], false);
+    }
+
     pub(crate) fn show_sessions(&self, ui: &WorkspaceWindow, dark: bool, query: &str) -> bool {
         ui.set_dark(dark);
         if self.state.lock().unwrap().active().is_none() {
@@ -350,6 +369,7 @@ impl Browser {
             });
         }
         ui.global::<crate::FileDesk>().invoke_window_shown();
+        crate::glass::dress(ui);
         if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
             unsafe {
                 if IsIconic(hwnd) != 0 {
@@ -608,12 +628,19 @@ impl Browser {
         handle!(on_toggle_split, |this, ui| {
             this.edit(&ui, |state| {
                 if !state.split() {
-                    if let Some(tab) = state.active_mut() {
-                        tab.split = false;
-                        tab.active = 0;
-                    }
+                    state.unsplit();
                 }
             });
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_swap_panes, |this, ui| {
+            this.edit(&ui, Workspace::swap_panes);
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
+        handle!(on_join_tab, |this, ui, id| {
+            this.edit(&ui, |state| state.join(id));
             this.present(&ui, None);
             ui.invoke_focus_list();
         });
@@ -1099,6 +1126,7 @@ impl Browser {
                 Action::Toolbar => ui.global::<crate::BarDesk>().invoke_customize(),
                 Action::ExplorerMenu => ui.global::<crate::ExplorerMenu>().invoke_show(),
                 Action::Settings => ui.global::<crate::SettingsDesk>().invoke_show(),
+                Action::CleanUp => ui.global::<crate::SettingsDesk>().invoke_clean_up(),
                 Action::NewTextFile => self.new_text_file(ui),
                 Action::Properties => self.show_properties(ui),
                 Action::OpenWith => self.open_with(ui, self.real_files()),
@@ -1241,18 +1269,7 @@ impl Browser {
             }
         });
         new.set_dark(ui.get_dark());
-        let source = ui.global::<Theme>();
-        let target = new.global::<Theme>();
-        target.set_high_contrast(source.get_high_contrast());
-        target.set_reduce_motion(source.get_reduce_motion());
-        target.set_text_scale(source.get_text_scale());
-        target.set_system_canvas(source.get_system_canvas());
-        target.set_system_ink(source.get_system_ink());
-        target.set_system_highlight(source.get_system_highlight());
-        target.set_system_highlight_ink(source.get_system_highlight_ink());
-        target.set_windows_accent_on_dark(source.get_windows_accent_on_dark());
-        target.set_windows_accent_on_light(source.get_windows_accent_on_light());
-        target.set_windows_accent(source.get_windows_accent());
+        crate::options::mirror(&ui.global::<Theme>(), &new.global::<Theme>());
         browser.add_tab(&new, tab);
         self.present(ui, None);
         browser.show_window(&new);
@@ -1442,8 +1459,17 @@ fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
 }
 
 fn tab_label(tab: &model::Tab) -> WorkspaceTab {
-    let visit = tab.active().view();
-    let (name, address) = match &visit.location {
+    let (name, address) = pane_label(tab.active());
+    let pair = match tab.panes.as_slice() {
+        [left, right] if tab.split => format!("{}  |  {}", pane_label(left).0, pane_label(right).0),
+        _ => String::new(),
+    };
+    WorkspaceTab { id: tab.id, name: name.into(), address: address.into(), pair: pair.into() }
+}
+
+fn pane_label(pane: &model::Pane) -> (String, String) {
+    let visit = pane.view();
+    match &visit.location {
         Location::Folder { path } => (
             folder_name(path),
             display(path),
@@ -1464,11 +1490,6 @@ fn tab_label(tab: &model::Tab) -> WorkspaceTab {
             visit.query.clone(),
             format!("Indexed search · {}", visit.query),
         ),
-    };
-    WorkspaceTab {
-        id: tab.id,
-        name: name.into(),
-        address: address.into(),
     }
 }
 

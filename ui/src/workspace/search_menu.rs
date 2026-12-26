@@ -278,8 +278,12 @@ impl SearchMenu {
                 *self.renaming.borrow_mut() = Some(path.clone());
             }
             FileCommand::Delete => {
-                ui.set_result_delete(delete_prompt(&files).into());
+                let prompt = delete_prompt(&files);
                 *self.deleting.borrow_mut() = files;
+                if !crate::options::asks_before_deleting() {
+                    return self.delete(ui);
+                }
+                ui.set_result_delete(prompt.into());
             }
             _ => {}
         }

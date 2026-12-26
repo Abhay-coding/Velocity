@@ -10,7 +10,7 @@ use windows::{
     Win32::{
         Foundation::HWND,
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
-        UI::Shell::{SHMultiFileProperties, SHObjectProperties, SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SHOP_FILEPATH},
+        UI::Shell::{SHMultiFileProperties, SHObjectProperties, SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_FORCE_REGISTRATION, OAIF_REGISTER_EXT, OPENASINFO, OPEN_AS_INFO_FLAGS, SHOP_FILEPATH},
     },
 };
 use windows_sys::Win32::{
@@ -20,10 +20,10 @@ use windows_sys::Win32::{
 
 type Tell = Box<dyn FnOnce(String) + Send>;
 
-struct Apartment;
+pub(crate) struct Apartment;
 
 impl Apartment {
-    fn enter() -> windows::core::Result<Self> {
+    pub(crate) fn enter() -> windows::core::Result<Self> {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         Ok(Self)
     }
@@ -111,6 +111,15 @@ pub(crate) fn properties(paths: Vec<PathBuf>, tell: impl FnOnce(String) + Send +
 
 /// Lets the user pick an app for this file. Windows then opens it.
 pub(crate) fn open_with(path: PathBuf, tell: impl FnOnce(String) + Send + 'static) {
+    ask_for_app(path, OAIF_ALLOW_REGISTRATION | OAIF_EXEC, tell, || {});
+}
+
+/// Lets the user pick the app for all files of this kind, without opening one. `done` runs when the list has closed.
+pub(crate) fn choose_app(path: PathBuf, tell: impl FnOnce(String) + Send + 'static, done: impl FnOnce() + Send + 'static) {
+    ask_for_app(path, OAIF_ALLOW_REGISTRATION | OAIF_FORCE_REGISTRATION | OAIF_REGISTER_EXT, tell, done);
+}
+
+fn ask_for_app(path: PathBuf, flags: OPEN_AS_INFO_FLAGS, tell: impl FnOnce(String) + Send + 'static, done: impl FnOnce() + Send + 'static) {
     #[cfg(any(test, feature = "desktop-acceptance"))]
     if std::env::var_os("VELOCITY_REAL_WINDOWS").is_none() {
         return ASKED.lock().unwrap().push(("open with", vec![path]));
@@ -123,7 +132,7 @@ pub(crate) fn open_with(path: PathBuf, tell: impl FnOnce(String) + Send + 'stati
             if !path.is_file() {
                 return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "The file may have been moved or deleted."));
             }
-            let request = OPENASINFO { pcszFile: PCWSTR(name.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
+            let request = OPENASINFO { pcszFile: PCWSTR(name.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: flags };
             unsafe { SHOpenWithDialog(HWND::default(), &request) }
         });
         if let Err(error) = shown {
@@ -131,6 +140,7 @@ pub(crate) fn open_with(path: PathBuf, tell: impl FnOnce(String) + Send + 'stati
                 tell(format!("Windows could not show the list of apps. {error}"));
             }
         }
+        done();
     });
 }
 

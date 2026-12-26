@@ -111,6 +111,7 @@ pub(crate) fn show(dark: bool) {
         if let Some((ui, shelf)) = slot {
             ui.set_dark(dark);
             let _ = ui.show();
+            crate::options::dress(ui);
             shelf.refresh(ui);
         }
     });

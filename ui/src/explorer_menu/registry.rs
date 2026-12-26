@@ -28,7 +28,7 @@ fn check(code: u32) -> Result<()> {
 }
 
 /// File Explorer reads the menus again.
-pub(super) fn announce() {
+pub(crate) fn announce() {
     const ASSOCIATIONS: i32 = 0x0800_0000;
     unsafe { SHChangeNotify(ASSOCIATIONS, 0, null(), null()) }
 }

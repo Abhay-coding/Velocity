@@ -1,0 +1,63 @@
+import { Glyph, Theme } from "theme.slint";
+
+// Two fingers across the touchpad go back and forward, as in a browser.
+export component SwipeArea inherits TouchArea {
+    in property <bool> live;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    callback begin();
+    callback back();
+    callback forward();
+    // To the right is above zero and goes back.
+    property <length> way;
+    property <bool> under-way;
+    // A mouse wheel that tilts always moves by whole steps. Fingers do not.
+    property <bool> fingers;
+    property <bool> gone;
+    property <length> reach: 150px;
+    out property <bool> to-back: way > 0px;
+    out property <float> progress: !fingers || (to-back ? !can-back && !gone : !can-forward && !gone) ? 0 : min(1, abs(way / reach));
+    out property <bool> finished: gone;
+
+    // Windows does not say when the fingers leave, so a pause ends the movement.
+    pause := Timer { interval: 180ms; running: false; triggered => { self.running = false; under-way = false; gone = false; fingers = false; way = 0px; } }
+    scroll-event(event) => {
+        if !live || event.modifiers.control || event.modifiers.shift || abs(event.delta-x / 1px) <= abs(event.delta-y / 1px) { return reject; }
+        pause.running = true;
+        pause.restart();
+        if !under-way { under-way = true; begin(); }
+        if mod(abs(event.delta-x / 1px), 60) > 0.01 { fingers = true; }
+        if gone { return accept; }
+        way += event.delta-x;
+        if fingers && abs(way / reach) >= 1 && (to-back ? can-back : can-forward) {
+            gone = true;
+            if to-back { back(); } else { forward(); }
+        }
+        return accept;
+    }
+}
+
+// An arrow that follows the fingers in from the edge.
+export component SwipeArrow inherits Rectangle {
+    in property <float> progress;
+    in property <bool> to-back;
+    in property <bool> finished;
+    property <float> shown: progress;
+    property <bool> left;
+    changed progress => { if progress > 0 { left = to-back; } }
+    animate shown { duration: Theme.reduce-motion ? 0ms : progress == 0 ? 210ms : 70ms; easing: ease-out; }
+    if shown > 0.02: Rectangle {
+        width: 46px; height: 46px; border-radius: 23px;
+        x: left ? -46px + 64px * shown : parent.width - 64px * shown;
+        y: (parent.height - self.height) / 2;
+        opacity: min(1, shown * 1.6);
+        background: finished ? Theme.accent : Theme.chrome; border-width: 1px; border-color: finished ? Theme.accent : Theme.line;
+        animate background { duration: Theme.reduce-motion ? 0ms : 90ms; }
+        accessible-role: none;
+        Glyph {
+            x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2;
+            commands: left ? "M 14 8 H 2 M 7 3 L 2 8 L 7 13" : "M 2 8 H 14 M 9 3 L 14 8 L 9 13";
+            tint: finished ? Theme.action-ink : Theme.ink;
+        }
+    }
+}

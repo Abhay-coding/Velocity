@@ -232,6 +232,9 @@ pub(super) struct TabSnapshot {
     pub panes: Vec<PaneSnapshot>,
     pub split: bool,
     pub active: usize,
+    /// The panes were two tabs before.
+    #[serde(default)]
+    pub joined: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -361,6 +364,14 @@ impl Pane {
     pub fn scroll(&self) -> f32 {
         self.history[self.current].scroll
     }
+    /// An answer for the tab it was in would not find it any more.
+    fn reread(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.store(true, Ordering::Relaxed);
+            self.started = false;
+        }
+    }
+
     pub fn loading(&self) -> bool {
         self.pending.is_some()
     }
@@ -643,6 +654,7 @@ pub(super) struct Tab {
     pub panes: Vec<Pane>,
     pub active: usize,
     pub split: bool,
+    pub joined: bool,
 }
 
 impl Tab {
@@ -657,6 +669,7 @@ impl Tab {
             panes: self.panes.iter().map(Pane::snapshot).collect(),
             split: self.split,
             active: self.active,
+            joined: self.joined,
         }
     }
 }
@@ -667,6 +680,7 @@ impl Tab {
             panes: self.panes.iter().map(Pane::brief).collect(),
             split: self.split,
             active: self.active,
+            joined: self.joined,
         }
     }
 }
@@ -684,6 +698,7 @@ impl TabSnapshot {
             }],
             split: false,
             active: 0,
+            joined: false,
         }
     }
 }
@@ -734,6 +749,7 @@ impl Workspace {
             panes,
             split: snapshot.split,
             active: snapshot.active,
+            joined: snapshot.joined,
         });
         self.active = self.tabs.len() - 1;
     }
@@ -782,6 +798,61 @@ impl Workspace {
     fn trim_closed(&mut self) {
         let oldest = self.closed.len().saturating_sub(20);
         self.closed.drain(..oldest);
+    }
+
+    /// A tab with one pane, right after the one at `index`.
+    fn insert_after(&mut self, index: usize, mut pane: Pane) {
+        pane.reread();
+        let id = self.id() as i32;
+        self.tabs.insert(index + 1, Tab { id, panes: vec![pane], active: 0, split: false, joined: false });
+    }
+
+    /// Shows another tab beside the active one. A pane that has to make room becomes a tab.
+    pub fn join(&mut self, id: i32) -> bool {
+        let Some(target) = self.active().map(|tab| tab.id).filter(|&target| target != id) else { return false };
+        let Some(other) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
+        let mut moved = {
+            let tab = &mut self.tabs[other];
+            let pane = tab.panes.remove(tab.active);
+            if tab.split {
+                (tab.active, tab.split, tab.joined) = (0, false, false);
+            } else {
+                self.tabs.remove(other);
+            }
+            pane
+        };
+        moved.reread();
+        self.activate(target);
+        let index = self.active;
+        let tab = &mut self.tabs[index];
+        let displaced = if tab.panes.len() > 1 { tab.panes.pop().filter(|_| tab.split) } else { None };
+        tab.panes.push(moved);
+        (tab.active, tab.split, tab.joined) = (1, true, true);
+        if let Some(pane) = displaced {
+            self.insert_after(index, pane);
+        }
+        true
+    }
+
+    /// Back to one pane. What was a tab before is one again.
+    pub fn unsplit(&mut self) {
+        let index = self.active;
+        let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.split) else { return };
+        let right = tab.active == 1;
+        (tab.split, tab.active) = (false, 0);
+        if std::mem::take(&mut tab.joined) {
+            if let Some(pane) = tab.panes.pop() {
+                self.insert_after(index, pane);
+                self.active += usize::from(right);
+            }
+        }
+    }
+
+    pub fn swap_panes(&mut self) {
+        if let Some(tab) = self.active_mut().filter(|tab| tab.split) {
+            tab.panes.swap(0, 1);
+            tab.active = 1 - tab.active;
+        }
     }
 
     pub fn split(&mut self) -> bool {
@@ -895,6 +966,41 @@ mod tests {
 
     fn empty() -> io::Result<Listing> {
         Ok(Listing::default())
+    }
+
+    #[test]
+    fn two_tabs_share_one_and_become_two_again() {
+        let mut workspace = Workspace::default();
+        let places = |workspace: &Workspace| -> Vec<Vec<String>> {
+            let name = |pane: &Pane| pane.view().location.path().unwrap().to_string_lossy().into_owned();
+            workspace.tabs.iter().map(|tab| tab.panes.iter().map(name).collect()).collect()
+        };
+        for name in ["a", "b", "c"] {
+            workspace.new_tab(TabSnapshot::at(Location::folder(name.into())));
+        }
+        let ids: Vec<_> = workspace.tabs.iter().map(|tab| tab.id).collect();
+        // A folder that is still read when its tab moves is read again.
+        workspace.tabs[0].panes[0].read(ids[0]);
+        assert!(!workspace.join(ids[2]), "A tab cannot stand beside itself");
+        assert!(workspace.join(ids[0]));
+        assert_eq!(places(&workspace), [vec!["b"], vec!["c", "a"]]);
+        assert!(workspace.active().unwrap().split && workspace.active == 1);
+        assert!(workspace.tabs[1].panes[1].needs_read());
+        // The pane that makes room is not lost.
+        assert!(workspace.join(ids[1]));
+        assert_eq!(places(&workspace), [vec!["c", "b"], vec!["a"]]);
+        workspace.swap_panes();
+        assert_eq!((places(&workspace)[0].clone(), workspace.tabs[0].active), (vec!["b".to_owned(), "c".into()], 0));
+        // It is still known after a restart.
+        let saved = workspace.snapshot();
+        workspace.restore(saved);
+        workspace.unsplit();
+        assert_eq!(places(&workspace), [vec!["b"], vec!["c"], vec!["a"]]);
+        assert_eq!(workspace.active, 0);
+        // Panes that were never two tabs just close.
+        assert!(workspace.split());
+        workspace.unsplit();
+        assert_eq!(workspace.tabs.len(), 3);
     }
 
     fn read_active(workspace: &mut Workspace) -> ReadRequest {

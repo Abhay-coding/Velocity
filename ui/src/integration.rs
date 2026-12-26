@@ -24,6 +24,8 @@ pub enum Startup {
     Desktop,
     Folder(PathBuf),
     Archive(PathBuf),
+    /// A folder for a tab, or This PC.
+    Browse(Option<PathBuf>),
     /// Windows started it, so it waits near the clock.
     Background,
     Handled,
@@ -37,6 +39,7 @@ enum Request {
     },
     Folder(PathBuf),
     Archive(PathBuf),
+    Browse(Option<PathBuf>),
     /// A second start. The window comes to the front, unless Windows started that one.
     Window { show: bool },
 }
@@ -45,6 +48,7 @@ enum Request {
 pub(crate) enum Show {
     Folder(PathBuf),
     Archive(PathBuf),
+    Browse(Option<PathBuf>),
     /// Answered once the window is there.
     Window(tokio::sync::oneshot::Sender<()>),
 }
@@ -195,6 +199,10 @@ pub fn dispatch() -> Result<Startup> {
             Request::Folder(std::path::absolute(args.next().context("Missing folder")?)?)
         }
         Some("--open") => Request::Archive(std::path::absolute(args.next().context("Missing archive")?)?),
+        Some(super::default_explorer::BROWSE) => {
+            let folder = args.next().map(|folder| std::path::absolute(super::default_explorer::asked_folder(&folder))).transpose()?;
+            Request::Browse(folder)
+        }
         Some(super::options::BACKGROUND) => return Ok(join(false)),
         None if std::env::args_os().len() == 1 => return Ok(join(true)),
         _ => return Ok(Startup::Desktop),
@@ -221,6 +229,7 @@ async fn send(request: Request) -> Result<Startup> {
                 return match request {
                     Request::Folder(folder) => Ok(Startup::Folder(folder)),
                     Request::Archive(archive) => Ok(Startup::Archive(archive)),
+                    Request::Browse(folder) => Ok(Startup::Browse(folder)),
                     Request::Window { .. } => Ok(Startup::Desktop),
                     Request::Search { .. } => anyhow::bail!("Start Velocity with native search before running a query"),
                 };
@@ -258,6 +267,7 @@ pub fn listen(
     limit: usize,
     ui: &SearchBar,
     scope: Scope,
+    browse: impl Fn(&SearchBar, Option<PathBuf>) + 'static,
 ) {
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     let weak = ui.as_weak();
@@ -267,6 +277,10 @@ pub fn listen(
             match wanted {
                 Show::Folder(path) => show_folder(&ui, &scope, path),
                 Show::Archive(path) => super::archives::open(path, None),
+                Show::Browse(folder) => {
+                    super::show_window(ui.clone_strong());
+                    browse(&ui, folder);
+                }
                 Show::Window(shown) => {
                     super::show_window(ui);
                     let _ = shown.send(());
@@ -329,6 +343,11 @@ async fn handle(
         Request::Archive(path) => {
             ensure!(path.is_absolute(), "Expected an absolute path");
             sender.send(Show::Archive(path)).await?;
+            Ok(None)
+        }
+        Request::Browse(folder) => {
+            ensure!(folder.as_ref().is_none_or(|folder| folder.is_absolute()), "Expected an absolute folder");
+            sender.send(Show::Browse(folder)).await?;
             Ok(None)
         }
         Request::Window { show } => {

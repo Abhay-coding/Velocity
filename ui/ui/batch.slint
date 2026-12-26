@@ -57,7 +57,7 @@ export component Sheet inherits Rectangle {
     Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
     background: shown ? Theme.scrim : transparent;
     animate background { duration: pace; easing: ease-out; }
-    TouchArea { }
+    TouchArea { scroll-event => { return accept; } }
     FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape { close(); }

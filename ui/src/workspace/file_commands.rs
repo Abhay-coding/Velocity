@@ -100,6 +100,9 @@ impl Browser {
                     ui.set_action_notice("Select files or folders first".into());
                     return;
                 }
+                if !crate::options::asks_before_deleting() {
+                    return ui.invoke_recycle_selection();
+                }
                 ui.set_delete_prompt(delete_prompt(&files).into());
                 ui.set_confirm_recycle(true);
             }
@@ -182,7 +185,26 @@ impl Browser {
     }
 
     pub(super) fn properties_of(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {
-        crate::shell_windows::properties(files, tell(ui));
+        let (browser, weak) = (self.clone(), ui.as_weak());
+        crate::properties::open(files, ui.get_dark(), move |path| {
+            if let Some(ui) = weak.upgrade() {
+                browser.show_window(&ui);
+                browser.reveal(&ui, path);
+            }
+        });
+    }
+
+    pub(super) fn wire_clean_up(&self, ui: &WorkspaceWindow) {
+        let (browser, weak) = (self.clone(), ui.as_weak());
+        ui.global::<crate::SettingsDesk>().on_clean_up(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let (browser, weak) = (browser.clone(), weak.clone());
+            crate::cleanup::open(ui.get_dark(), move |folder| {
+                if let Some(ui) = weak.upgrade() {
+                    browser.browse(&ui, Some(folder));
+                }
+            });
+        });
     }
 
     pub(super) fn open_with(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>) {

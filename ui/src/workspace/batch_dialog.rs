@@ -319,11 +319,9 @@ impl Browser {
             let Some(&(group, Some(file))) = copies.rows.get(row) else { return };
             copies.groups[group].0.files[file].path.clone()
         };
-        let Some(folder) = path.parent().map(std::path::Path::to_owned) else { return };
         ui.global::<CopyFinder>().set_open(false);
         // The list stays, so the search does not start again when the window is opened from the same folder.
-        self.add_tab(ui, super::TabSnapshot::at(super::Location::folder(folder.clone())));
-        super::file_commands::arrive(&self.state, &folder, vec![path], false);
+        self.reveal(ui, path);
     }
 
     fn clean_copies(&self, ui: &WorkspaceWindow) {

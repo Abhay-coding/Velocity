@@ -204,17 +204,8 @@ pub(crate) fn open(dark: bool) {
         if let Some((ui, controller, _)) = slot {
             ui.set_dark(dark);
             if ui.show().is_ok() {
-                if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
-                    };
-                    unsafe {
-                        if IsIconic(hwnd) != 0 {
-                            ShowWindow(hwnd, SW_RESTORE);
-                        }
-                        SetForegroundWindow(hwnd);
-                    }
-                }
+                crate::options::dress(ui);
+                crate::window_placement::raise(ui.window());
                 ui.invoke_focus_query();
                 if let Some(error) = &controller.read_error {
                     ui.set_status(error.as_str().into());

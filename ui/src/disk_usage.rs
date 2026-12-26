@@ -50,6 +50,7 @@ pub(crate) fn open(path: PathBuf, dark: bool) {
             browser.state.borrow_mut().home = path.clone();
             ui.set_dark(dark);
             let _ = ui.show();
+            crate::options::dress(ui);
             browser.request(ui, path);
         }
     });

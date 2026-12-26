@@ -425,7 +425,7 @@ async fn verify_appearance(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> {
         let theme = ui.global::<Theme>();
         let original_dark = ui.get_dark();
         let contrast = theme.get_high_contrast();
-        let motion = theme.get_reduce_motion();
+        let motion = theme.get_windows_reduce_motion();
         let use_accent = theme.get_windows_accent();
         theme.set_high_contrast(false);
         theme.set_dark(true);
@@ -435,13 +435,13 @@ async fn verify_appearance(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> {
         theme.set_windows_accent(true);
         let accent = theme.get_accent() == theme.get_windows_accent_on_light();
         theme.set_high_contrast(true);
-        theme.set_reduce_motion(true);
+        theme.set_windows_reduce_motion(true);
         let system = theme.get_canvas() == theme.get_system_canvas()
             && theme.get_accent() == theme.get_system_highlight()
-            && theme.get_reduce_motion();
+            && theme.get_windows_reduce_motion();
         theme.set_windows_accent(use_accent);
         theme.set_high_contrast(contrast);
-        theme.set_reduce_motion(motion);
+        theme.set_windows_reduce_motion(motion);
         theme.set_dark(original_dark);
         dark != light && accent && system
     })

@@ -130,8 +130,8 @@ impl Appearance {
         theme.set_windows_accent_on_dark(self.accents[0]);
         theme.set_windows_accent_on_light(self.accents[1]);
         theme.set_high_contrast(self.contrast);
-        theme.set_reduce_motion(!self.motion);
-        theme.set_text_scale(self.scale);
+        theme.set_windows_reduce_motion(!self.motion);
+        theme.set_windows_text_scale(self.scale);
     }
 }
 

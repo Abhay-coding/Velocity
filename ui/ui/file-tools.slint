@@ -1,0 +1,229 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+import { Field } from "field.slint";
+import { FileCommand, FileIcon } from "file-menu.slint";
+import { FileDesk } from "files.slint";
+import { PackDialog } from "pack.slint";
+import { Segments, Switch } from "rows.slint";
+
+// A picture above its name.
+export component Tile inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> active;
+    in property <bool> starts;
+    callback clicked();
+    property <bool> hot: touch.has-hover;
+    min-height: 46px + 14px * Theme.text-scale;
+    border-radius: 9px; border-width: 1px;
+    border-color: keys.has-focus || active ? Theme.accent : hot ? Theme.line : Theme.rim;
+    background: active ? Theme.selection : touch.pressed ? Theme.pressed : hot ? Theme.hover : Theme.control;
+    animate background, border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 115ms; }
+    accessible-role: button; accessible-label: text; accessible-checkable: true; accessible-checked: active;
+    accessible-action-default => { clicked(); }
+    init => { if starts { keys.focus(); } }
+    Path {
+        x: (parent.width - self.width) / 2; y: 10px; width: 34px; height: 24px;
+        viewbox-width: 34; viewbox-height: 24; commands: icon;
+        stroke: active ? (Theme.high-contrast ? Theme.selection-ink : Theme.accent) : Theme.icon; stroke-width: 1.4px;
+    }
+    Text {
+        x: 2px; y: 39px; width: parent.width - 4px; height: parent.height - self.y - 5px;
+        text: root.text; color: active && Theme.high-contrast ? Theme.selection-ink : Theme.ink; font-size: 11.5px * Theme.text-scale; font-weight: active ? 600 : 500;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { keys.focus(); root.clicked(); } }
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+// A line with a switch in a menu.
+export component SwitchLine inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback turn(bool);
+    min-height: max(31px, 27px * Theme.text-scale); border-radius: 7px;
+    background: touch.has-hover && enabled ? Theme.hover : transparent;
+    accessible-role: switch; accessible-label: text; accessible-checkable: true; accessible-checked: on; accessible-enabled: enabled;
+    accessible-action-default => { if enabled { turn(!on); } }
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 7px; spacing: 10px;
+        Text { text: root.text; color: enabled ? Theme.ink : Theme.muted; font-size: 12.5px * Theme.text-scale; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; accessible-role: none; }
+        if key != "": Text { text: key; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; accessible-role: none; }
+        VerticalLayout { alignment: center; Switch { on: root.on; enabled: root.enabled; hot: touch.has-hover; focused: keys.has-focus; } }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: self.enabled ? pointer : default; clicked => { keys.focus(); turn(!on); } }
+    keys := FocusScope {
+        width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { turn(!on); return accept; }
+            return reject;
+        }
+    }
+}
+
+component Tool inherits Button {
+    quiet: true; compact: true; fill-width: true; align-left: true; horizontal-stretch: 1; min-height: max(29px, 25px * Theme.text-scale);
+}
+
+// Tools of one kind, two beside each other.
+component ToolCard inherits Rectangle {
+    in property <string> title;
+    background: Theme.band; border-radius: 9px; border-width: 1px; border-color: Theme.rim;
+    horizontal-stretch: 1; preferred-width: 100px;
+    accessible-role: groupbox; accessible-label: title;
+    VerticalLayout {
+        padding: 6px; padding-top: 7px; spacing: 2px; alignment: start;
+        Text { text: "  " + title; color: Theme.muted; font-size: 11.5px * Theme.text-scale; font-weight: 600; accessible-role: none; }
+        Rectangle { height: 1px; }
+        @children
+    }
+}
+
+export component FileTools inherits Rectangle {
+    in property <bool> split;
+    in property <bool> chosen;
+    in property <bool> in-folder;
+    in property <string> summary;
+    in-out property <bool> keep-both;
+    in-out property <bool> verify-copy;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in-out property <bool> organizing;
+    in-out property <int> rule;
+    in property <[string]> plan;
+    callback transfer(bool);
+    callback copy-files();
+    callback paste-files();
+    callback paste-text();
+    callback duplicate();
+    callback inspect(int);
+    callback disk-usage();
+    callback command(FileCommand);
+    callback plan-organize(int, string);
+    callback apply(bool);
+    callback reverse(bool);
+    callback cancel();
+    callback toggle-split();
+    callback close();
+    property <bool> narrow: self.width < 640px * Theme.text-scale;
+    property <int> page;
+    property <bool> free: !FileDesk.job-running;
+    property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
+    Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
+    background: Theme.surface; border-radius: 12px; border-width: 1px; border-color: Theme.rim;
+    accessible-role: groupbox; accessible-label: "File operations";
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: 9px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 5px;
+            Text { text: " File operations"; color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; }
+            Text { text: "  " + summary; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center; }
+            if !free: Button { text: "Cancel"; compact: true; clicked => { cancel(); } }
+            Button { text: "Undo"; tip: "Undo the last file operation"; compact: true; quiet: true; glyph: FileIcon.path("undo"); hide-caption: narrow; enabled: can-undo && free; clicked => { reverse(false); } }
+            Button { text: "Redo"; tip: "Do it again"; compact: true; quiet: true; glyph: FileIcon.path("redo"); hide-caption: narrow; enabled: can-redo && free; clicked => { reverse(true); } }
+            Button { text: "Close"; accessible-name: "Close file operations"; compact: true; quiet: true; hide-caption: true; glyph: FileIcon.path("close"); clicked => { close(); } }
+        }
+        if plan.length == 0 && !organizing && narrow: HorizontalLayout {
+            alignment: start;
+            Segments { name: "Kind of operation"; options: ["Copy and move", "Change", "Look closer"]; chosen: page; choose(index) => { page = index; } }
+        }
+        if plan.length == 0 && !organizing: HorizontalLayout {
+            spacing: 8px;
+            if !narrow || page == 0: ToolCard {
+                title: "Copy and move";
+                HorizontalLayout {
+                    Tool { text: "Copy"; tip: "Copy the chosen items"; glyph: FileIcon.path("copy"); enabled: chosen; clicked => { copy-files(); } }
+                    Tool { text: "Copy across"; tip: split ? "Copy to the other pane" : "Copies to the other pane. Split the view first"; glyph: "M 1 3 H 6 V 13 H 1 Z M 10 3 H 15 V 13 H 10 Z M 4 8 H 11.5 M 9.5 6 L 11.5 8 L 9.5 10"; enabled: split && chosen; clicked => { transfer(false); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "Paste"; tip: "Paste into this folder"; glyph: FileIcon.path("paste"); enabled: in-folder; clicked => { paste-files(); } }
+                    Tool { text: "Move across"; tip: split ? "Move to the other pane" : "Moves to the other pane. Split the view first"; glyph: "M 10 3 H 15 V 13 H 10 Z M 1 8 H 11.5 M 8.5 5 L 11.5 8 L 8.5 11"; enabled: split && chosen; clicked => { transfer(true); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "Duplicate"; tip: "Make a copy beside each chosen item"; glyph: "M 5 5 H 14 V 14 H 5 Z M 2 11 V 2 H 11 M 9.5 7.2 V 11.8 M 7.2 9.5 H 11.8"; enabled: chosen; clicked => { duplicate(); } }
+                    Tool { text: split ? "Unsplit" : "Split view"; tip: split ? "Back to one pane" : "Show two folders beside each other"; glyph: FileIcon.path("split"); clicked => { toggle-split(); } }
+                }
+            }
+            if !narrow || page == 1: ToolCard {
+                title: "Change";
+                HorizontalLayout {
+                    Tool { text: "Rename"; tip: "Rename one item, or many at once"; glyph: FileIcon.path("rename"); enabled: chosen && free; clicked => { command(FileCommand.rename); } }
+                    Tool { text: "Compress…"; accessible-name: "Compress the selected files"; tip: "Make a ZIP or another archive"; glyph: FileIcon.path("archive"); enabled: chosen; clicked => { PackDialog.start(); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "Organize…"; tip: split ? "Move files that fit a rule to the other pane" : "Moves files to the other pane. Split the view first"; glyph: FileIcon.path("filter"); enabled: split && free; clicked => { organizing = true; } }
+                    Tool { text: "Paste as text"; tip: "Save the copied text as a text file here"; glyph: FileIcon.path("text"); enabled: in-folder && free; clicked => { paste-text(); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "New folder"; tip: "Make a folder here"; glyph: FileIcon.path("new-folder"); enabled: in-folder && free; clicked => { command(FileCommand.new-folder); } }
+                    Tool { text: "Delete"; tip: "Move to the Recycle Bin"; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; enabled: chosen; clicked => { command(FileCommand.delete); } }
+                }
+            }
+            if !narrow || page == 2: ToolCard {
+                title: "Look closer";
+                HorizontalLayout {
+                    Tool { text: "Properties"; tip: "Size, dates, app, signature and more"; glyph: FileIcon.path("properties"); clicked => { inspect(0); } }
+                    Tool { text: "Disk usage"; tip: "See what takes up space"; glyph: "M 8 1.5 A 6.5 6.5 0 1 0 14.5 8 H 8 Z M 10 1 A 6 6 0 0 1 15 6 H 10 Z"; clicked => { disk-usage(); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "Copy SHA-256"; tip: "Copy the checksum of the file"; glyph: "M 6 2 L 4.5 14 M 11.5 2 L 10 14 M 2 5.5 H 14.5 M 1.5 10.5 H 14"; enabled: chosen; clicked => { inspect(1); } }
+                    Tool { text: "Same files"; accessible-name: "Find identical files"; tip: "Find identical files in this folder"; glyph: "M 2 2 H 7 V 9 H 2 Z M 9 7 H 14 V 14 H 9 Z M 10 3.5 H 13 M 3 12 H 6"; enabled: in-folder && free; clicked => { FileDesk.find-copies(); } }
+                }
+                HorizontalLayout {
+                    Tool { text: "Git status"; tip: "What Git says about the item"; glyph: "M 5 4 A 1.8 1.8 0 1 1 5 3.9 Z M 5 13.5 A 1.8 1.8 0 1 1 5 13.4 Z M 14 5.5 A 1.8 1.8 0 1 1 14 5.4 Z M 3.3 5.6 V 11.6 M 12.2 7.2 Q 12 9.6 3.3 10"; clicked => { inspect(2); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+        if plan.length == 0 && organizing: ToolCard {
+            title: "Move files to the other pane when…";
+            VerticalLayout {
+                padding: 4px; spacing: 8px;
+                HorizontalLayout {
+                    alignment: start;
+                    Segments { name: "Rule"; options: ["Name has", "Extension is", "Kind is", "At least (MiB)", "Older than (days)"]; chosen: rule; choose(index) => { rule = index; } }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    value := Field {
+                        horizontal-stretch: 1; name: "Organizer rule value";
+                        hint: rule == 0 ? "Part of the name" : rule == 1 ? "For example pdf" : rule == 2 ? "image, media, document or archive" : rule == 3 ? "For example 100" : "For example 30";
+                    }
+                    Button { text: "Review moves"; tip: "Nothing moves until you agree"; primary: true; enabled: free && split && value.text != ""; clicked => { plan-organize(rule, value.text); } }
+                    Button { text: "Back"; quiet: true; clicked => { organizing = false; } }
+                }
+            }
+        }
+        if plan.length > 0: ToolCard {
+            title: "Check before it happens  ·  " + plan.length;
+            ListView {
+                height: min(132px, 24px * Theme.text-scale * plan.length);
+                accessible-label: "Proposed changes";
+                for change in plan: Text { height: 24px * Theme.text-scale; text: "  " + change; color: Theme.ink; font-size: 12px * Theme.text-scale; vertical-alignment: center; overflow: elide; }
+            }
+            HorizontalLayout {
+                padding: 4px; spacing: 7px; alignment: end;
+                Button { text: "Discard plan"; quiet: true; clicked => { apply(false); } }
+                Button { text: "Apply all"; primary: true; enabled: free; clicked => { apply(true); } }
+            }
+        }
+        if plan.length == 0: HorizontalLayout {
+            spacing: 9px; padding-left: 4px;
+            if !narrow: Text { text: "If a name is taken"; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; }
+            Segments { name: "If a name is taken"; options: ["Skip", "Keep both"]; chosen: keep-both ? 1 : 0; choose(index) => { keep-both = index == 1; } }
+            Rectangle { horizontal-stretch: 1; }
+            SwitchLine { horizontal-stretch: 0; text: "Verify copies"; on: verify-copy; enabled: free; turn(on) => { verify-copy = on; } }
+        }
+    }
+}

@@ -8,6 +8,8 @@ export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
 import { PreviewHost, PreviewKind, PreviewView, PreviewContent, PreviewDivider } from "preview.slint";
 export { PreviewHost, PreviewKind, PreviewView, PreviewLine, PreviewSpan, PreviewPage, PreviewFact, PreviewRow, PreviewTable } from "preview.slint";
 export { QuickLookWindow } from "quick-look.slint";
+export { PropertiesWindow, Fact, KindShare } from "properties.slint";
+export { CleanupWindow, CleanRow } from "cleanup.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
@@ -24,7 +26,9 @@ export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
 export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { SettingsDesk, SettingsSheet } from "settings.slint";
+import { WelcomeDesk, WelcomeSheet } from "welcome.slint";
 export { SettingsDesk } from "settings.slint";
+export { WelcomeDesk } from "welcome.slint";
 import { PackDialog, PackSheet } from "pack.slint";
 export { PackDialog } from "pack.slint";
 import { ExplorerMenu, ExplorerSheet } from "explorer.slint";
@@ -482,7 +486,6 @@ export component SearchBar inherits VelocityWindow {
     in property <int> rename-stem <=> shell.rename-stem;
     public function reveal-row(slot: int, index: int) { shell.reveal-row(slot, index); }
     in-out property <bool> organize-panel <=> shell.organize-panel;
-    in-out property <bool> more-file-tools <=> shell.more-file-tools;
     in-out property <int> organizer-field <=> shell.organizer-field;
     in property <[string]> rename-plan <=> shell.rename-plan;
     in property <[WorkspacePlace]> places <=> shell.places;
@@ -531,6 +534,8 @@ export component SearchBar inherits VelocityWindow {
     callback open-row <=> shell.open-row;
     callback activate-pane <=> shell.activate-pane;
     callback toggle-split <=> shell.toggle-split;
+    callback swap-panes <=> shell.swap-panes;
+    callback join-tab <=> shell.join-tab;
     callback show-other <=> shell.show-other;
     callback apply-filter <=> shell.apply-filter;
     callback clear-filter <=> shell.clear-filter;
@@ -572,7 +577,6 @@ export component SearchBar inherits VelocityWindow {
     in-out property <string> shortcut-value;
     in property <string> shortcut-status;
     in property <bool> shortcut-failed;
-    property <bool> shortcut-open;
     callback save-shortcut(string);
     in property <[SearchResultItem]> search-results: [];
     in property <[bool]> marked-results;
@@ -750,7 +754,7 @@ export component SearchBar inherits VelocityWindow {
     property <bool> wide: true;
     property <bool> show-shortcuts: true;
     property <bool> roomy: search-width >= 860px * Theme.text-scale;
-    property <bool> hint-in-footer: wide && show-shortcuts && !shortcut-open && !has-selection && hotkey-hint != "" && coverage != "";
+    property <bool> hint-in-footer: wide && show-shortcuts && !has-selection && hotkey-hint != "" && coverage != "";
     callback toggle-compact();
     changed browsing => {
         file-menu-open = false;
@@ -864,7 +868,6 @@ export component SearchBar inherits VelocityWindow {
     public function show-home() {
         saved-open = false;
         filters-open = false;
-        shortcut-open = false;
         visual-filters = "";
         query = "";
         result-filter = 0;
@@ -951,13 +954,6 @@ export component SearchBar inherits VelocityWindow {
         else if empty-action == "Edit search" { input.select-all(); }
         input.focus-input();
     }
-    public function open-shortcut-settings() {
-        shortcut-open = true;
-        filter-kind = "";
-        filters-open = false;
-        if !wide { saved-open = false; }
-    }
-    function close-shortcut-settings() { shortcut-open = false; input.focus-input(); }
     function open-filter(kind: string, label: string) {
         filter-kind = kind;
         filter-label = label;
@@ -966,7 +962,6 @@ export component SearchBar inherits VelocityWindow {
         calendar-open = false;
         date-entry-open = false;
         if !wide { saved-open = false; }
-        shortcut-open = false;
     }
     function close-filter() { filter-kind = ""; calendar-open = false; date-entry-open = false; input.focus-input(); }
     public function submit-filter(kind: string, value: string) { apply-search-filter(kind, value); }
@@ -1169,23 +1164,9 @@ export component SearchBar inherits VelocityWindow {
         VerticalLayout {
             alignment: center;
             Button {
-                text: root.dark ? "Light mode" : "Dark mode"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
-                tip: root.dark ? "Switch to light mode" : "Switch to dark mode";
-                glyph: root.dark ? "M 12 8 A 4 4 0 1 1 4 8 A 4 4 0 1 1 12 8 M 8 0 V 2 M 8 14 V 16 M 0 8 H 2 M 14 8 H 16 M 2 2 L 4 4 M 12 12 L 14 14 M 2 14 L 4 12 M 12 4 L 14 2" :
-                    "M 12.5 11.5 A 5.7 5.7 0 1 1 6 2 A 5.5 5.5 0 0 0 12.5 11.5 Z";
-                clicked => { root.dark = !root.dark; if root.browsing { root.focus-list(); } else { input.focus-input(); } }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "Shortcut"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
-                tip: "Change the shortcut that opens Velocity"; tip-key: hotkey-hint;
-                glyph: "M 2.5 3.5 H 13.5 Q 14.5 3.5 14.5 4.5 V 11.5 Q 14.5 12.5 13.5 12.5 H 2.5 Q 1.5 12.5 1.5 11.5 V 4.5 Q 1.5 3.5 2.5 3.5 Z M 4.5 6.5 H 4.6 M 8 6.5 H 8.1 M 11.5 6.5 H 11.6 M 5 9.8 H 11";
-                clicked => {
-                    root.browsing = false; if shortcut-open { close-shortcut-settings(); }
-                    else { open-shortcut-settings(); }
-                }
+                text: "Settings"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
+                tip: "Settings"; tip-key: "Ctrl+,"; glyph: FileIcon.path("settings");
+                clicked => { SettingsDesk.show(); }
             }
         }
         VerticalLayout {
@@ -1196,7 +1177,7 @@ export component SearchBar inherits VelocityWindow {
                 glyph: root.compact-mode ? "M 2 6 V 2 H 6 M 10 2 H 14 V 6 M 14 10 V 14 H 10 M 6 14 H 2 V 10" :
                     "M 6 2 V 6 H 2 M 10 2 V 6 H 14 M 14 10 H 10 V 14 M 2 10 H 6 V 14";
                 hide-caption: search-width < 530px; min-height: 32px;
-                min-width: self.hide-caption ? 34px : max(self.plain-width, tools-width - 76px);
+                min-width: self.hide-caption ? 34px : max(self.plain-width, tools-width - 38px);
                 tip: root.compact-mode ? "Return to the full window" : "Shrink to a small search bar";
                 clicked => { toggle-compact(); }
             }
@@ -1233,7 +1214,6 @@ export component SearchBar inherits VelocityWindow {
                         filters-open = !filters-open;
                         filter-kind = "";
                         if !wide { saved-open = false; }
-                        shortcut-open = false;
                         if !filters-open { input.focus-input(); }
                     }
                 }
@@ -1297,7 +1277,6 @@ export component SearchBar inherits VelocityWindow {
                             if !wide {
                                 filters-open = false;
                                 filter-kind = "";
-                                shortcut-open = false;
                             }
                         }
                     }
@@ -1563,27 +1542,6 @@ export component SearchBar inherits VelocityWindow {
                 if filter-error != "": Text {
                     text: filter-error; color: Theme.danger; wrap: word-wrap;
                     font-size: 12px * Theme.text-scale; accessible-live-region: polite;
-                }
-            }
-            if shortcut-open: VerticalLayout {
-                spacing: 5px;
-                HorizontalLayout {
-                    spacing: 6px;
-                    shortcut-edit := SearchField {
-                        text <=> shortcut-value;
-                        label: "Global shortcut";
-                        placeholder: "Alt+Space";
-                        submitted => { save-shortcut(shortcut-value); }
-                        dismissed => { close-shortcut-settings(); }
-                        init => { self.edit(); }
-                    }
-                    Button { text: "Save"; accessible-name: "Save shortcut"; primary: true; clicked => { save-shortcut(shortcut-value); } }
-                    Button { text: "Close"; quiet: true; clicked => { close-shortcut-settings(); } }
-                }
-                Text {
-                    text: shortcut-status == "" ? "Use a modifier plus a key, for example Ctrl+Shift+F9." : shortcut-status;
-                    color: shortcut-failed ? Theme.danger : Theme.muted;
-                    font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite;
                 }
             }
             if project-scope != "" && !launcher-view: HorizontalLayout {
@@ -2422,7 +2380,7 @@ export component SearchBar inherits VelocityWindow {
                     Button { text: "Cancel"; compact: true; quiet: true; clicked => { result-keys.focus(); result-delete = ""; } }
                 }
             }
-            if result-delete == "" && (wide || !show-saved-panel) && (has-selection || result-notice || (wide && show-shortcuts && !shortcut-open && hotkey-hint != "" && (!root.hint-in-footer || (status-text != "" && !searching && !failed)))): HorizontalLayout {
+            if result-delete == "" && (wide || !show-saved-panel) && (has-selection || result-notice || (wide && show-shortcuts && hotkey-hint != "" && (!root.hint-in-footer || (status-text != "" && !searching && !failed)))): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: result-notice && action-notice != "" ? action-notice : status-text != "" && !searching && !failed ? status-text : result-position;
@@ -2650,7 +2608,7 @@ export component SearchBar inherits VelocityWindow {
     }
     if BarDesk.open: BarSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
-        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+        closed => { if BarDesk.from-settings { BarDesk.from-settings = false; SettingsDesk.show(); } else if browsing { root.focus-list(); } else { input.focus-input(); } }
     }
     if TagDesk.open: TagSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
@@ -2666,11 +2624,10 @@ export component SearchBar inherits VelocityWindow {
     }
     if SettingsDesk.open: SettingsSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
-        detached: root.detached; hotkey: hotkey-hint; reopen-tabs: root.reopen-tabs;
+        detached: root.detached; hotkey: hotkey-hint; shortcut-status: root.shortcut-status; shortcut-failed: root.shortcut-failed; reopen-tabs: root.reopen-tabs;
         indexes: native-backend; low-impact: low-impact-indexing; remember-searches: root.remember-searches;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
         set-reopen-tabs(on) => { root.reopen-tabs = on; root.reopen-tabs-changed(on); }
-        change-hotkey => { root.browsing = false; open-shortcut-settings(); }
         manage-folders => { root.browsing = false; folders-open = true; }
         toggle-low-impact => { root.toggle-low-impact(); }
         toggle-remember => { search-history-action(0); }
@@ -2694,6 +2651,10 @@ export component SearchBar inherits VelocityWindow {
         closed => { result-keys.focus(); }
     }
     if ExplorerMenu.open: ExplorerSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if WelcomeDesk.open: WelcomeSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }

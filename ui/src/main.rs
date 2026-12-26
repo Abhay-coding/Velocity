@@ -27,7 +27,9 @@ use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 mod archives;
 mod assist;
 mod calendar;
+mod cleanup;
 mod commands;
+mod default_explorer;
 mod config_recovery;
 mod content_index;
 mod desktop_appearance;
@@ -37,6 +39,7 @@ mod downloads;
 mod explorer_menu;
 mod file_jobs;
 mod folder_setup;
+mod glass;
 mod hotkey;
 mod integration;
 mod launcher;
@@ -48,6 +51,7 @@ mod plain_search;
 mod preview;
 mod quick_look;
 mod project_search;
+mod properties;
 mod query_help;
 mod quick_access;
 mod result_icons;
@@ -556,6 +560,7 @@ fn main() -> VelocityResult<()> {
     if hook.as_deref() == Some(std::ffi::OsStr::new("--veloapp-uninstall")) {
         explorer_menu::uninstall();
         options::uninstall();
+        default_explorer::uninstall();
     }
     if matches!(
         hook.as_deref().and_then(std::ffi::OsStr::to_str),
@@ -684,6 +689,7 @@ fn main() -> VelocityResult<()> {
     downloads::initialize(runtime.handle().clone(), download_settings)
         .map_err(|error| VelocityError::Config(error.to_string()))?;
     disk_usage::initialize(runtime.handle().clone())?;
+    properties::initialize(runtime.handle().clone())?;
     let discovery_settings = (!temporary)
         .then(|| folder_setup::settings_path("discovery.toml"))
         .transpose()?;
@@ -716,7 +722,6 @@ fn main() -> VelocityResult<()> {
         workspace::quick::apply_appearance(appearance);
     });
     ui.on_workspace_theme_changed(move |dark| {
-        options::dark_changed(dark);
         workspace::for_each_detached(|window| window.set_dark(dark));
     });
     let backend = client_label.unwrap_or_else(|| provider.capabilities().name);
@@ -1003,6 +1008,9 @@ fn main() -> VelocityResult<()> {
             )));
         }
         debug!(?err, "First-paint timing unavailable with this renderer");
+    } else {
+        glass::can_draw();
+        options::repaint();
     }
     let refresh_paint = first_paint.clone();
     #[cfg(feature = "desktop-acceptance")]
@@ -1644,13 +1652,11 @@ fn main() -> VelocityResult<()> {
 
     let menu = Menu::new();
     let show = MenuItem::new("Show search", true, None);
-    let theme = MenuItem::new("Toggle light / dark", true, None);
     let quit = MenuItem::new("Quit Velocity Search", true, None);
-    let shortcut = MenuItem::new("Change shortcut", true, None);
     let downloads = MenuItem::new("Downloads reminders", true, None);
     let settings = MenuItem::new("Settings", true, None);
     downloads::bind_tray(downloads.clone());
-    for item in [&show, &downloads, &theme, &shortcut, &settings, &quit] {
+    for item in [&show, &downloads, &settings, &quit] {
         menu.append(item)
             .map_err(|err| VelocityError::Config(err.to_string()))?;
     }
@@ -1671,8 +1677,7 @@ fn main() -> VelocityResult<()> {
         .map_err(|err| VelocityError::Config(err.to_string()))?;
 
     let weak = ui.as_weak();
-    let (show_id, theme_id, quit_id) = (show.id().clone(), theme.id().clone(), quit.id().clone());
-    let shortcut_id = shortcut.id().clone();
+    let (show_id, quit_id) = (show.id().clone(), quit.id().clone());
     let downloads_id = downloads.id().clone();
     let settings_id = settings.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -1686,19 +1691,12 @@ fn main() -> VelocityResult<()> {
             });
         } else if event.id == show_id {
             let _ = weak.upgrade_in_event_loop(show_window);
-        } else if event.id == theme_id {
-            let _ = weak.upgrade_in_event_loop(|ui| ui.set_dark(!ui.get_dark()));
         } else if event.id == downloads_id {
             let _ = weak.upgrade_in_event_loop(|ui| downloads::show(ui.get_dark()));
         } else if event.id == settings_id {
             let _ = weak.upgrade_in_event_loop(|ui| {
                 show_window(ui.clone_strong());
                 ui.global::<SettingsDesk>().invoke_show();
-            });
-        } else if event.id == shortcut_id {
-            let _ = weak.upgrade_in_event_loop(|ui| {
-                show_window(ui.clone_strong());
-                ui.invoke_open_shortcut_settings();
             });
         }
     }));
@@ -1715,6 +1713,7 @@ fn main() -> VelocityResult<()> {
     if !temporary {
         explorer_menu::repair();
         options::repair();
+        default_explorer::repair();
         browser.take_orders(&ui);
     }
     let opened_folder = matches!(startup, integration::Startup::Folder(_));
@@ -1722,13 +1721,18 @@ fn main() -> VelocityResult<()> {
         integration::Startup::Archive(path) => Some(path.clone()),
         _ => None,
     };
+    let asked = match &startup {
+        integration::Startup::Browse(folder) => Some(folder.clone()),
+        _ => None,
+    };
     let background = matches!(startup, integration::Startup::Background);
     if !background {
         ui.show()?;
         ui.global::<FileDesk>().invoke_window_shown();
+        glass::dress(&ui);
     }
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
-        integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone());
+        integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone(), { let browser = browser.clone(); move |ui, folder| browser.browse(ui, folder) });
         if let integration::Startup::Folder(folder) = startup {
             integration::show_folder(&ui, &external_scope, folder);
         }
@@ -1742,8 +1746,14 @@ fn main() -> VelocityResult<()> {
     if !background {
         window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     }
+    if !temporary && !background && !opened_folder && opened_archive.is_none() && asked.is_none() {
+        default_explorer::welcome(&ui);
+    }
     if let Some(archive) = opened_archive {
         archives::open(archive, None);
+    }
+    if let Some(folder) = asked {
+        browser.browse(&ui, folder);
     }
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
@@ -1892,6 +1902,7 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
         error!("Could not show window: {err}");
     }
     ui.global::<FileDesk>().invoke_window_shown();
+    glass::dress(&ui);
     ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,

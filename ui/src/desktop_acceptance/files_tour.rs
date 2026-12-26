@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme, WelcomeDesk};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -462,10 +462,42 @@ impl Tour<'_> {
         self.shot("settings-light").await?;
         let light = on_ui(self.ui, |ui| (ui.get_dark(), ui.global::<Theme>().get_dark(), ui.global::<SettingsDesk>().get_theme())).await?;
         ensure(light == (false, false, 1), &format!("Light theme: {light:?}"))?;
-        // The button beside the search is the same choice.
-        on_ui(self.ui, |ui| ui.set_dark(true)).await?;
-        sleep(Duration::from_millis(60)).await;
-        ensure(on_ui(self.ui, |ui| ui.global::<SettingsDesk>().get_theme()).await? == 2, "The button does not reach Settings")?;
+        on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_choose_theme(2)).await?;
+        ensure(on_ui(self.ui, |ui| ui.get_dark()).await?, "Dark theme was not used")?;
+        // Every page, then glass and larger text.
+        for (page, name) in [(1, "browsing"), (2, "search"), (3, "commands"), (4, "windows")] {
+            on_ui(self.ui, move |ui| ui.global::<SettingsDesk>().set_page(page)).await?;
+            self.shot(&format!("settings-{name}")).await?;
+        }
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<SettingsDesk>();
+            desk.set_page(0);
+            desk.invoke_choose_text_size(2);
+            desk.invoke_turn("glass".into(), true);
+        })
+        .await?;
+        let look = on_ui(self.ui, |ui| (ui.global::<Theme>().get_text_scale(), ui.global::<Theme>().get_frosted(), ui.global::<SettingsDesk>().get_glass_ready())).await?;
+        ensure(look.0 >= 1.25 && look.1 == look.2, &format!("Text size and glass: {look:?}"))?;
+        self.shot("settings-glass").await?;
+        // The files through the glass, in both themes.
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<SettingsDesk>();
+            desk.invoke_choose_text_size(0);
+            desk.set_open(false);
+        })
+        .await?;
+        for (theme, name) in [(2, "glass"), (1, "glass-light")] {
+            on_ui(self.ui, move |ui| ui.global::<SettingsDesk>().invoke_choose_theme(theme)).await?;
+            sleep(Duration::from_millis(900)).await;
+            self.shot(name).await?;
+        }
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<SettingsDesk>();
+            desk.invoke_choose_theme(2);
+            desk.set_open(true);
+            desk.invoke_turn("glass".into(), false);
+        })
+        .await?;
         on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_choose_accent(true)).await?;
         ensure(on_ui(self.ui, |ui| ui.global::<Theme>().get_windows_accent()).await?, "The Windows accent was not used")?;
         self.shot("settings-accent").await?;
@@ -476,13 +508,13 @@ impl Tour<'_> {
         .await?;
         self.shot("settings-narrow").await?;
         on_ui(self.ui, |ui| {
-            ui.global::<Theme>().set_text_scale(1.6);
+            ui.global::<Theme>().set_windows_text_scale(1.6);
             ui.window().set_size(LogicalSize::new(1180., 760.));
         })
         .await?;
         self.shot("settings-large-text").await?;
         on_ui(self.ui, |ui| {
-            ui.global::<Theme>().set_text_scale(1.);
+            ui.global::<Theme>().set_windows_text_scale(1.);
             press(&ui, slint::platform::Key::Escape);
         })
         .await?;
@@ -501,6 +533,272 @@ impl Tour<'_> {
             ui.set_browsing(true);
         })
         .await
+    }
+
+    /// Two folders beside each other, tabs that share one, the View menu and the file tools.
+    async fn panes(&self) -> VelocityResult<()> {
+        let (drafts, final_) = (self.root.join("Drafts"), self.root.join("Final"));
+        for (folder, names) in [(&drafts, ["Brochure.pdf", "Cover.png", "Notes.txt"]), (&final_, ["Annual report.pdf", "Logo.svg", "Prices.xlsx"])] {
+            std::fs::create_dir_all(folder)?;
+            for name in names {
+                std::fs::write(folder.join(name), name)?;
+            }
+        }
+        self.go(drafts.clone()).await?;
+        on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+        self.go(final_.clone()).await?;
+        let tabs = |ui: SearchBar| ui.get_tabs().iter().map(|tab| if tab.pair.is_empty() { tab.name.to_string() } else { tab.pair.to_string() }).collect::<Vec<_>>();
+        let first = on_ui(self.ui, |ui| ui.get_tabs().iter().find(|tab| tab.name == "Drafts").unwrap().id).await?;
+        on_ui(self.ui, move |ui| ui.invoke_join_tab(first)).await?;
+        ui_wait(self.ui, "both folders", |ui| ui.get_split() && ui.get_first().rows.row_count() == 3 && ui.get_second().rows.row_count() == 3).await?;
+        let names = on_ui(self.ui, tabs).await?;
+        ensure(names.iter().any(|name| name == "Final  |  Drafts"), &format!("Tabs: {names:?}"))?;
+        self.pick("Cover.png").await?;
+        self.shot("split").await?;
+        on_ui(self.ui, |ui| ui.set_transfer_panel(true)).await?;
+        self.shot("file-tools").await?;
+        on_ui(self.ui, |ui| ui.set_organize_panel(true)).await?;
+        self.shot("file-tools-organize").await?;
+        on_ui(self.ui, |ui| ui.invoke_plan_organize(1, "txt".into())).await?;
+        ui_wait(self.ui, "the plan", |ui| ui.get_rename_plan().row_count() == 1).await?;
+        self.shot("file-tools-plan").await?;
+        on_ui(self.ui, |ui| ui.invoke_apply_rename(true)).await?;
+        until("the move", || final_.join("Notes.txt").exists() && !drafts.join("Notes.txt").exists()).await?;
+        on_ui(self.ui, |ui| {
+            ui.set_organize_panel(false);
+            ui.window().set_size(LogicalSize::new(700., 760.));
+        })
+        .await?;
+        self.shot("file-tools-narrow").await?;
+        on_ui(self.ui, |ui| {
+            ui.set_transfer_panel(false);
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+            ui.invoke_toggle_split();
+        })
+        .await?;
+        let names = on_ui(self.ui, tabs).await?;
+        ensure(names.iter().any(|name| name == "Final") && names.iter().any(|name| name == "Drafts"), &format!("Tabs after: {names:?}"))?;
+        // A right click on the open tab.
+        on_ui(self.ui, |ui| {
+            let (position, button) = (slint::LogicalPosition::new(78., 697.), PointerEventButton::Right);
+            for event in [WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button }, WindowEvent::PointerReleased { position, button }] {
+                let _ = ui.window().dispatch_event_with_result(event);
+            }
+        })
+        .await?;
+        self.shot("tab-menu").await?;
+        on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Escape)).await
+    }
+
+    async fn properties(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Client project");
+        for (name, bytes) in [("Photos/Terrace.jpg", 4_200_000), ("Photos/Garden.jpg", 3_100_000), ("Film/Walk through.mp4", 9_000_000), ("Contract.pdf", 640_000), ("Notes.txt", 5_200), ("Backup.zip", 2_400_000)] {
+            std::fs::create_dir_all(folder.join(name).parent().unwrap())?;
+            std::fs::write(folder.join(name), vec![7u8; bytes])?;
+        }
+        let file = folder.join("Contract.pdf");
+        std::fs::write(folder.join("Contract.pdf:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://files.example.com/contract.pdf\r\n")?;
+        self.go(folder.clone()).await?;
+        self.pick("Contract.pdf").await?;
+        on_ui(self.ui, |ui| command(&ui, "Properties")).await?;
+        let wait = |what: &'static str, ready: fn(&crate::PropertiesWindow) -> bool| ui_wait(self.ui, what, move |_| crate::properties::window().is_some_and(|window| ready(&window)));
+        wait("the file", |window| window.get_blocked() && window.get_about().row_count() >= 2).await?;
+        self.side_shot("properties-file").await?;
+        on_ui(self.ui, |_| {
+            let window = crate::properties::window().unwrap();
+            window.invoke_set_attribute(0, true);
+            window.invoke_unblock();
+        })
+        .await?;
+        ensure(std::fs::metadata(&file)?.permissions().readonly() && !folder.join("Contract.pdf:Zone.Identifier").exists(), "The attribute or the mark is wrong")?;
+        on_ui(self.ui, |_| crate::properties::window().unwrap().invoke_set_attribute(0, false)).await?;
+        for (page, name) in [(1, "details"), (2, "verify"), (3, "access")] {
+            on_ui(self.ui, move |_| {
+                let window = crate::properties::window().unwrap();
+                window.set_page(page);
+                window.invoke_show_page(page);
+            })
+            .await?;
+            wait("the page", |window| !window.get_loading()).await?;
+            if page == 2 {
+                on_ui(self.ui, |_| {
+                    let window = crate::properties::window().unwrap();
+                    window.set_expected(window.get_sums().row_data(0).unwrap().value);
+                    window.invoke_compare("".into());
+                })
+                .await?;
+                wait("the comparison", |window| window.get_match() == 1).await?;
+            }
+            self.side_shot(&format!("properties-{name}")).await?;
+        }
+        // The folder itself, an app of Windows, several items and a drive, in both themes.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let (all, several) = (folder.clone(), vec![file.clone(), folder.join("Photos"), folder.join("Backup.zip")]);
+        for (paths, page, dark, name) in [(vec![all], 0, true, "folder"), (vec![system.clone()], 1, false, "app"), (vec![system], 2, true, "signed"), (several, 0, false, "several"), (vec!["C:\\".into()], 0, true, "drive")] {
+            on_ui(self.ui, move |_| {
+                crate::properties::open(paths, dark, |_| {});
+                let window = crate::properties::window().unwrap();
+                window.set_page(page);
+                window.invoke_show_page(page);
+            })
+            .await?;
+            wait("the answer", |window| !window.get_counting() && !window.get_loading() && window.get_has_picture() | (window.get_kind() == 3)).await?;
+            self.side_shot(&format!("properties-{name}")).await?;
+        }
+        on_ui(self.ui, |_| crate::properties::window().unwrap().invoke_dismiss()).await
+    }
+
+    /// The question on the first start. The answer changes nothing in a test.
+    async fn welcome(&self) -> VelocityResult<()> {
+        on_ui(self.ui, |ui| {
+            ui.global::<WelcomeDesk>().set_open(true);
+            ui.global::<WelcomeDesk>().set_ready(true);
+        })
+        .await?;
+        self.shot("welcome").await?;
+        on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_choose_theme(1)).await?;
+        self.shot("welcome-light").await?;
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(560., 480.))).await?;
+        self.shot("welcome-narrow").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<SettingsDesk>().invoke_choose_theme(2);
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+            // Starting with Windows would be real.
+            ui.global::<WelcomeDesk>().set_ready(false);
+            ui.global::<WelcomeDesk>().invoke_answer(true);
+        })
+        .await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<WelcomeDesk>().get_done() && ui.global::<WelcomeDesk>().get_open()).await?, "Yes shows no result")?;
+        self.shot("welcome-done").await?;
+        on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Escape)).await?;
+        sleep(Duration::from_millis(60)).await;
+        ensure(!on_ui(self.ui, |ui| ui.global::<WelcomeDesk>().get_open()).await?, "Escape does not close the question")?;
+        on_ui(self.ui, |ui| {
+            ui.global::<WelcomeDesk>().set_done(false);
+            ui.global::<WelcomeDesk>().set_open(true);
+        })
+        .await?;
+        sleep(Duration::from_millis(60)).await;
+        on_ui(self.ui, |ui| press(&ui, slint::platform::Key::Escape)).await?;
+        sleep(Duration::from_millis(60)).await;
+        ensure(on_ui(self.ui, |ui| !ui.global::<WelcomeDesk>().get_open() && crate::options::welcomed()).await?, "Escape does not mean not now")
+    }
+
+    /// Clean up on a made-up PC.
+    async fn clean_up(&self) -> VelocityResult<()> {
+        let pc = std::fs::canonicalize(&self.root)?;
+        let pc = PathBuf::from(pc.to_string_lossy().trim_start_matches(r"\\?\")).join("PC");
+        let profile = pc.join(r"Users\Sam");
+        let (local, roaming) = (profile.join(r"AppData\Local"), profile.join(r"AppData\Roaming"));
+        let old = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+        let made = |path: PathBuf, bytes: usize| -> VelocityResult<PathBuf> {
+            use std::os::windows::fs::FileTimesExt;
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, vec![1u8; bytes])?;
+            std::fs::File::options().write(true).open(&path)?.set_times(std::fs::FileTimes::new().set_created(old).set_modified(old))?;
+            Ok(path)
+        };
+        let letter = made(profile.join(r"Documents\Letter.docx"), 40_000)?;
+        let temp = made(local.join(r"Temp\Installer\setup.cab"), 48_000_000)?;
+        made(local.join(r"Temp\log.tmp"), 900_000)?;
+        std::fs::write(local.join(r"Temp\today.tmp"), "new")?;
+        made(local.join(r"D3DSCache\a1\shader.bin"), 21_000_000)?;
+        let chrome = local.join(r"Google\Chrome\User Data\Default");
+        let sign_in = made(chrome.join("Login Data"), 10_000)?;
+        made(chrome.join("Preferences"), 10)?;
+        made(roaming.join(r"Spotify\prefs"), 10)?;
+        made(local.join(r"Spotify\Browser\Cache\f_1"), 17_000_000)?;
+        made(local.join(r"npm-cache\_cacache\content\aa"), 33_000_000)?;
+        made(local.join(r"pip\cache\http\b"), 6_000_000)?;
+        made(local.join(r"CrashDumps\app.dmp"), 12_000_000)?;
+        made(pc.join(r"Windows\Temp\old.log"), 3_000_000)?;
+        // Many small ones, so that the progress can be seen.
+        for index in 0..900 {
+            made(local.join(format!(r"Yarn\Cache\p{index}")), 4_000)?;
+        }
+        let places = crate::cleanup::Places {
+            low: profile.join(r"AppData\LocalLow"),
+            windows: pc.join("Windows"),
+            program_data: pc.join("ProgramData"),
+            system: vec![pc.join("Program Files")],
+            personal: vec![profile.join("Documents")],
+            recycle_bin: false,
+            local: local.clone(),
+            roaming,
+            profile,
+        };
+        let window = on_ui(self.ui, move |_| crate::cleanup::pretend(places).map(|window| window.as_weak())).await?.ok_or_else(|| failure("No window"))?;
+        let wait = |what: &'static str, ready: fn(&crate::CleanupWindow) -> bool| {
+            let window = window.clone();
+            ui_wait(self.ui, what, move |_| window.upgrade().is_some_and(|window| ready(&window)))
+        };
+        let act = |act: fn(&crate::CleanupWindow)| {
+            let window = window.clone();
+            on_ui(self.ui, move |_| act(&window.unwrap()))
+        };
+        wait("the look", |window| window.get_stage() == 1 && window.get_rows().row_count() > 6).await?;
+        ensure(temp.exists(), "The look removed something")?;
+        self.picture_of(&window, "clean-up").await?;
+        act(|window| {
+            let row = window.get_rows().iter().find(|row| row.title == "Leftovers of apps").unwrap();
+            window.invoke_expand(row.index);
+        })
+        .await?;
+        self.picture_of(&window, "clean-up-files").await?;
+        // Crash files are off at first. The other choice stays off.
+        act(|window| {
+            let rows = window.get_rows();
+            window.invoke_turn(rows.iter().find(|row| row.title == "pip").unwrap().index, false);
+            window.set_dark(false);
+            window.set_asking(true);
+        })
+        .await?;
+        self.picture_of(&window, "clean-up-question").await?;
+        act(|window| {
+            window.set_asking(false);
+            window.window().set_size(LogicalSize::new(470., 560.));
+        })
+        .await?;
+        self.picture_of(&window, "clean-up-narrow").await?;
+        act(|window| {
+            window.set_dark(true);
+            window.window().set_size(LogicalSize::new(640., 690.));
+            window.invoke_clean();
+        })
+        .await?;
+        wait("the clean-up", |window| window.get_stage() == 3).await?;
+        self.picture_of(&window, "clean-up-done").await?;
+        ensure(!temp.exists() && local.join(r"Temp\today.tmp").exists() && letter.exists() && sign_in.exists(), "The wrong files were removed")?;
+        ensure(local.join(r"pip\cache\http\b").exists() && local.join(r"CrashDumps\app.dmp").exists() && pc.join(r"Windows\Temp\old.log").exists(), "Something was cleaned that was off")?;
+        act(|window| window.invoke_look()).await?;
+        wait("the second look", |window| window.get_stage() == 1).await?;
+        self.picture_of(&window, "clean-up-again").await?;
+        act(|window| window.invoke_dismiss()).await
+    }
+
+    async fn picture_of(&self, window: &slint::Weak<crate::CleanupWindow>, name: &str) -> VelocityResult<()> {
+        sleep(Duration::from_millis(450)).await;
+        let (path, window) = (self.shots.join(format!("{name}.png")), window.clone());
+        on_ui(self.ui, move |_| {
+            let picture = window.upgrade().and_then(|window| window.window().take_snapshot().ok());
+            picture.is_some_and(|picture| image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok())
+        })
+        .await?
+        .then_some(())
+        .ok_or_else(|| failure(&format!("Could not capture {name}")))
+    }
+
+    /// A picture of the Properties window.
+    async fn side_shot(&self, name: &str) -> VelocityResult<()> {
+        sleep(Duration::from_millis(450)).await;
+        let path = self.shots.join(format!("{name}.png"));
+        on_ui(self.ui, move |_| {
+            let picture = crate::properties::window().and_then(|window| window.window().take_snapshot().ok());
+            picture.is_some_and(|picture| image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok())
+        })
+        .await?
+        .then_some(())
+        .ok_or_else(|| failure(&format!("Could not capture {name}")))
     }
 
     async fn toolbar(&self) -> VelocityResult<()> {
@@ -863,7 +1161,7 @@ impl Tour<'_> {
             })
         };
         for (name, x, y) in [
-            ("theme", 1021., 30.), ("shortcut", 1059., 30.), ("compact", 1125., 30.),
+            ("settings", 1040., 30.), ("compact", 1125., 30.),
             ("back", 256., 81.), ("forward-off", 292., 81.), ("up", 328., 81.), ("refresh", 364., 81.),
             ("filter", 1023., 81.), ("tabs", 1066., 81.), ("commands", 1108., 81.), ("workspaces", 1151., 81.),
             ("copy-off", 401., 119.), ("sort", 552., 119.),
@@ -1510,6 +1808,10 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(hints);
     stage!(icons);
     stage!(toolbar);
+    stage!(welcome);
+    stage!(clean_up);
+    stage!(panes);
+    stage!(properties);
     stage!(settings);
     stage!(archives);
     stage!(compressing);

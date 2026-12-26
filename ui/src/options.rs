@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Weak};
 
-use crate::{explorer_menu::registry::Key, folder_setup, workspace, SearchBar, SettingsDesk, Theme};
+use crate::{commands, explorer_menu::registry::Key, folder_setup, glass, workspace, SearchBar, SettingsDesk, Theme};
 
 /// The argument for a start that waits near the clock.
 pub(crate) const BACKGROUND: &str = "--background";
@@ -33,13 +33,31 @@ impl Look {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+/// What the text sizes in Settings stand for.
+const TEXT_SIZES: [f32; 4] = [1., 1.1, 1.25, 1.5];
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 struct Saved {
     /// Absent while config.toml decides.
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<Look>,
     windows_accent: bool,
+    glass: bool,
+    animations: bool,
+    /// A place in the list of text sizes.
+    text_size: usize,
+    /// Two fingers sideways on the touchpad go back and forward.
+    swipe: bool,
+    ask_before_deleting: bool,
+    /// The question about opening folders was answered.
+    welcomed: bool,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false }
+    }
 }
 
 fn read(path: &Path) -> Saved {
@@ -95,11 +113,27 @@ impl Desk {
     }
 
     fn paint(&self, problem: Option<&str>) {
-        let (look, accent) = (self.look(), self.saved.borrow().windows_accent);
+        let (look, dark, saved) = (self.look(), self.dark(), self.saved.borrow().clone());
+        let ready = glass::available();
         self.each(|ui| {
+            ui.set_dark(dark);
+            let theme = ui.global::<Theme>();
+            // The window passes it on a moment later, which is too late for the title bar.
+            theme.set_dark(dark);
+            theme.set_windows_accent(saved.windows_accent);
+            theme.set_animations(saved.animations);
+            theme.set_text_size(TEXT_SIZES[saved.text_size.min(TEXT_SIZES.len() - 1)]);
+            theme.set_glass(saved.glass && ready);
+            glass::dress(ui);
             let sheet = ui.global::<SettingsDesk>();
             sheet.set_theme(look as i32);
-            sheet.set_windows_accent(accent);
+            sheet.set_windows_accent(saved.windows_accent);
+            sheet.set_glass(saved.glass);
+            sheet.set_glass_ready(ready);
+            sheet.set_animations(saved.animations);
+            sheet.set_text_size(saved.text_size as i32);
+            sheet.set_swipe(saved.swipe);
+            sheet.set_ask_delete(saved.ask_before_deleting);
             if let Some(problem) = problem {
                 sheet.set_problem(problem.into());
             }
@@ -110,12 +144,64 @@ impl Desk {
         let result = self.path.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
         *self.saved.borrow_mut() = next;
         let problem = result.err().map(|error| format!("This works until Velocity closes, but could not be saved. {error}"));
-        let (dark, accent) = (self.dark(), self.saved.borrow().windows_accent);
-        self.each(|ui| {
-            ui.set_dark(dark);
-            ui.global::<Theme>().set_windows_accent(accent);
-        });
         self.paint(Some(&problem.unwrap_or_default()));
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Saved)) {
+        let mut next = self.saved.borrow().clone();
+        change(&mut next);
+        self.save(next);
+    }
+}
+
+/// The other windows look like the main one.
+pub(crate) fn mirror(source: &Theme, target: &Theme) {
+    target.set_dark(source.get_dark());
+    target.set_high_contrast(source.get_high_contrast());
+    target.set_windows_reduce_motion(source.get_windows_reduce_motion());
+    target.set_animations(source.get_animations());
+    target.set_windows_text_scale(source.get_windows_text_scale());
+    target.set_text_size(source.get_text_size());
+    target.set_system_canvas(source.get_system_canvas());
+    target.set_system_ink(source.get_system_ink());
+    target.set_system_highlight(source.get_system_highlight());
+    target.set_system_highlight_ink(source.get_system_highlight_ink());
+    target.set_windows_accent_on_dark(source.get_windows_accent_on_dark());
+    target.set_windows_accent_on_light(source.get_windows_accent_on_light());
+    target.set_windows_accent(source.get_windows_accent());
+    target.set_glass(source.get_glass());
+}
+
+/// Call after a window beside the main one was shown.
+pub(crate) fn dress<T: ComponentHandle>(window: &T)
+where
+    for<'a> Theme<'a>: slint::Global<'a, T>,
+{
+    if let Some(ui) = desk().and_then(|desk| desk.ui.upgrade()) {
+        mirror(&ui.global::<Theme>(), &window.global::<Theme>());
+    }
+    glass::dress(window);
+}
+
+/// Without a question, files still go to the Recycle Bin.
+pub(crate) fn asks_before_deleting() -> bool {
+    desk().is_none_or(|desk| desk.saved.borrow().ask_before_deleting)
+}
+
+pub(crate) fn welcomed() -> bool {
+    desk().is_none_or(|desk| desk.saved.borrow().welcomed)
+}
+
+pub(crate) fn set_welcomed() {
+    if let Some(desk) = desk() {
+        desk.change(|saved| saved.welcomed = true);
+    }
+}
+
+/// The graphics card turned out to support glass.
+pub(crate) fn repaint() {
+    if let Some(desk) = desk() {
+        desk.paint(None);
     }
 }
 
@@ -123,8 +209,6 @@ impl Desk {
 pub(crate) fn start(ui: &SearchBar, path: Option<PathBuf>, configured: &str) {
     let saved = path.as_deref().map(read).unwrap_or_default();
     let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), windows_dark: Cell::new(true) });
-    ui.set_dark(desk.dark());
-    ui.global::<Theme>().set_windows_accent(desk.saved.borrow().windows_accent);
     DESK.set(Some(desk.clone()));
     desk.paint(None);
 }
@@ -135,17 +219,7 @@ pub(crate) fn windows_changed(dark: bool) {
     if desk.windows_dark.replace(dark) == dark && desk.ui.upgrade().is_some_and(|ui| ui.get_dark() == desk.dark()) {
         return;
     }
-    let dark = desk.dark();
-    desk.each(|ui| ui.set_dark(dark));
-}
-
-/// The sun or moon button and the tray change this directly. That is a choice like the one in Settings.
-pub(crate) fn dark_changed(dark: bool) {
-    let Some(desk) = desk() else { return };
-    if dark != desk.dark() {
-        let next = Saved { theme: Some(if dark { Look::Dark } else { Look::Light }), ..desk.saved.borrow().clone() };
-        desk.save(next);
-    }
+    desk.paint(None);
 }
 
 pub(crate) fn wire(ui: &SearchBar) {
@@ -155,6 +229,7 @@ pub(crate) fn wire(ui: &SearchBar) {
     sheet.on_show(move || {
         let Some(ui) = weak.upgrade() else { return };
         crate::explorer_menu::refresh(&ui);
+        crate::default_explorer::refresh(&ui);
         paint_start(&ui, "");
         let sheet = ui.global::<SettingsDesk>();
         sheet.set_problem("".into());
@@ -162,14 +237,42 @@ pub(crate) fn wire(ui: &SearchBar) {
     });
     sheet.on_choose_theme(|theme| {
         let Some(desk) = desk() else { return };
-        let theme = [Look::System, Look::Light, Look::Dark].get(theme as usize).copied();
-        let next = Saved { theme, ..desk.saved.borrow().clone() };
-        desk.save(next);
+        desk.change(|saved| saved.theme = [Look::System, Look::Light, Look::Dark].get(theme as usize).copied());
     });
-    sheet.on_choose_accent(|windows_accent| {
+    sheet.on_choose_accent(|on| {
         let Some(desk) = desk() else { return };
-        let next = Saved { windows_accent, ..desk.saved.borrow().clone() };
-        desk.save(next);
+        desk.change(|saved| saved.windows_accent = on);
+    });
+    sheet.on_choose_text_size(|size| {
+        let Some(desk) = desk() else { return };
+        desk.change(|saved| saved.text_size = (size.max(0) as usize).min(TEXT_SIZES.len() - 1));
+    });
+    sheet.on_turn(|name, on| {
+        let Some(desk) = desk() else { return };
+        desk.change(|saved| match name.as_str() {
+            "glass" => saved.glass = on,
+            "animations" => saved.animations = on,
+            "swipe" => saved.swipe = on,
+            "ask-delete" => saved.ask_before_deleting = on,
+            _ => {}
+        });
+    });
+    let weak = ui.as_weak();
+    sheet.on_record_shortcut(move |key, control, alt, shift| {
+        let (Some(ui), Some(chord)) = (weak.upgrade(), commands::chord(&key, control, alt, shift)) else { return false };
+        // A letter alone is not a shortcut yet.
+        if !(control || alt || chord.starts_with("Shift+F")) {
+            return false;
+        }
+        ui.invoke_save_shortcut(chord.into());
+        true
+    });
+    let weak = ui.as_weak();
+    sheet.on_show_page(move |page| {
+        let Some(ui) = weak.upgrade() else { return };
+        let sheet = ui.global::<SettingsDesk>();
+        sheet.set_page(page);
+        sheet.invoke_show();
     });
     let weak = ui.as_weak();
     sheet.on_start_with_windows(move |on| {
@@ -184,6 +287,7 @@ pub(crate) fn wire(ui: &SearchBar) {
             }
         });
     });
+    crate::default_explorer::wire(ui);
     if let Some(desk) = desk() {
         desk.paint(None);
     }
@@ -312,9 +416,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("appearance.toml");
         assert!(read(&path).theme.is_none());
-        folder_setup::save(&path, &Saved { theme: Some(Look::Light), windows_accent: true }).unwrap();
+        folder_setup::save(&path, &Saved { theme: Some(Look::Light), windows_accent: true, swipe: false, ..Saved::default() }).unwrap();
         let saved = read(&path);
-        assert!(saved.theme == Some(Look::Light) && saved.windows_accent);
+        assert!(saved.theme == Some(Look::Light) && saved.windows_accent && !saved.swipe);
+        // Settings from before the newer switches keep their defaults.
+        std::fs::write(&path, "theme = \"dark\"\nwindows_accent = false").unwrap();
+        let older = read(&path);
+        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed);
         std::fs::write(&path, "theme = [").unwrap();
         assert!(read(&path).theme.is_none());
         assert_eq!([Look::named("system"), Look::named("light"), Look::named("dark")], [Look::System, Look::Light, Look::Dark]);

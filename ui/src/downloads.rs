@@ -128,6 +128,7 @@ pub(crate) fn show(dark: bool) {
         if let Some((ui, inbox, _)) = slot {
             ui.set_dark(dark);
             let _ = ui.show();
+            crate::options::dress(ui);
             inbox.paint(ui);
             inbox.scan(ui);
         }

@@ -19,6 +19,8 @@ export global BarDesk {
     // One of the items is a flexible space.
     in property <bool> spaced;
     in-out property <bool> open;
+    // Closing it leads back to Settings.
+    in-out property <bool> from-settings;
     in property <[BarItem]> unused;
     in property <string> message;
     callback run(string);

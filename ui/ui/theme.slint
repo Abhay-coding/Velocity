@@ -1,8 +1,12 @@
 export global Theme {
     in property <bool> dark: true;
     in property <bool> high-contrast;
-    in property <bool> reduce-motion;
-    in property <float> text-scale: 1;
+    in property <bool> windows-reduce-motion;
+    out property <bool> reduce-motion: windows-reduce-motion || !animations;
+    in property <float> windows-text-scale: 1;
+    // The size chosen in Settings, on top of the one in Windows.
+    in property <float> text-size: 1;
+    out property <float> text-scale: windows-text-scale * text-size;
     in property <color> system-canvas: black;
     in property <color> system-ink: white;
     in property <color> system-highlight: yellow;
@@ -10,21 +14,30 @@ export global Theme {
     in property <bool> windows-accent;
     in property <color> windows-accent-on-dark: #88bdf2;
     in property <color> windows-accent-on-light: #285b87;
+    // Windows blurs what is behind the window, and the colors below let some of it through.
+    in property <bool> glass;
+    out property <bool> frosted: glass && !high-contrast;
+    // Off keeps the interface still, as when Windows itself has animations off.
+    in property <bool> animations: true;
     // The two brand folds: lime marks focus and primary actions, violet marks selection.
     // Light mode uses violet for both because lime is unreadable on white.
-    out property <color> canvas: high-contrast ? system-canvas : dark ? #0b0c10 : #f4f4f8;
-    out property <color> surface: high-contrast ? system-canvas : dark ? #13141a : #ffffff;
+    out property <color> canvas: high-contrast ? system-canvas : frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? #0b0c10 : #f4f4f8;
+    // The canvas behind a whole window. The renderer clears with it as it is, so its color holds its opacity already.
+    out property <color> backdrop: frosted ? (dark ? #06070994 : #91919499) : canvas;
+    out property <color> surface: high-contrast ? system-canvas : frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? #13141a : #ffffff;
     out property <color> chrome: high-contrast ? system-canvas : dark ? #191b22 : #fafafd;
-    out property <color> control: high-contrast ? system-canvas : dark ? #191b22 : #ffffff;
-    out property <color> hover: high-contrast ? system-canvas : dark ? #20222b : #ececf3;
-    out property <color> pressed: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.28) : dark ? #383058 : #dcd3fb;
-    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : dark ? #28233f : #ebe6fd;
+    // A heading inside a panel. Menus and sheets stay solid, because they lie on other text.
+    out property <color> band: frosted ? (dark ? #ffffff0a : #ffffff66) : chrome;
+    out property <color> control: high-contrast ? system-canvas : frosted ? (dark ? #ffffff12 : #ffffff9e) : dark ? #191b22 : #ffffff;
+    out property <color> hover: high-contrast ? system-canvas : frosted ? (dark ? #ffffff17 : #1a1a3012) : dark ? #20222b : #ececf3;
+    out property <color> pressed: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.28) : frosted ? (dark ? #7a63d473 : #c0affa99) : dark ? #383058 : #dcd3fb;
+    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : frosted ? (dark ? #7a63d459 : #cfc2fc80) : dark ? #28233f : #ebe6fd;
     out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
-    out property <color> line: high-contrast ? system-ink : dark ? #3a3d49 : #c8c8d6;
-    out property <color> rim: high-contrast ? system-ink : dark ? #262933 : #dedee8;
-    out property <color> divider: high-contrast ? system-ink : dark ? #22242d : #e6e6ee;
+    out property <color> line: high-contrast ? system-ink : frosted ? (dark ? #ffffff3d : #1a1a3038) : dark ? #3a3d49 : #c8c8d6;
+    out property <color> rim: high-contrast ? system-ink : frosted ? (dark ? #ffffff1f : #1a1a3021) : dark ? #262933 : #dedee8;
+    out property <color> divider: high-contrast ? system-ink : frosted ? (dark ? #ffffff14 : #1a1a3017) : dark ? #22242d : #e6e6ee;
     out property <color> ink: high-contrast ? system-ink : dark ? #f4f5f7 : #14141c;
-    out property <color> muted: high-contrast ? system-ink : dark ? #a4a8b5 : #565868;
+    out property <color> muted: high-contrast ? system-ink : frosted ? (dark ? #bcc0cc : #454757) : dark ? #a4a8b5 : #565868;
     out property <color> icon: high-contrast ? system-ink : dark ? #b4b8c4 : #545666;
     out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #ceff45 : #5a3fd0;
     out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #deff80 : #4a31b4;
@@ -228,7 +241,7 @@ export component Button inherits Rectangle {
 
 export component VelocityWindow inherits Window {
     icon: @image-url("../assets/velocity.png");
-    background: Theme.canvas;
+    background: Theme.backdrop;
     @children
     HintLabel { room-x: root.width; room-y: root.height; }
 }

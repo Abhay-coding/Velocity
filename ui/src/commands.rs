@@ -66,13 +66,14 @@ pub(crate) enum Action {
     Toolbar,
     ExplorerMenu,
     Settings,
+    CleanUp,
     Properties,
     OpenWith,
     NewTextFile,
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 54] = [
+    pub(crate) const ALL: [Self; 55] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -124,6 +125,7 @@ impl Action {
         Self::Toolbar,
         Self::ExplorerMenu,
         Self::Settings,
+        Self::CleanUp,
         Self::Properties,
         Self::OpenWith,
         Self::NewTextFile,
@@ -182,6 +184,7 @@ impl Action {
             Self::Toolbar => "Customize toolbar",
             Self::ExplorerMenu => "File Explorer menu",
             Self::Settings => "Settings",
+            Self::CleanUp => "Clean up this PC",
             Self::Properties => "Properties",
             Self::OpenWith => "Open with another app",
             Self::NewTextFile => "New text file",
@@ -241,6 +244,7 @@ impl Action {
             Self::Filter => "filter",
             Self::Places => "places",
             Self::Toolbar | Self::ExplorerMenu | Self::Settings => "options",
+            Self::CleanUp => "clean",
             Self::Terminal | Self::PowerShell => "terminal",
             Self::Notepad | Self::CopyName | Self::NewTextFile => "text",
             Self::FindTab | Self::SearchTab | Self::Discovery => "search",
@@ -542,7 +546,7 @@ impl Context {
             Action::Tags => self.workspace && self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp => true,
             Action::Properties => self.files || self.local_folder,
             Action::OpenWith => self.files && !self.folder && (!self.workspace || self.editable_file),
             Action::NewTextFile => self.local_folder,
@@ -886,7 +890,7 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
     });
 }
 
-fn chord(text: &str, control: bool, alt: bool, shift: bool) -> Option<String> {
+pub(crate) fn chord(text: &str, control: bool, alt: bool, shift: bool) -> Option<String> {
     let mut parts = Vec::with_capacity(4);
     if control {
         parts.push("Ctrl".to_owned());
@@ -1120,6 +1124,10 @@ pub(crate) fn wire_search(
                 }
                 Target::Action(Action::ExplorerMenu) => {
                     ui.global::<crate::ExplorerMenu>().invoke_show();
+                    return;
+                }
+                Target::Action(Action::CleanUp) => {
+                    ui.global::<crate::SettingsDesk>().invoke_clean_up();
                     return;
                 }
                 Target::Action(Action::Settings) => {

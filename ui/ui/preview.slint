@@ -650,10 +650,11 @@ export component PreviewDivider inherits Rectangle {
     in property <bool> stacked;
     in property <length> extent;
     in property <length> default-extent;
+    in property <string> name: "Resize preview pane";
     // The final call lets the owner save the size.
     callback resize(length, bool);
     accessible-role: button;
-    accessible-label: "Resize preview pane";
+    accessible-label: name;
     accessible-description: "Drag or use arrow keys. Press Enter to reset the size.";
     accessible-action-default => { resize(default-extent, true); }
     forward-focus: keys;

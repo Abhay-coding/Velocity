@@ -78,6 +78,7 @@ pub(crate) fn sync(ui: &SearchBar) {
             }
         });
         if window.show().is_ok() {
+            crate::glass::dress(&window);
             place(&window, ui);
         }
         window.invoke_focus_keys();
@@ -85,17 +86,7 @@ pub(crate) fn sync(ui: &SearchBar) {
 }
 
 fn mirror_theme(ui: &SearchBar, window: &QuickLookWindow) {
-    let (source, target) = (ui.global::<Theme>(), window.global::<Theme>());
-    target.set_high_contrast(source.get_high_contrast());
-    target.set_reduce_motion(source.get_reduce_motion());
-    target.set_text_scale(source.get_text_scale());
-    target.set_system_canvas(source.get_system_canvas());
-    target.set_system_ink(source.get_system_ink());
-    target.set_system_highlight(source.get_system_highlight());
-    target.set_system_highlight_ink(source.get_system_highlight_ink());
-    target.set_windows_accent_on_dark(source.get_windows_accent_on_dark());
-    target.set_windows_accent_on_light(source.get_windows_accent_on_light());
-    target.set_windows_accent(source.get_windows_accent());
+    crate::options::mirror(&ui.global::<Theme>(), &window.global::<Theme>());
     window.set_dark(ui.get_dark());
 }
 
