@@ -119,7 +119,7 @@ Velocity can follow the theme and accent color of Windows. High contrast, larger
 ## The numbers
 
 <p align="center">
-  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0 files uploaded. 0.2 seconds to show a 24 megapixel photo. 0.8 seconds to list the first 48 files on a phone. 10 seconds to pack 330 MB as 7z, where 7-Zip took 39. 44 MB for the whole app.">
+  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0 files uploaded. 0.2 seconds to show a 24 megapixel photo. 0.8 seconds to list the first 48 files on a phone. 10 seconds to pack 330 MB as 7z, where 7-Zip took 39. 48 MB for the whole app.">
 </p>
 
 A blink of an eye takes a few hundred milliseconds. These are real measurements, in plain words:
