@@ -278,6 +278,32 @@ fn drives_know_their_disk_and_built_in_ones_stay() {
     assert!(volume(Path::new(r"\\server\share")).is_none());
 }
 
+/// Set VELOCITY_REAL_WINDOWS, and VELOCITY_EJECT_DRIVE to the letter of a USB drive. Nothing is written to it.
+#[test]
+#[ignore = "ejects a real USB drive"]
+fn a_real_drive_stays_while_it_is_used_and_leaves_after() {
+    let letter = std::env::var("VELOCITY_EJECT_DRIVE").unwrap();
+    let drive = PathBuf::from(format!("{}:\\", letter.trim_end_matches([':', '\\'])));
+    look();
+    assert!(ejectable(&drive), "not a USB drive");
+    let drives = together(&drive);
+    println!("{} drive letters leave together", drives.len());
+    let used = std::fs::OpenOptions::new().read(true).custom_flags(0x0200_0000).open(&drive).unwrap();
+    let started = std::time::Instant::now();
+    let refused = let_go(&drive, drives.clone());
+    println!("while used, after {:?}: {refused:?}", started.elapsed());
+    assert!(refused.is_err() && drive.exists());
+    drop(used);
+    let started = std::time::Instant::now();
+    let ejected = let_go(&drive, drives.clone());
+    println!("when free, after {:?}: {ejected:?}", started.elapsed());
+    ejected.unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(drives.iter().all(|drive| !drive.exists()));
+    look();
+    assert!(!ejectable(&drive));
+}
+
 #[test]
 fn connected_things_are_listed_once_and_changes_are_noticed() {
     let folder = tempfile::tempdir().unwrap();

@@ -245,6 +245,34 @@ mod tests {
         assert!(!can_run_as_admin(&shortcut(&text)) && !can_run_as_admin(&shortcut(folder.path())));
     }
 
+    /// Set VELOCITY_REAL_WINDOWS, and VELOCITY_ADMIN_ANSWER to yes or no, and give that answer when Windows asks.
+    #[test]
+    #[ignore = "asks for administrator rights"]
+    fn a_program_gets_administrator_rights_only_after_a_yes() {
+        let yes = std::env::var("VELOCITY_ADMIN_ANSWER").unwrap() == "yes";
+        let folder = tempfile::Builder::new().prefix("Velocity admin é test ").tempdir().unwrap();
+        let (script, result) = (folder.path().join("Velocity test.cmd"), folder.path().join("result.txt"));
+        // Only an administrator may run fltmc. The script changes nothing.
+        std::fs::write(&script, "@echo off\r\nfltmc >nul 2>&1 && (echo administrator>\"%~dp0result.txt\") || (echo ordinary>\"%~dp0result.txt\")\r\n").unwrap();
+        let shortcut = crate::file_jobs::create_shortcut(&script).unwrap().0;
+        assert!(can_run_as_admin(&shortcut));
+        let (send, told) = std::sync::mpsc::channel::<String>();
+        let started = std::time::Instant::now();
+        run_as_admin(shortcut, move |message| send.send(message).unwrap());
+        // The other end closes once Windows has its answer. A message is only sent for a failure.
+        let message = told.recv_timeout(std::time::Duration::from_secs(150));
+        println!("answered after {:?}: {message:?}", started.elapsed());
+        assert_eq!(message, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(if yes { 15 } else { 3 });
+        while !result.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let rights = std::fs::read_to_string(&result).ok();
+        println!("the script ran with: {rights:?}");
+        assert_eq!(rights.as_deref().map(str::trim), yes.then_some("administrator"));
+    }
+
     #[test]
     #[ignore = "opens windows of Windows itself for a moment"]
     fn windows_shows_properties_and_the_list_of_apps() {

@@ -244,6 +244,8 @@ fn watch_filtered(
                 Ok(())
             } else if ![WAIT_OBJECT_0, WAIT_TIMEOUT].contains(&waited) {
                 Err(io::Error::last_os_error())
+            } else if is_leaving(root) {
+                Err(io::Error::new(io::ErrorKind::NotFound, "the drive is being ejected"))
             } else if last_checked.elapsed() >= Duration::from_secs(1) {
                 last_checked = Instant::now();
                 open_directory(root)
@@ -354,6 +356,44 @@ mod tests {
         thread,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn a_leaving_drive_is_let_go_at_once() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("velocity-leaving-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        // Nobody else may have the folder open for this to work.
+        let alone = || {
+            let name = wide(root.as_os_str());
+            let handle = unsafe {
+                CreateFileW(name.as_ptr(), FILE_LIST_DIRECTORY, 0, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut())
+            };
+            let free = handle != INVALID_HANDLE_VALUE;
+            if free {
+                drop(Handle(handle));
+            }
+            free
+        };
+        let (send, receive) = mpsc::channel();
+        let watched = root.clone();
+        let watcher = thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            watch(&watched, &stop, &mut |notice| {
+                let _ = send.send(notice);
+            })
+        });
+        assert!(matches!(receive.recv_timeout(Duration::from_secs(3)).unwrap(), Notice::Registered));
+        let busy = !alone();
+        let_go_of(vec![root.clone()]);
+        thread::sleep(Duration::from_millis(400));
+        let free = alone();
+        let result = watcher.join().unwrap();
+        let refused = open_directory(&root).is_err();
+        let_go_of(vec![]);
+        let again = open_directory(&root).is_ok();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(busy && free && result.is_err() && refused && again, "{busy} {free} {result:?} {refused} {again}");
+    }
 
     #[test]
     fn oversized_notification_reports_overflow() {

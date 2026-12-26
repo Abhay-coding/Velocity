@@ -83,6 +83,8 @@ async fn the_next_start_shows_the_saved_list_and_then_the_truth() {
             place.write(&format!("Folder {folder}/Ärger {file}.txt"));
         }
     }
+    // Windows may list a new folder with a slightly older date until somebody has opened it.
+    start(&place, &[]).await;
     let (_, saved, _) = start(&place, &[]).await;
     assert_eq!((saved.len(), place.lists().len()), (150 * 13, 1));
 
