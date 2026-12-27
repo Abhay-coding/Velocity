@@ -396,22 +396,31 @@ fn copy_entry(
     target: &Path,
     place: &Path,
     control: &TransferControl<'_>,
-    manifest: &mut Manifest,
+    mut manifest: Option<&mut Manifest>,
     depth: usize,
+    pinned: Option<&mut File>,
 ) -> Result<()> {
     control.check()?;
     ensure!(depth < 128, "The folder tree exceeds 128 levels");
-    let mut file = open_entry(source, FILE_SHARE_READ, false)?;
+    let mut opened;
+    let file = match pinned {
+        Some(file) => file,
+        None => {
+            opened = open_entry(source, FILE_SHARE_READ, false)?;
+            &mut opened
+        }
+    };
     let metadata = file.metadata()?;
-    manifest.push((source.to_owned(), Identity::read(&file)?));
+    if let Some(manifest) = manifest.as_mut() {
+        manifest.push((source.to_owned(), Identity::read(file)?));
+    }
     if metadata.is_dir() {
-        drop(file);
         fs::create_dir(target)?;
         let inside = place.join(source.file_name().unwrap_or_default());
         for entry in fs::read_dir(source)? {
             let entry = entry?;
             let copy = target.join(entry.file_name());
-            if let Err(error) = copy_entry(&entry.path(), &copy, &inside, control, manifest, depth + 1) {
+            if let Err(error) = copy_entry(&entry.path(), &copy, &inside, control, manifest.as_deref_mut(), depth + 1, None) {
                 if control.problems.is_none() || !control.ready() || drive_lost(&error) {
                     return Err(error);
                 }
@@ -442,7 +451,7 @@ fn copy_entry(
     }
     copying.reached(metadata.len());
     if control.verify {
-        if let Err(error) = verify_copy(&mut file, target, metadata.len(), control) {
+        if let Err(error) = verify_copy(file, target, metadata.len(), control) {
             let _ = fs::remove_file(target);
             return Err(error);
         }
@@ -460,7 +469,8 @@ fn verify_copy(file: &mut File, target: &Path, mut remaining: u64, control: &Tra
         copied.metadata()?.len() == remaining,
         "Destination length differs from source"
     );
-    let (mut original_bytes, mut copied_bytes) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
+    let chunk = remaining.min(256 * 1024) as usize;
+    let (mut original_bytes, mut copied_bytes) = (vec![0; chunk], vec![0; chunk]);
     while remaining > 0 {
         control.check()?;
         let length = remaining.min(original_bytes.len() as u64) as usize;
@@ -620,7 +630,7 @@ pub(crate) fn transfer_with_options(
     let source_parent = source.parent().context("Source has no parent folder")?;
     let _source_chain = pin_folders(source_parent)?;
     let destination_chain = pin_folders(folder)?;
-    let source_handle = open_entry(source, FILE_SHARE_READ, transfer == Transfer::Move)?;
+    let mut source_handle = open_entry(source, FILE_SHARE_READ, transfer == Transfer::Move)?;
     let fingerprint = Identity::read(&source_handle)?;
     ensure!(
         control
@@ -685,7 +695,7 @@ pub(crate) fn transfer_with_options(
                 None => tempfile::Builder::new().prefix(".velocity-copy-").tempdir_in(folder)?,
             };
             let item = staging.path().join("item");
-            copy_entry(source, &item, folder, control, &mut Manifest::new(), 0)?;
+            copy_entry(source, &item, folder, control, None, 0, Some(&mut source_handle))?;
             control.check()?;
             let output_identity = file_identity(&item)?;
             make_room()?;
@@ -712,7 +722,7 @@ pub(crate) fn transfer_with_options(
                     .tempdir_in(folder)?;
                 let item = staged.path().join("item");
                 let mut manifest = Manifest::new();
-                copy_entry(source, &item, folder, &verify, &mut manifest, 0)?;
+                copy_entry(source, &item, folder, &verify, Some(&mut manifest), 0, None)?;
                 control.check()?;
                 ensure!(
                     manifest.iter().all(|(path, identity)| {
@@ -1326,6 +1336,26 @@ mod tests {
         fs::write(folder.join("inside.txt"), b"inside").unwrap();
         recycle_verified(&folder, None, &AtomicBool::new(false)).unwrap();
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn checked_copy_preserves_empty_and_multibuffer_files() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        fs::create_dir_all(source.join("inside")).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(source.join("empty.txt"), []).unwrap();
+        let bytes = vec![0x5a; 256 * 1024 + 23];
+        fs::write(source.join("inside/data.bin"), &bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Progress::default();
+        let control = TransferControl { verify: true, progress: Some(&progress), ..TransferControl::new(&cancel) };
+        transfer_with_options(&source, &destination, Transfer::Copy, Conflict::Skip, &control).unwrap().unwrap();
+        assert!(fs::read(destination.join("source/empty.txt")).unwrap().is_empty());
+        assert_eq!(fs::read(destination.join("source/inside/data.bin")).unwrap(), bytes);
+        assert_eq!(progress.checked.load(Ordering::Relaxed), bytes.len() as u64);
+        assert_eq!(progress.files.load(Ordering::Relaxed), 2);
     }
 
     #[test]

@@ -457,7 +457,9 @@ impl Output {
             return Ok(());
         };
         let size = source.metadata()?.len();
-        self.pour(name, Some(size), modified, &mut source, &mut vec![0; 256 * 1024])?;
+        // A one-byte buffer still detects unexpected data in an empty member.
+        let chunk = size.clamp(1, 256 * 1024) as usize;
+        self.pour(name, Some(size), modified, &mut source, &mut vec![0; chunk])?;
         Ok(())
     }
 

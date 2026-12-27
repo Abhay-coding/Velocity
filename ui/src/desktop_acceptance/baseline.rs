@@ -161,8 +161,12 @@ impl Bench<'_> {
         .take(MIB / 8)
         .flatten()
         .collect();
-        for (kind, files, size) in [("512MiB-file", 1, 512 * MIB), ("2000-files-of-16KiB", 2000, 16 << 10)] {
-            for round in 0..self.rounds.min(3) {
+        let mut cases = vec![("512MiB-file", 1, 512 * MIB, self.rounds.min(3)), ("2000-files-of-16KiB", 2000, 16 << 10, self.rounds.min(3))];
+        if std::env::var_os("VELOCITY_TRANSFER_EXTENDED").is_some() {
+            cases.extend([("3000-files-of-16KiB", 3000, 16 << 10, 1), ("10000-files-of-16KiB", 10000, 16 << 10, 1)]);
+        }
+        for (kind, files, size, rounds) in cases {
+            for round in 0..rounds {
                 let place = |name: &str| work.join(format!("{kind}-{round}-{name}"));
                 let source = place("source");
                 fs::create_dir_all(&source)?;
@@ -177,6 +181,16 @@ impl Bench<'_> {
                 record(&format!("copy-{kind}"), copy.0, copy.1);
                 let moved = self.transfer(&place("copy"), &place("moved"), true).await?;
                 record(&format!("move-same-drive-{kind}"), moved.0, moved.1);
+                // Compare bytes outside the timings with the deterministic fixture.
+                let mut checked = vec![0; size.min(MIB)];
+                for entry in fs::read_dir(place("moved"))? {
+                    use std::io::Read;
+                    let mut file = fs::File::open(entry?.path())?;
+                    for _ in 0..size.div_ceil(MIB) {
+                        file.read_exact(&mut checked)?;
+                        check(checked == block[..checked.len()], "The staged copy did not match its source")?;
+                    }
+                }
                 if let Some(other) = other {
                     let away = other.join(format!("{kind}-{round}"));
                     let moved = self.transfer(&source, &away, true).await?;
