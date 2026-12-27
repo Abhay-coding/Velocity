@@ -389,7 +389,7 @@ impl Browser {
         desk.on_archive_locked(move |lead| {
             if let (Some(ui), Some(here)) = (weak.upgrade(), this.archive_here()) {
                 ui.set_quick_files(false);
-                this.dock.cancel();
+                this.dock.cancel(Some(&ui), &this.services.runtime);
                 this.ask_unlock(&ui, here.key, lead.into(), After::Look);
             }
         });

@@ -265,6 +265,144 @@ impl Bench<'_> {
         Ok(())
     }
 
+    async fn preview_stress(&self, fixture: &Path, work: &Path) -> VelocityResult<()> {
+        use slint::platform::{Key, WindowEvent};
+
+        let sources = fixture.join("samples");
+        let folder = work.join("preview-stress");
+        fs::create_dir(&folder)?;
+        for name in ["Many pages.pdf", "Photo small.png", "Photo 24MP.jpg", "Slides.pptx", "Letter.docx", "Readings.xlsx", "Notes.txt"] {
+            fs::copy(sources.join(name), folder.join(name))?;
+        }
+        fs::write(folder.join("unsupported.exe"), b"MZ\0\0")?;
+        let video = std::env::var_os("VELOCITY_PREVIEW_VIDEO");
+        if let Some(video) = &video {
+            fs::copy(video, folder.join("Video.mp4"))?;
+            // One second of PCM silence to exercise the metadata and player path.
+            let mut wave = b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x80\x3e\0\0".to_vec();
+            wave.resize(16044, 0);
+            fs::write(folder.join("Silence.wav"), wave)?;
+        }
+        let rows = fs::read_dir(&folder)?.count();
+        self.open(&folder, rows).await?;
+        on_ui(self.ui, |ui| {
+            if !ui.get_preview_shown() { ui.invoke_toggle_preview(); }
+            ui.invoke_focus_list();
+        }).await?;
+        let press = |window: &slint::Window, key: slint::SharedString| {
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key });
+        };
+        for _ in 0..10 {
+            on_ui(self.ui, move |ui| {
+                for i in 0..100 {
+                    let arrow = if i % 10 < 5 { Key::DownArrow } else { Key::UpArrow };
+                    press(ui.window(), arrow.into());
+                }
+            }).await?;
+            choose(self.ui, "Photo small.png").await?;
+            sleep(Duration::from_millis(60)).await;
+            check(on_ui(self.ui, |ui| ui.get_preview_name() == "Photo small.png"
+                && ui.get_preview_data().kind == PreviewKind::Picture).await?, "An obsolete preview replaced the selected image")?;
+        }
+        for round in 0..10 {
+            choose(self.ui, "Many pages.pdf").await?;
+            on_ui(self.ui, |ui| ui.invoke_show_quick_look(true)).await?;
+            ui_wait(self.ui, "Quick Look document ready", |ui| ui.get_quick_ready()
+                && crate::quick_look::window().is_some_and(|window| window.window().is_visible())).await?;
+            let started = Instant::now();
+            on_ui(self.ui, move |_| {
+                if let Some(window) = crate::quick_look::window() {
+                    press(window.window(), Key::PageDown.into());
+                }
+            }).await?;
+            self.until("Quick Look changed page", started, |_| {
+                crate::quick_look::window().is_some_and(|window| window.get_page() > 0)
+            }).await?;
+            record("preview-navigation", started.elapsed(), Duration::ZERO);
+            sleep(Duration::from_millis(250)).await;
+            let page = on_ui(self.ui, move |_| {
+                let window = crate::quick_look::window().unwrap();
+                let page = window.get_page();
+                window.window().set_size(LogicalSize::new(if round % 2 == 0 { 660. } else { 800. }, 700.));
+                page
+            }).await?;
+            sleep(Duration::from_millis(150)).await;
+            check(on_ui(self.ui, move |_| crate::quick_look::window().is_some_and(|window| window.get_page() == page)).await?,
+                "Resizing Quick Look changed the active page")?;
+            on_ui(self.ui, |ui| ui.invoke_show_quick_look(false)).await?;
+            ui_wait(self.ui, "Quick Look closed", |_| crate::quick_look::window().is_none_or(|window| !window.window().is_visible())).await?;
+        }
+        choose(self.ui, "unsupported.exe").await?;
+        check(on_ui(self.ui, |ui| ui.get_preview_data().kind == PreviewKind::Metadata).await?,
+            "An unsupported file should show only details")?;
+        on_ui(self.ui, |ui| {
+            let rows = ui.get_first().rows;
+            if let Some(row) = rows.iter().position(|row| row.name == "Photo 24MP.jpg") {
+                ui.invoke_pick_row(row as i32, false, false);
+            }
+            ui.invoke_toggle_preview();
+        }).await?;
+        fs::remove_file(folder.join("Photo 24MP.jpg"))?;
+        self.open(&folder, rows - 1).await?;
+        on_ui(self.ui, |ui| {
+            if !ui.get_preview_shown() { ui.invoke_toggle_preview(); }
+        }).await?;
+        choose(self.ui, "Notes.txt").await?;
+        check(on_ui(self.ui, |ui| ui.get_preview_data().kind == PreviewKind::Text).await?,
+            "Preview stopped working after closing during loading")?;
+        if std::env::var_os("VELOCITY_PREVIEW_OFFICE").is_some() {
+            on_ui(self.ui, |ui| ui.global::<PreviewHost>().set_office(true)).await?;
+            for name in ["Slides.pptx", "Letter.docx", "Readings.xlsx"] {
+                choose(self.ui, name).await?;
+                let (native, built_in) = on_ui(self.ui, |ui| {
+                    let view = ui.get_preview_data();
+                    (!view.native_path.is_empty(), view.kind)
+                }).await?;
+                let status = if native {
+                    self.until("Office handler or fallback", Instant::now(), |ui| {
+                        let host = ui.global::<PreviewHost>();
+                        host.get_office_ready() || host.get_office_failed()
+                    }).await?;
+                    if on_ui(self.ui, |ui| ui.global::<PreviewHost>().get_office_ready()).await? {
+                        "ready"
+                    } else {
+                        "fallback"
+                    }
+                } else {
+                    "unavailable"
+                };
+                check(!matches!(built_in, PreviewKind::Empty | PreviewKind::Metadata),
+                    &format!("No built-in fallback for {name}"))?;
+                println!("preview Office {name}: {status}, built-in {built_in:?}");
+            }
+            on_ui(self.ui, |ui| ui.global::<PreviewHost>().set_office(false)).await?;
+        }
+        if video.is_some() {
+            for name in ["Silence.wav", "Video.mp4"] {
+                let elapsed = choose(self.ui, name).await?;
+                check(on_ui(self.ui, |ui| {
+                    let view = ui.get_preview_data();
+                    view.kind == PreviewKind::Media && !view.media_path.is_empty()
+                }).await?, &format!("No media preview for {name}"))?;
+                record(&format!("preview-media-{}", name), elapsed, Duration::ZERO);
+            }
+        }
+        on_ui(self.ui, |ui| {
+            while ui.get_tabs().row_count() > 0 {
+                let count = ui.get_tabs().row_count();
+                ui.invoke_close_tab(ui.get_active_tab());
+                if ui.get_tabs().row_count() >= count { break; }
+            }
+        }).await?;
+        ui_wait(self.ui, "the last tab released its preview", |ui| ui.get_tabs().row_count() == 0
+            && ui.get_preview_data().kind == PreviewKind::Empty && ui.get_preview_name().is_empty()).await?;
+        // Let the external sampler observe the app after the helper jobs close.
+        sleep(Duration::from_secs(5)).await;
+        println!("preview stress finished");
+        Ok(())
+    }
+
     /// How long the window takes to answer while nothing happens.
     async fn answers(&self) -> VelocityResult<()> {
         for _ in 0..200 {
@@ -296,6 +434,9 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, fixture: &Path) -> VelocityResu
     sleep(Duration::from_secs(1)).await;
     if only.split(',').any(|name| name == "endurance") {
         bench.endurance(fixture, &work).await?;
+    }
+    if only.split(',').any(|name| name == "preview-stress") {
+        bench.preview_stress(fixture, &work).await?;
     }
     if wanted("answers") {
         bench.answers().await?;

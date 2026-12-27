@@ -4,7 +4,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
 };
 
 use slint::ComponentHandle;
@@ -22,13 +21,27 @@ pub(super) struct Dock {
     max_bytes: u64,
     manual: Arc<AtomicBool>,
     slots: Arc<Semaphore>,
-    active: Arc<Mutex<Option<(PathBuf, Arc<AtomicBool>)>>>,
+    active: Arc<Mutex<Option<Active>>>,
     /// The unpacked file on screen. A video or a long document reads it while it is shown.
     held: Arc<Mutex<Option<Arc<Held>>>>,
 }
 
+struct Active {
+    path: PathBuf,
+    quick: bool,
+    cancelled: Arc<AtomicBool>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.task.abort();
+    }
+}
+
 enum Shown {
-    Loaded(crate::preview::Loaded),
+    Loaded(crate::preview::Loaded, Option<Arc<Held>>),
     Note(String),
     Locked(String),
 }
@@ -44,9 +57,19 @@ impl Dock {
         }
     }
 
-    pub fn cancel(&self) {
-        if let Some((_, token)) = self.active.lock().unwrap().take() {
-            token.store(true, Ordering::Release);
+    pub fn cancel(&self, ui: Option<&WorkspaceWindow>, runtime: &Handle) {
+        self.active.lock().unwrap().take();
+        if let Some(ui) = ui {
+            ui.set_preview_data(PreviewView::default());
+            ui.set_preview_name("".into());
+            ui.set_preview_ready(false);
+        }
+        self.drop_held(runtime);
+    }
+
+    fn drop_held(&self, runtime: &Handle) {
+        if let Some(held) = self.held.lock().unwrap().take() {
+            runtime.spawn_blocking(move || drop(held));
         }
     }
 
@@ -69,13 +92,20 @@ impl Dock {
             (quick || ui.get_preview_shown()).then(|| (entry.path.clone(), entry.row.name.clone(), outer, entry.row.folder))
         });
         let mut active = self.active.lock().unwrap();
-        if active.as_ref().map(|(path, _)| path) == target.as_ref().map(|(path, ..)| path) {
+        // A local file uses the same decoded content in the panel and in Quick Look.
+        // Only an archive or phone transfer has a different limit in Quick Look.
+        let quick = ui.get_quick_files();
+        let quick_source = target.as_ref().is_some_and(|(path, _, outer, _)| {
+            quick && (outer.is_some() || crate::phones::is_phone(path))
+        });
+        if active.as_ref().map(|request| (&request.path, request.quick))
+            == target.as_ref().map(|(path, ..)| (path, quick_source))
+        {
             return;
         }
-        if let Some((_, token)) = active.take() {
-            token.store(true, Ordering::Release);
-        }
+        active.take();
         ui.set_preview_data(PreviewView::default());
+        self.drop_held(runtime);
         ui.set_preview_ready(false);
         ui.set_preview_name(
             target
@@ -95,11 +125,10 @@ impl Dock {
             return;
         };
         let token = Arc::new(AtomicBool::new(false));
-        *active = Some((path.clone(), token.clone()));
         let (weak, slots, limit) = (ui.as_weak(), self.slots.clone(), self.max_bytes);
-        let (kept, quick) = (self.held.clone(), ui.get_quick_files());
-        runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(35)).await;
+        let (kept, selected, cancelled) = (self.held.clone(), path.clone(), token.clone());
+        let task = runtime.spawn(async move {
+            let token = cancelled;
             let Ok(slot) = slots.acquire_owned().await else {
                 return;
             };
@@ -118,13 +147,12 @@ impl Dock {
                     return match crate::phones::hold(&path, &switches, most) {
                         Ok(held) => {
                             let loaded = crate::preview::load(&held.path, limit, &cancelled)?;
-                            *kept.lock().unwrap() = Some(held);
-                            Some(Shown::Loaded(loaded))
+                            Some(Shown::Loaded(loaded, Some(held)))
                         }
                         Err(error) => Some(Shown::Note(super::phones::trouble(&error))),
                     };
                 }
-                let Some(outer) = outer else { return crate::preview::load(&path, limit, &cancelled).map(Shown::Loaded) };
+                let Some(outer) = outer else { return crate::preview::load(&path, limit, &cancelled).map(|loaded| Shown::Loaded(loaded, None)) };
                 let switches = Switches { cancel: cancelled.clone(), ..Switches::default() };
                 match archive::visit(&outer, &path, &switches) {
                     Ok((spot, node)) if spot.opened.nodes[node].folder => {
@@ -137,8 +165,7 @@ impl Dock {
                 match archive::fetch(&outer, &path, &switches, most) {
                     Ok((_, _, held)) => {
                         let loaded = crate::preview::load(&held.path, limit, &cancelled)?;
-                        *kept.lock().unwrap() = Some(held);
-                        Some(Shown::Loaded(loaded))
+                        Some(Shown::Loaded(loaded, Some(held)))
                     }
                     Err(error) => Some(archive::locked(&error).map_or_else(|| Shown::Note(error.to_string()), Shown::Locked)),
                 }
@@ -149,7 +176,10 @@ impl Dock {
                 if !token.load(Ordering::Acquire) && (ui.get_preview_shown() || ui.get_quick_files()) {
                     let note = |status: String| PreviewView { kind: PreviewKind::Metadata, status: status.into(), ..PreviewView::default() };
                     ui.set_preview_data(match loaded {
-                        Shown::Loaded(loaded) => loaded.view(),
+                        Shown::Loaded(loaded, held) => {
+                            *kept.lock().unwrap() = held;
+                            loaded.view()
+                        }
                         Shown::Note(status) => note(status),
                         Shown::Locked(lead) => {
                             if quick {
@@ -161,6 +191,7 @@ impl Dock {
                     ui.set_preview_ready(true);
                 }
             });
-        });
+        }).abort_handle();
+        *active = Some(Active { path: selected, quick: quick_source, cancelled: token, task });
     }
 }

@@ -447,18 +447,18 @@ pub(crate) fn connect(
 ) -> Rc<PaintTiming> {
     let (send, mut receive) = watch::channel::<Option<Arc<Request>>>(None);
     let window = ui.as_weak();
+    // The displayed document or media may still read the unpacked file.
+    let kept = Arc::new(std::sync::Mutex::new(None));
+    let displayed = kept.clone();
     runtime.spawn(async move {
         let mut jobs = JoinSet::new();
-        // A document or a video is read again while it is shown.
-        let kept = Arc::new(std::sync::Mutex::new(None));
         while receive.changed().await.is_ok() {
             while jobs.try_join_next().is_some() {}
             // Keep a slot available for the next selection while an old decoder finishes.
             if jobs.len() >= 2 {
                 let _ = jobs.join_next().await;
             }
-            // Keep just the latest selection while keys are repeating.
-            tokio::time::sleep(Duration::from_millis(35)).await;
+            // Read the latest request after a slot becomes free.
             let request = receive.borrow_and_update().clone();
             let Some(request) = request else { continue };
             if request.cancelled.load(Ordering::Acquire) {
@@ -467,15 +467,11 @@ pub(crate) fn connect(
             let (window, kept) = (window.clone(), kept.clone());
             jobs.spawn_blocking(move || {
                 let limit = max_size_mb * 1024 * 1024;
-                let loaded = match &request.archive {
-                    None => load(&request.path, limit, &request.cancelled),
+                let (loaded, taken) = match &request.archive {
+                    None => (load(&request.path, limit, &request.cancelled), None),
                     Some(archive) => match archived(archive, &request, limit) {
-                        Ok(taken) => {
-                            let loaded = load(&taken.path, limit, &request.cancelled);
-                            *kept.lock().unwrap() = Some(taken);
-                            loaded
-                        }
-                        Err(message) => Some(Loaded::details(message, None)),
+                        Ok(taken) => (load(&taken.path, limit, &request.cancelled), Some(taken)),
+                        Err(message) => (Some(Loaded::details(message, None)), None),
                     },
                 };
                 let Some(loaded) = loaded else { return };
@@ -485,9 +481,9 @@ pub(crate) fn connect(
                     {
                         return;
                     }
+                    *kept.lock().unwrap() = taken;
                     ui.set_preview_view(loaded.view());
                     ui.set_preview_response_path(request.label.as_str().into());
-                    crate::quick_look::sync(&ui);
                 });
             });
         }
@@ -506,6 +502,7 @@ pub(crate) fn connect(
     let active = RefCell::new(None::<Arc<AtomicBool>>);
     let resolve = Rc::new(resolve);
     let weak = ui.as_weak();
+    let workers = runtime.handle().clone();
     ui.on_preview_requested(move |label| {
         let Some(ui) = weak.upgrade() else { return };
         let mut pending = selection.0.borrow_mut();
@@ -524,7 +521,9 @@ pub(crate) fn connect(
         }
         ui.set_preview_response_path("".into());
         ui.set_preview_view(PreviewView::default());
-        crate::quick_look::sync(&ui);
+        if let Some(taken) = displayed.lock().unwrap().take() {
+            workers.spawn_blocking(move || drop(taken));
+        }
         send.send_replace(None);
         if label.is_empty() {
             return;
@@ -617,7 +616,7 @@ pub(crate) fn has_thumbnail(path: &Path) -> bool {
         || matches!(extension.as_str(), "gif" | "tif" | "tiff" | "ico" | "heic" | "heif" | "avif")
 }
 
-/// Thumbnails skip the shared cache, so a folder of photos cannot push out open documents.
+/// Thumbnails can reuse decoded previews, but never add to the shared store.
 pub(crate) fn load_thumbnail(path: &Path, max_bytes: u64, edge: u32, cancelled: &AtomicBool) -> Option<RgbaImage> {
     if let Some(stored) = shell_picture::stored(path, edge) {
         return Some(stored);
@@ -717,10 +716,8 @@ fn read_preview(path: &Path, max_bytes: u64, cancelled: &AtomicBool, keep: bool)
     }
     // Another process can change the file while it is read. The key is checked again before keeping it.
     let key = cache::FileKey::new(path, &metadata);
-    if keep {
-        if let Some(loaded) = cache::file(&key) {
-            return Ok(loaded);
-        }
+    if let Some(loaded) = cache::file(&key) {
+        return Ok(loaded);
     }
     let extension = extension(path);
     let (content, facts) = read_content(path, &extension, &key, &metadata, max_bytes, cancelled)?;

@@ -12,6 +12,8 @@ param(
     [ValidateRange(1, 100)][int]$Rounds = 5,
     [ValidateRange(5, 100)][int]$TypingTrials = 100,
     [switch]$Endurance,
+    [switch]$PreviewStress,
+    [switch]$SoftwareRenderer,
     [switch]$Build
 )
 
@@ -126,7 +128,7 @@ try {
             $now
         }
         if ('app' -in $Parts) {
-            & (Join-Path $PSScriptRoot 'measure-app.ps1') -Executable $Executable -Fixture $fixture -Report (Join-Path $results "app-$count.json") -WorkFolder $data
+            & (Join-Path $PSScriptRoot 'measure-app.ps1') -Executable $Executable -Fixture $fixture -Report (Join-Path $results "app-$count.json") -WorkFolder $data -SoftwareRenderer:$SoftwareRenderer
         }
 
         $corpus = Join-Path $data "corpus-$count"
@@ -171,20 +173,27 @@ try {
         if ('desktop' -in $Parts) {
             $binary = Join-Path $stage 'velocity-acceptance.exe'
             Copy-Item -LiteralPath $acceptance -Destination $binary
-            [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]@(
-                '[search]', ('roots = ' + (ConvertTo-Json -InputObject @($fixture) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"'))
+            $config = @('[search]', ('roots = ' + (ConvertTo-Json -InputObject @($fixture) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
+            if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
+            [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
             # The question of a first start would cover the window.
             [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`n")
             $env:VELOCITY_BASELINE = $fixture
             $env:VELOCITY_BASELINE_WORK = Join-Path $stage 'work'
             $env:VELOCITY_BASELINE_ROUNDS = "$Rounds"
-            if ($Endurance) { $env:VELOCITY_BASELINE_ONLY = "endurance" }
+            if ($Endurance -or $PreviewStress) {
+                $env:VELOCITY_BASELINE_ONLY = (@(if ($Endurance) { "endurance" }; if ($PreviewStress) { "preview-stress" }) -join ",")
+            }
             if ($OtherDrive) {
                 $away = Join-Path $OtherDrive ('velocity-baseline-' + [guid]::NewGuid().ToString('N'))
                 $env:VELOCITY_BASELINE_OTHER_DRIVE = [IO.Directory]::CreateDirectory($away).FullName
             }
             $env:RUST_LOG = 'warn'
-            $env:SLINT_BACKEND = 'winit-femtovg'
+            if ($SoftwareRenderer) {
+                [Environment]::SetEnvironmentVariable('SLINT_BACKEND', $null)
+            } else {
+                $env:SLINT_BACKEND = 'winit-femtovg'
+            }
             $lines = Invoke-Checked $binary @('--browse', (Join-Path $fixture 'samples')) "desktop-$count.txt"
             if (@($lines)[-1] -ne 'baseline finished') { throw "The desktop run stopped early. $(@($lines)[-1])" }
             $times = [ordered]@{}; $waits = @{}

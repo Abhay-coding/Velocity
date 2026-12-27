@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     io,
     path::{Path, PathBuf},
@@ -182,10 +182,20 @@ impl Browser {
         };
         crate::preview::connect_viewer(ui, |ui| ui.global::<crate::PreviewHost>());
         let weak = ui.as_weak();
+        let queued = Rc::new(Cell::new(false));
         ui.on_quick_changed(move || {
-            if let Some(ui) = weak.upgrade() {
-                crate::quick_look::sync(&ui);
+            if queued.replace(true) {
+                return;
             }
+            // Property evaluation can happen while Windows is building the
+            // accessibility tree. Showing a window there reenters AccessKit.
+            let (weak, queued) = (weak.clone(), queued.clone());
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                queued.set(false);
+                if let Some(ui) = weak.upgrade() {
+                    crate::quick_look::sync(&ui);
+                }
+            });
         });
         browser.services.keeper.follow(&browser.state);
         browser.wire(ui);
@@ -219,14 +229,14 @@ impl Browser {
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             let mut state = this.state.lock().unwrap();
-            if let Some(ui) = weak.upgrade() {
-                save_scroll(&ui, &mut state);
+            let ui = weak.upgrade();
+            if let Some(ui) = ui.as_ref() {
+                save_scroll(ui, &mut state);
                 ui.set_preview_shown(false);
                 ui.set_quick_files(false);
-                crate::quick_look::sync(&ui);
             }
             state.close_all();
-            this.dock.cancel();
+            this.dock.cancel(ui.as_ref(), &this.services.runtime);
             this.release_window();
             slint::CloseRequestResponse::HideWindow
         });
@@ -446,7 +456,7 @@ impl Browser {
                 }
                 ui.set_preview_shown(false);
                 ui.set_quick_files(false);
-                self.dock.cancel();
+                self.dock.cancel(Some(ui), &self.services.runtime);
                 self.release_window();
                 if self.detached.is_none() && ui.get_browsing() {
                     ui.invoke_return_to_search();

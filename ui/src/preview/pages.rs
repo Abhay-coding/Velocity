@@ -35,6 +35,7 @@ pub(super) struct Book {
     pub key: FileKey,
     pub sizes: Vec<(f32, f32)>,
     pub slides: bool,
+    first_width: u32,
     /// Kept for the first viewer, so opening a file starts one process only.
     worker: Mutex<Option<Pages>>,
 }
@@ -42,7 +43,7 @@ pub(super) struct Book {
 impl Book {
     /// The copy kept in the cache. It never keeps a process running.
     pub fn shelved(&self) -> Arc<Self> {
-        Arc::new(Self { key: self.key.clone(), sizes: self.sizes.clone(), slides: self.slides, worker: Mutex::default() })
+        Arc::new(Self { key: self.key.clone(), sizes: self.sizes.clone(), slides: self.slides, first_width: self.first_width, worker: Mutex::default() })
     }
 }
 
@@ -58,7 +59,7 @@ pub(super) fn open(path: &Path, key: FileKey, slides: bool, cancelled: &AtomicBo
     let width = LAST_WIDTH.load(Ordering::Relaxed);
     let first = worker.render(0, width, cancelled).ok_or_else(failed)?;
     cache::keep_page(key.clone(), 0, width, first);
-    Ok(Arc::new(Book { key, sizes, slides, worker: Mutex::new(Some(worker)) }))
+    Ok(Arc::new(Book { key, sizes, slides, first_width: width, worker: Mutex::new(Some(worker)) }))
 }
 
 /// The first page alone, without keeping the document open.
@@ -82,6 +83,7 @@ pub(super) struct PageModel {
     book: Arc<Book>,
     pages: RefCell<Vec<PreviewPage>>,
     widths: RefCell<HashMap<usize, u32>>,
+    desired: RefCell<Vec<(u32, u32)>>,
     failed: RefCell<HashMap<usize, u32>>,
     notify: ModelNotify,
     queue: Arc<Queue>,
@@ -105,14 +107,20 @@ impl PageModel {
             book,
             pages: RefCell::new(pages),
             widths: RefCell::default(),
+            desired: RefCell::default(),
             failed: RefCell::default(),
             notify: ModelNotify::default(),
             queue: Arc::default(),
             running: Cell::new(false),
         });
         let width = LAST_WIDTH.load(Ordering::Relaxed);
-        if let Some(pixels) = cache::page(&model.book.key, 0, width) {
-            model.set(0, width, pixels);
+        // A different pane may have changed LAST_WIDTH since the document opened.
+        // Show the first bitmap already available while the new size renders.
+        for width in [width, model.book.first_width] {
+            if let Some(pixels) = cache::page(&model.book.key, 0, width) {
+                model.set(0, width, pixels);
+                break;
+            }
         }
         OPEN.with_borrow_mut(|open| open.insert(model.id, Rc::downgrade(&model)));
         ModelRc::from(model)
@@ -128,6 +136,23 @@ impl PageModel {
         self.notify.row_changed(index);
     }
 
+    fn reply(&self, page: u32, width: u32, pixels: Option<Pixels>) {
+        if !self.desired.borrow().contains(&(page, width)) {
+            return;
+        }
+        let index = page as usize;
+        match pixels {
+            Some(pixels) => self.set(index, width, pixels),
+            None => {
+                self.failed.borrow_mut().insert(index, width);
+                if let Some(page) = self.pages.borrow_mut().get_mut(index) {
+                    page.failed = !page.ready;
+                }
+                self.notify.row_changed(index);
+            }
+        }
+    }
+
     /// Asks for the visible pages and one on each side, at the size on screen.
     pub fn want(&self, first: usize, last: usize, scale: f32) {
         let count = self.book.sizes.len();
@@ -139,8 +164,10 @@ impl PageModel {
         order.extend([last + 1].into_iter().filter(|page| *page < count));
         order.extend(first.checked_sub(1));
         let mut wanted = Vec::new();
+        let mut desired = Vec::with_capacity(order.len());
         for (place, index) in order.into_iter().enumerate() {
             let width = (self.book.sizes[index].0 * scale).round().clamp(16., 8000.) as u32;
+            desired.push((index as u32, width));
             if place == 0 {
                 LAST_WIDTH.store(width.min(2400), Ordering::Relaxed);
             }
@@ -168,6 +195,7 @@ impl PageModel {
             }
             self.notify.row_changed(index);
         }
+        *self.desired.borrow_mut() = desired;
         let start = !wanted.is_empty() && !self.running.replace(self.running.get() || !wanted.is_empty());
         // Replacing the list drops pages that scrolled past before they were drawn.
         *self.queue.wanted.lock().unwrap() = wanted;
@@ -226,19 +254,27 @@ fn run(id: u64, book: &Book, queue: &Queue) {
         let _ = slint::invoke_from_event_loop(move || {
             let model = OPEN.with_borrow(|open| open.get(&id).and_then(Weak::upgrade));
             let Some(model) = model else { return };
-            let index = page as usize;
-            match pixels {
-                Some(pixels) => model.set(index, width, pixels),
-                None => {
-                    model.failed.borrow_mut().insert(index, width);
-                    if let Some(page) = model.pages.borrow_mut().get_mut(index) {
-                        page.failed = !page.ready;
-                    }
-                    model.notify.row_changed(index);
-                }
-            }
+            model.reply(page, width, pixels);
         });
     }
+}
+
+#[test]
+fn late_page_replies_do_not_replace_visible_bitmaps() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let key = FileKey::new(file.path(), &file.as_file().metadata().unwrap());
+    let book = Arc::new(Book { key, sizes: vec![(600., 800.); 2], slides: false, first_width: 200, worker: Mutex::default() });
+    let pages = PageModel::show(book);
+    let model = pages.as_any().downcast_ref::<PageModel>().unwrap();
+    *model.desired.borrow_mut() = vec![(0, 200), (1, 200)];
+    model.reply(0, 200, Some(Pixels::new(2, 2)));
+    model.reply(1, 200, None);
+    *model.desired.borrow_mut() = vec![(0, 350)];
+    model.reply(0, 350, Some(Pixels::new(3, 3)));
+    model.reply(0, 200, Some(Pixels::new(2, 2)));
+    model.reply(1, 500, Some(Pixels::new(5, 5)));
+    assert_eq!(model.widths.borrow().get(&0), Some(&350));
+    assert!(!model.pages.borrow()[1].ready);
 }
 
 fn reopen(book: &Book, closed: &AtomicBool) -> Option<Pages> {
