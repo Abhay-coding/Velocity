@@ -55,7 +55,8 @@ try {
         $env:SLINT_BACKEND = 'winit-femtovg'
         $env:RUST_LOG = if ($CompareDebounce -or $CompareCount) { 'warn' } else { 'velocity=debug,info' }
         "corpus_files=$Entries renderer=winit-femtovg"
-        & (Join-Path $fixture 'velocity-ui.exe')
+        # PowerShell waits for a program with a window only when its output goes into a pipe.
+        & (Join-Path $fixture 'velocity-ui.exe') | ForEach-Object { $_ }
         if ($LASTEXITCODE) { throw "Desktop acceptance exited with code $LASTEXITCODE" }
     } finally {
         $env:VELOCITY_TYPING_ACCEPTANCE = $oldTrials

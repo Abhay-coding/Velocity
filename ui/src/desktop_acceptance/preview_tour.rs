@@ -29,7 +29,7 @@ async fn capture(ui: &Weak<SearchBar>, folder: &Path, name: &str, quick: bool) -
 }
 
 /// Selects a file by name and returns how long its preview took to be ready.
-async fn choose(ui: &Weak<SearchBar>, name: &'static str) -> VelocityResult<Duration> {
+pub(super) async fn choose(ui: &Weak<SearchBar>, name: &'static str) -> VelocityResult<Duration> {
     let started = Instant::now();
     let found = on_ui(ui, move |ui| {
         let row = ui.get_first().rows.iter().position(|row| row.name == name);
