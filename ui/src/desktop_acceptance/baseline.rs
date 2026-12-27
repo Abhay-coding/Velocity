@@ -417,6 +417,38 @@ impl Bench<'_> {
         Ok(())
     }
 
+    async fn responsiveness(&self, work: &Path) -> VelocityResult<()> {
+        if std::env::var_os("VELOCITY_VERIFY_APPEARANCE_RESTART").is_some() {
+            let theme = on_ui(self.ui, |ui| ui.global::<crate::SettingsDesk>().get_theme()).await?;
+            return check(theme == 2, "The last appearance selection was lost on restart");
+        }
+        let folder = work.join("large-ui");
+        fs::create_dir(&folder)?;
+        for index in 0..10_000 {
+            fs::write(folder.join(format!("file-{index:05}.txt")), b"")?;
+        }
+        if let Some((time, wait)) = self.open(&folder, 10_000).await? {
+            record("responsive-open-10000", time, wait);
+        }
+        for at in 0..120 {
+            let elapsed = on_ui(self.ui, move |ui| {
+                let started = Instant::now();
+                ui.invoke_pick_row((at * 83) % 10_000, false, false);
+                started.elapsed()
+            }).await?;
+            record("responsive-single-selection", elapsed, Duration::ZERO);
+        }
+        for at in 0..30 {
+            let elapsed = on_ui(self.ui, move |ui| {
+                let started = Instant::now();
+                ui.global::<crate::SettingsDesk>().invoke_choose_theme(at % 3);
+                started.elapsed()
+            }).await?;
+            record("responsive-change-theme", elapsed, Duration::ZERO);
+        }
+        Ok(())
+    }
+
     /// How long the window takes to answer while nothing happens.
     async fn answers(&self) -> VelocityResult<()> {
         for _ in 0..200 {
@@ -451,6 +483,9 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, fixture: &Path) -> VelocityResu
     }
     if only.split(',').any(|name| name == "preview-stress") {
         bench.preview_stress(fixture, &work).await?;
+    }
+    if only.split(',').any(|name| name == "responsiveness") {
+        bench.responsiveness(&work).await?;
     }
     if wanted("answers") {
         bench.answers().await?;

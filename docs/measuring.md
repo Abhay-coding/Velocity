@@ -65,6 +65,8 @@ To repeat tab opening and closing, previews, split panes, and verified file tran
 
 Use `-SoftwareRenderer` to measure through the executable's software rendering setting. Add `-PreviewStress` to a desktop run for rapid keyboard selection, repeated Quick Look navigation and resizing, and closing the preview while loading.
 
+Use `-Responsiveness` with `-Parts desktop` to time selection callbacks in a 10,000-file folder and appearance changes. These times measure the callbacks themselves.
+
 Two more benchmarks look at single parts. The first runs over 40 kinds of searches on a folder from **Test data**: exact, no match, typos, filters, every order, far pages and canceled ones. It also reads the folder by itself and stops if a filename or filter search gives a different count, order or page. Its `digest` lines show the rows of searches with typos. They must be the same for two versions.
 
 ```powershell

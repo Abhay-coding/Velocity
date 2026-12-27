@@ -9,7 +9,7 @@ param(
     [switch]$Integrations,
     [switch]$Software,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Target,
-    [ValidateSet('1.0', '1.5', '2.0')][string]$Scale
+    [ValidateSet('1.0', '1.25', '1.5', '1.75', '2.0')][string]$Scale
 )
 
 $ErrorActionPreference = 'Stop'

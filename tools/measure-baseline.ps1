@@ -13,6 +13,7 @@ param(
     [ValidateRange(5, 100)][int]$TypingTrials = 100,
     [switch]$Endurance,
     [switch]$PreviewStress,
+    [switch]$Responsiveness,
     [switch]$SoftwareRenderer,
     [switch]$Build
 )
@@ -181,8 +182,13 @@ try {
             $env:VELOCITY_BASELINE = $fixture
             $env:VELOCITY_BASELINE_WORK = Join-Path $stage 'work'
             $env:VELOCITY_BASELINE_ROUNDS = "$Rounds"
-            if ($Endurance -or $PreviewStress) {
-                $env:VELOCITY_BASELINE_ONLY = (@(if ($Endurance) { "endurance" }; if ($PreviewStress) { "preview-stress" }) -join ",")
+            if ($Endurance -or $PreviewStress -or $Responsiveness) {
+                $desktopParts = @(
+                    if ($Endurance) { "endurance" }
+                    if ($PreviewStress) { "preview-stress" }
+                    if ($Responsiveness) { "responsiveness" }
+                )
+                $env:VELOCITY_BASELINE_ONLY = $desktopParts -join ","
             }
             if ($OtherDrive) {
                 $away = Join-Path $OtherDrive ('velocity-baseline-' + [guid]::NewGuid().ToString('N'))

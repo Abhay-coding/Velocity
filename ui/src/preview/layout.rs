@@ -1,5 +1,5 @@
 //! Remembers pane sizes and viewer choices between runs.
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{cell::RefCell, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
@@ -42,7 +42,6 @@ impl Layout {
 struct Store {
     path: Option<PathBuf>,
     layout: Layout,
-    timer: slint::Timer,
 }
 
 thread_local! {
@@ -66,17 +65,18 @@ pub(crate) fn change(edit: impl FnOnce(&mut Layout)) {
     STORE.with_borrow_mut(|store| {
         let old = store.layout;
         edit(&mut store.layout);
-        if store.layout == old || store.path.is_none() {
-            return;
-        }
-        store.timer.start(slint::TimerMode::SingleShot, Duration::from_millis(400), || {
-            let (path, layout) = STORE.with_borrow(|store| (store.path.clone(), store.layout));
-            std::thread::spawn(move || {
-                if let Some(Err(error)) = path.map(|path| crate::folder_setup::save(&path, &layout)) {
-                    tracing::warn!(%error, "Could not save the preview layout");
+        if store.layout != old {
+            if let Some(path) = &store.path {
+                let report = |error: Option<String>| {
+                    if let Some(error) = error {
+                        tracing::warn!(%error, "Could not save the preview layout");
+                    }
+                };
+                if let Err(error) = crate::settings_write::save(path.clone(), store.layout, report) {
+                    report(Some(error.to_string()));
                 }
-            });
-        });
+            }
+        }
     });
 }
 

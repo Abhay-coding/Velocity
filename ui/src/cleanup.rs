@@ -192,8 +192,14 @@ fn choose(desk: &RefCell<Desk>, members: &[usize], on: bool) {
 }
 
 fn save(desk: &Desk) {
-    if let Some(Err(error)) = desk.path.as_deref().map(|path| folder_setup::save(path, &desk.saved)) {
-        tracing::warn!(%error, "Could not remember the choices for Clean up");
+    let Some(path) = &desk.path else { return };
+    let report = |error: Option<String>| {
+        if let Some(error) = error {
+            tracing::warn!(%error, "Could not remember the choices for Clean up");
+        }
+    };
+    if let Err(error) = crate::settings_write::save(path.clone(), desk.saved.clone(), report) {
+        report(Some(error.to_string()));
     }
 }
 

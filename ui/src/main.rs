@@ -39,6 +39,7 @@ mod downloads;
 mod explorer_menu;
 mod file_jobs;
 mod folder_setup;
+mod settings_write;
 mod glass;
 mod hotkey;
 mod integration;
@@ -1805,6 +1806,7 @@ fn main() -> VelocityResult<()> {
     };
     slint::run_event_loop_until_quit()?;
     browser.finish(&ui);
+    settings_write::flush();
     runtime.block_on(provider.shutdown())?;
     hotkey.take();
     if let Some(mut monitor) = monitor.take() {

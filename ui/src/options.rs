@@ -80,6 +80,7 @@ struct Desk {
     ui: Weak<SearchBar>,
     path: Option<PathBuf>,
     saved: RefCell<Saved>,
+    revision: Cell<u64>,
     configured: Look,
     windows_dark: Cell<bool>,
 }
@@ -141,10 +142,30 @@ impl Desk {
     }
 
     fn save(&self, next: Saved) {
-        let result = self.path.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
-        *self.saved.borrow_mut() = next;
-        let problem = result.err().map(|error| format!("This works until Velocity closes, but could not be saved. {error}"));
-        self.paint(Some(&problem.unwrap_or_default()));
+        let revision = self.revision.get().wrapping_add(1);
+        self.revision.set(revision);
+        *self.saved.borrow_mut() = next.clone();
+        self.paint(Some(""));
+        let Some(path) = &self.path else { return };
+        let result = crate::settings_write::save(path.clone(), next, move |error| {
+            if let Some(error) = error {
+                tracing::warn!(%error, "Could not save appearance settings");
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(desk) = desk().filter(|desk| desk.revision.get() == revision) {
+                        desk.save_failed(&error);
+                    }
+                });
+            }
+        });
+        if let Err(error) = result {
+            self.save_failed(&error.to_string());
+        }
+    }
+
+    fn save_failed(&self, error: &str) {
+        self.each(|ui| ui.global::<SettingsDesk>().set_problem(
+            format!("This works until Velocity closes, but could not be saved. {error}").into()
+        ));
     }
 
     fn change(&self, change: impl FnOnce(&mut Saved)) {
@@ -208,7 +229,7 @@ pub(crate) fn repaint() {
 /// Call before the first window is painted.
 pub(crate) fn start(ui: &SearchBar, path: Option<PathBuf>, configured: &str) {
     let saved = path.as_deref().map(read).unwrap_or_default();
-    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), windows_dark: Cell::new(true) });
+    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), revision: Cell::new(0), windows_dark: Cell::new(true) });
     DESK.set(Some(desk.clone()));
     desk.paint(None);
 }

@@ -404,9 +404,12 @@ impl Browser {
         let mut state = self.state.lock().unwrap();
         if let Some(tab) = state.active_mut() {
             let slot = tab.active;
+            let had_marks = tab.active().view().marks.count() != 0;
             change(tab.active_mut());
             paint_pane(ui, tab.active(), slot, false);
-            paint_marks(ui, tab.active(), slot);
+            if had_marks || tab.active().view().marks.count() != 0 {
+                paint_marks(ui, tab.active(), slot);
+            }
         }
         self.dock.update(ui, &state, &self.services.runtime);
     }

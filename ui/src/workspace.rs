@@ -1627,7 +1627,7 @@ fn status_text(pane: &Pane, (marked, bytes): (usize, u64)) -> String {
         let hidden = if pane.hidden > 0 { format!(" · {} hidden", pane.hidden) } else { String::new() };
         format!(
             "{scope}{}{hidden}{partial}{selection}",
-            crate::plural(count, "item")
+            crate::plural(count, if visit.query.trim().is_empty() { "item" } else { "result" })
         )
     }
 }
@@ -1641,8 +1641,13 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
     let visit = pane.view();
     let scope = scope_name(visit);
     let selected = pane.selected();
-    let marked = pane.entries.iter().filter(|entry| visit.marks.contains(&entry.path));
-    let status = status_text(pane, marked.fold((0, 0), |(count, bytes), entry| (count + 1, bytes + entry.size.unwrap_or(0))));
+    let marked = if visit.marks.count() == 0 {
+        (0, 0)
+    } else {
+        pane.entries.iter().filter(|entry| visit.marks.contains(&entry.path))
+            .fold((0, 0), |(count, bytes), entry| (count + 1, bytes + entry.size.unwrap_or(0)))
+    };
+    let status = status_text(pane, marked);
     let revision = revision(pane);
     let images = if previous.revision == revision && previous.thumbnails.row_count() == pane.entries.len()
     {
