@@ -63,11 +63,33 @@ struct History {
 impl History {
     fn record(&mut self, receipts: Vec<Receipt>) {
         self.redo.clear();
-        self.undo.push(receipts);
-        if self.undo.len() > 20 {
-            self.undo.remove(0);
+        Self::push(&mut self.undo, receipts);
+    }
+
+    fn push(stack: &mut Vec<Vec<Receipt>>, receipts: Vec<Receipt>) {
+        if receipts.is_empty() {
+            return;
+        }
+        stack.push(receipts);
+        if stack.len() > 20 {
+            stack.remove(0);
         }
     }
+}
+
+pub(super) fn undo_notice(completed: usize, undoable: usize, recycled: bool) -> Option<String> {
+    if undoable >= completed {
+        return None;
+    }
+    let mut note = if undoable == 0 {
+        "Undo unavailable for this operation".to_owned()
+    } else {
+        format!("{undoable} of {completed} can be undone")
+    };
+    if recycled {
+        note.push_str(". Check the Windows Recycle Bin for the remaining items");
+    }
+    Some(note)
 }
 
 impl State {
@@ -125,6 +147,9 @@ pub(super) fn recycle_all(paths: Vec<PathBuf>, reviewed: Option<&file_jobs::Revi
         problems.push("Canceled".into());
     }
     let mut result = format!("{} sent to the Windows Recycle Bin", sent.len());
+    if let Some(note) = undo_notice(sent.len(), receipts.len(), true) {
+        result.push_str(&format!(" · {note}"));
+    }
     if !problems.is_empty() {
         result.push_str(&format!(" · {}", problems.join(" / ")));
     }
@@ -352,10 +377,8 @@ impl Browser {
         let (weak, primary) = (ui.as_weak(), self.primary.clone());
         let (state, jobs) = (self.state.clone(), self.services.transfers.clone());
         Arc::new(move |end: Finished| {
-            if !end.receipts.is_empty() {
+            if !end.receipts.is_empty() || !end.arrived.is_empty() || end.recycled > 0 {
                 jobs.record(end.receipts);
-            } else if !end.arrived.is_empty() {
-                jobs.history.lock().unwrap().redo.clear();
             }
             if let Some(folder) = end.arrived.first().and_then(|path| path.parent()) {
                 let folder = folder.to_owned();
@@ -790,8 +813,10 @@ impl Browser {
             let mut errors = Vec::new();
             let mut parking = Default::default();
             let mut operation = entries.pop().unwrap_or_default();
-            if redo && !operation.is_empty() && operation.iter().all(Receipt::is_deletion) {
-                (changed, unchanged, errors) = Receipt::delete_again(operation, &cancel);
+            let deleted = !operation.is_empty() && operation.iter().all(Receipt::is_deletion);
+            let completed;
+            if redo && deleted {
+                (changed, unchanged, errors, completed) = Receipt::delete_again(operation, &cancel);
             } else {
                 while let Some(mut receipt) = operation.pop() {
                     if cancel.load(Ordering::Acquire) {
@@ -806,19 +831,26 @@ impl Browser {
                         changed.push(receipt);
                     }
                 }
-            }
-            let deleted = changed.iter().chain(&unchanged).any(Receipt::is_deletion) || errors.iter().any(|error| error.contains("Recycle Bin"));
-            if !unchanged.is_empty() {
+                completed = changed.len();
                 unchanged.reverse();
-                entries.push(unchanged);
             }
+            let remaining = unchanged.len();
+            History::push(entries, unchanged);
             let done = match (deleted, redo) {
                 (true, false) => "restored from the Recycle Bin",
                 (true, true) => "sent to the Windows Recycle Bin again",
                 (false, false) => "undone",
                 (false, true) => "redone",
             };
-            let mut message = format!("{} {done}", changed.len());
+            let mut message = format!("{completed} {done}");
+            if redo && deleted {
+                if let Some(note) = undo_notice(completed, changed.len(), true) {
+                    message.push_str(&format!(" · {note}"));
+                }
+            }
+            if remaining > 0 && cancel.load(Ordering::Acquire) {
+                message.push_str(&format!(" · Canceled · {remaining} remaining"));
+            }
             // Everything that is back in the open folder is selected there.
             let back: Vec<_> = changed.iter().filter_map(Receipt::restored).map(PathBuf::from).collect();
             if let Some(folder) = back.first().and_then(|path| path.parent()).map(PathBuf::from) {
@@ -834,17 +866,40 @@ impl Browser {
                     message.push_str(&format!(" and {more} more"));
                 }
             }
-            if !changed.is_empty() {
-                if redo {
-                    history.undo.push(changed);
-                } else {
-                    history.redo.push(changed);
-                }
-            }
+            History::push(if redo { &mut history.undo } else { &mut history.redo }, changed);
             drop(history);
             jobs.finish(&weak, message);
         });
     }
+}
+
+#[test]
+fn history_limits_both_stacks_and_invalidates_redo_without_empty_steps() {
+    let root = tempfile::tempdir().unwrap();
+    let mut history = History::default();
+    for _ in 0..25 {
+        let (_, receipt) = file_jobs::new_text_file(root.path()).unwrap();
+        history.record(vec![receipt]);
+    }
+    assert_eq!(history.undo.len(), 20);
+    for _ in 0..25 {
+        let (_, receipt) = file_jobs::new_text_file(root.path()).unwrap();
+        History::push(&mut history.redo, vec![receipt]);
+    }
+    assert_eq!(history.redo.len(), 20);
+    history.undo.pop();
+    history.record(vec![]);
+    assert!(history.redo.is_empty());
+    assert_eq!(history.undo.len(), 19);
+}
+
+#[test]
+fn every_incomplete_delete_explains_recovery() {
+    assert!(undo_notice(0, 0, true).is_none());
+    assert!(undo_notice(2, 2, true).is_none());
+    assert!(undo_notice(3, 0, true).unwrap().contains("Recycle Bin"));
+    assert!(undo_notice(3, 2, true).unwrap().contains("2 of 3"));
+    assert!(undo_notice(1, 0, false).unwrap().contains("unavailable"));
 }
 
 fn policy(keep_both: bool) -> Conflict {

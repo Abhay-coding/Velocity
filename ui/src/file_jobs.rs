@@ -899,23 +899,24 @@ impl Receipt {
 
     /// The Recycle Bin was emptied, so trying again would never help.
     pub(crate) fn is_hopeless(&self) -> bool {
-        !self.undone && self.bin.as_ref().is_some_and(|item| item.symlink_metadata().is_err())
+        !self.undone && self.bin.as_ref().is_some_and(|item| item.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
     }
 
     /// Deletes restored items once more. Finding all of them in the Recycle Bin takes one look.
-    pub(crate) fn delete_again(receipts: Vec<Self>, cancel: &AtomicBool) -> (Vec<Self>, Vec<Self>, Vec<String>) {
+    pub(crate) fn delete_again(receipts: Vec<Self>, cancel: &AtomicBool) -> (Vec<Self>, Vec<Self>, Vec<String>, usize) {
         let (ready, mut kept): (Vec<_>, Vec<_>) = receipts.into_iter().partition(|receipt| {
-            receipt.undone && file_identity(&receipt.destination).is_ok_and(|now| now.same_object(receipt.fingerprint))
+            receipt.undone && file_identity(&receipt.destination).is_ok_and(|now| now == receipt.fingerprint)
         });
-        let mut problems: Vec<_> = kept.iter().map(|receipt| format!("{} was moved or replaced", receipt.destination.display())).collect();
+        let mut problems: Vec<_> = kept.iter().map(|receipt| format!("{} was edited, moved or replaced", receipt.destination.display())).collect();
         let paths: Vec<_> = ready.iter().map(|receipt| receipt.destination.clone()).collect();
         let mut gone = std::collections::HashSet::new();
-        let done = recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
+        let reviewed: Reviewed = ready.iter().map(|r| (r.destination.clone(), r.fingerprint)).collect();
+        let done = recycle_checked(&paths, Some(&reviewed), &TransferControl::new(cancel), |path, result| match result {
             Ok(()) => { gone.insert(path.to_owned()); }
             Err(error) => problems.push(format!("{error:#}")),
         });
         kept.extend(ready.into_iter().filter(|receipt| !gone.contains(&receipt.destination)));
-        (done, kept, problems)
+        (done, kept, problems, gone.len())
     }
 
     pub(crate) fn is_deletion(&self) -> bool {
@@ -1152,6 +1153,22 @@ mod tests {
     }
 
     #[test]
+    fn redo_keeps_an_edited_restore_and_cancel_keeps_the_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("edited.txt");
+        fs::write(&file, "original").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut receipts = recycle_many(std::slice::from_ref(&file), &TransferControl::new(&cancel), |_, r| r.unwrap());
+        receipts[0].toggle().unwrap();
+        let (done, kept, _, sent) = Receipt::delete_again(receipts, &AtomicBool::new(true));
+        assert!(done.is_empty() && kept.len() == 1 && sent == 0);
+        fs::write(&file, "new unsaved work").unwrap();
+        let (done, kept, errors, sent) = Receipt::delete_again(kept, &cancel);
+        assert!(done.is_empty() && kept.len() == 1 && !errors.is_empty() && sent == 0);
+        assert_eq!(fs::read(file).unwrap(), b"new unsaved work");
+    }
+
+    #[test]
     fn deleted_items_come_back_and_go_again() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("album");
@@ -1178,7 +1195,8 @@ mod tests {
         // Redo deletes the same items, but not one that was replaced since.
         fs::remove_file(&files[1]).unwrap();
         fs::write(&files[1], "another").unwrap();
-        let (mut done, kept, problems) = Receipt::delete_again(receipts, &cancel);
+        let (mut done, kept, problems, sent) = Receipt::delete_again(receipts, &cancel);
+        assert_eq!(sent, 2);
         assert_eq!((done.len(), kept.len(), problems.len()), (2, 1, 1), "{problems:?}");
         assert_eq!(fs::read(&files[1]).unwrap(), b"another");
         assert!(!folder.exists());

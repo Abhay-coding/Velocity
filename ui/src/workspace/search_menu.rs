@@ -349,9 +349,13 @@ impl SearchMenu {
         }
         self.notify(ui, "");
         let (weak, search) = (ui.as_weak(), self.search.clone());
+        let jobs = self.browser.services.transfers.clone();
         self.browser
             .job(ui, "Sending files to the Recycle Bin…", move |cancel| {
                 let (sent, message, receipts) = transfers::recycle_all(files, reviewed.as_deref(), cancel);
+                if !sent.is_empty() && receipts.is_empty() {
+                    jobs.record(vec![]);
+                }
                 let gone: Vec<_> = sent.into_iter().map(|path| (path, None)).collect();
                 let _ = weak.upgrade_in_event_loop(move |ui| settle(&ui, &search, &gone));
                 Ok((message, receipts))

@@ -144,6 +144,7 @@ pub(super) struct Job {
     pub paused: Arc<AtomicBool>,
     /// The window has shown the result of the last run.
     reported: bool,
+    previous_done: usize,
     items: Vec<Item>,
     policy: Option<Conflict>,
     pub verify: bool,
@@ -239,6 +240,7 @@ pub(super) struct Finished {
     pub arrived: Vec<PathBuf>,
     pub moved: Vec<(PathBuf, PathBuf)>,
     pub receipts: Vec<Receipt>,
+    pub recycled: usize,
     pub ended: bool,
 }
 
@@ -282,6 +284,26 @@ impl Queue {
 
     pub fn settle(&self, id: i32) {
         self.edit(id, |job| job.reported = true);
+        self.trim_finished(id);
+    }
+
+    // Receipts have already gone to the separate undo history by settlement.
+    // Keep the latest result and prefer retiring older jobs without retry work.
+    fn trim_finished(&self, latest: i32) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let mut retired = Vec::new();
+        let settled = |job: &Job| job.reported && job.phase.finished();
+        let count = jobs.iter().filter(|job| settled(job)).count();
+        for _ in FINISHED..count {
+            let eligible = |job: &Job| settled(job) && job.id != latest;
+            let index = jobs.iter().position(|job| eligible(job) && !job.can_retry() && !job.has_originals())
+                .or_else(|| jobs.iter().position(eligible));
+            let Some(index) = index else { break };
+            retired.push(jobs.remove(index));
+        }
+        // Releasing a temporary directory can involve disk I/O.
+        drop(jobs);
+        drop(retired);
     }
 
     pub fn folder(&self, id: i32) -> Option<PathBuf> {
@@ -302,6 +324,12 @@ impl Queue {
     }
 
     pub fn add(self: &Arc<Self>, request: Request, runtime: &tokio::runtime::Handle, report: Arc<Report>) -> i32 {
+        let id = self.insert(request);
+        self.pump(runtime, &report);
+        id
+    }
+
+    fn insert(&self, request: Request) -> i32 {
         let id = self.next.fetch_add(1, Ordering::Relaxed) as i32 + 1;
         let items: Vec<_> = request.paths.into_iter().map(|source| Item { source, folder: None }).collect();
         let job = Job {
@@ -330,6 +358,7 @@ impl Queue {
             progress: Arc::default(),
             paused: Arc::default(),
             reported: false,
+            previous_done: 0,
             items,
             policy: request.policy,
             verify: request.verify || request.kind.packs(),
@@ -345,17 +374,7 @@ impl Queue {
             cancel: Arc::default(),
             sample: (Instant::now(), 0),
         };
-        {
-            let mut jobs = self.jobs.lock().unwrap();
-            let old = jobs.iter().filter(|job| job.phase.finished()).count();
-            if old >= FINISHED {
-                if let Some(index) = jobs.iter().position(|job| job.phase == Phase::Done) {
-                    jobs.remove(index);
-                }
-            }
-            jobs.push(job);
-        }
-        self.pump(runtime, &report);
+        self.jobs.lock().unwrap().push(job);
         id
     }
 
@@ -439,6 +458,7 @@ impl Queue {
             if idle { std::mem::take(&mut job.unpacked) } else { vec![] }
         });
         self.discard(unpacked.unwrap_or_default());
+        self.trim_finished(id);
     }
 
     pub fn cancel_all(&self) {
@@ -472,6 +492,7 @@ impl Queue {
                 folder: (job.kind != Kind::Recycle).then_some(problem.folder),
             }));
             job.left = job.items.len();
+            job.previous_done = job.done;
             job.total = job.done + job.skipped + job.problems.len() + job.left;
             job.cancel = Arc::default();
             job.paused = Arc::default();
@@ -495,7 +516,12 @@ impl Queue {
     }
 
     pub fn clear_finished(&self) {
-        self.jobs.lock().unwrap().retain(|job| !job.phase.finished());
+        let mut jobs = self.jobs.lock().unwrap();
+        let (keep, retired): (Vec<_>, Vec<_>) = std::mem::take(&mut *jobs)
+            .into_iter().partition(|job| !job.phase.finished() || !job.reported);
+        *jobs = keep;
+        drop(jobs);
+        drop(retired);
     }
 
     /// Measures speed from the bytes since the last call.
@@ -522,7 +548,7 @@ impl Queue {
             )
         });
         let Some(((kind, folder, policy, verify), items, (cancel, paused, progress))) = start else {
-            return Finished { id, message: String::new(), folders: vec![], arrived: vec![], moved: vec![], receipts: vec![], ended: false };
+            return Finished { id, message: String::new(), folders: vec![], arrived: vec![], moved: vec![], receipts: vec![], recycled: 0, ended: false };
         };
         let problems = Mutex::new(Vec::new());
         let staging = file_jobs::Staging::default();
@@ -541,6 +567,7 @@ impl Queue {
             arrived: vec![],
             moved: vec![],
             receipts: vec![],
+            recycled: 0,
             ended: true,
         };
         if kind.unpacks() {
@@ -1237,8 +1264,14 @@ impl Queue {
                     _ => format!("{} not started", job.left),
                 });
             }
-            if undoable > 0 && undoable < job.done && !job.kind.unpacks() && !packs && job.kind != Kind::Import {
-                parts.push(format!("{undoable} can be undone"));
+            if matches!(job.kind, Kind::Copy | Kind::Move | Kind::Recycle) {
+                let completed = job.done.saturating_sub(job.previous_done);
+                if job.kind == Kind::Recycle {
+                    outcome.recycled = completed;
+                }
+                if let Some(note) = super::transfers::undo_notice(completed, undoable, job.kind == Kind::Recycle) {
+                    parts.push(note);
+                }
             }
             if !stopped.is_empty() {
                 parts.insert(0, stopped);
@@ -1365,6 +1398,87 @@ mod tests {
         fn go(&self) {
             self.queue.pump(self.runtime.handle(), &self.report);
         }
+    }
+
+    #[test]
+    fn recycle_retry_only_reports_new_work_and_preserves_both_undo_steps() {
+        let root = tempfile::tempdir().unwrap();
+        let one = root.path().join("one.txt");
+        let two = root.path().join("two.txt");
+        fs::write(&one, "first").unwrap();
+        let queue = Queue::default();
+        let id = queue.insert(Request::new(Kind::Recycle, vec![one.clone(), two.clone()], None));
+        let mut first = queue.run(id);
+        queue.settle(id);
+        assert_eq!((first.recycled, first.receipts.len()), (1, 1));
+        fs::write(&two, "second").unwrap();
+        queue.retry(id);
+        let mut second = queue.run(id);
+        queue.settle(id);
+        assert_eq!((second.recycled, second.receipts.len()), (1, 1));
+        assert!(!second.message.contains("can be undone"));
+        second.receipts[0].toggle().unwrap();
+        assert!(!one.exists());
+        first.receipts[0].toggle().unwrap();
+        assert_eq!(fs::read(one).unwrap(), b"first");
+        assert_eq!(fs::read(two).unwrap(), b"second");
+    }
+
+    #[test]
+    fn terminal_history_is_bounded_without_losing_active_jobs_or_receipts() {
+        let queue = Queue::default();
+        let request = || Request::new(Kind::Recycle, vec![PathBuf::from("fixture")], None);
+        let active = queue.insert(request());
+        let waiting = queue.insert(request());
+        queue.edit(active, |job| job.phase = Phase::Running);
+        let mut last = 0;
+        let held = tempfile::tempdir().unwrap();
+        let path = held.path().to_owned();
+        let first = queue.insert(Request { hold: Some(held), ..request() });
+        queue.cancel(first);
+        let started = Instant::now();
+        for n in 0..3000 {
+            if matches!(n, 100 | 1500 | 2999) {
+                eprintln!("queue cycle {n} at {:?}", started.elapsed());
+            }
+            last = queue.insert(request());
+            if n % 2 == 0 {
+                queue.cancel(last);
+            } else {
+                queue.edit(last, |job| job.phase = Phase::Problems);
+                queue.settle(last);
+            }
+        }
+        assert!(!path.exists(), "evicted job still holds its temporary folder");
+        queue.read(|jobs| {
+            assert_eq!(jobs.len(), FINISHED + 2);
+            assert_eq!(jobs[0].id, active);
+            assert_eq!(jobs[1].id, waiting);
+            assert!(jobs.last().unwrap().can_retry());
+        });
+        queue.retry(last);
+        queue.clear_finished();
+        queue.read(|jobs| {
+            assert_eq!(jobs.len(), 3);
+            assert_eq!(jobs.last().unwrap().phase, Phase::Waiting);
+        });
+    }
+
+    #[test]
+    fn settling_a_burst_keeps_unreported_results_until_delivery() {
+        let queue = Queue::default();
+        let mut ids = Vec::new();
+        for _ in 0..FINISHED * 2 {
+            let id = queue.insert(Request::new(Kind::Copy, vec![], None));
+            queue.edit(id, |job| job.phase = Phase::Done);
+            ids.push(id);
+        }
+        assert_eq!(queue.working(), ids.len());
+        for id in ids {
+            queue.settle(id);
+        }
+        assert_eq!(queue.working(), 0);
+        queue.read(|jobs| assert_eq!(jobs.len(), FINISHED));
     }
 
     #[test]

@@ -338,6 +338,7 @@ impl Browser {
             let state = std::mem::take(&mut *this.dialogs.copies.lock().unwrap());
             ui.global::<CopyFinder>().set_open(false);
             let weak = ui.as_weak();
+            let jobs = this.services.transfers.clone();
             this.job(ui, "Comparing copies again…", move |cancel| {
                 let receipts = std::cell::RefCell::new(vec![]);
                 let (gone, freed, problems) = duplicates::clean(
@@ -352,7 +353,14 @@ impl Browser {
                 if !problems.is_empty() {
                     message.push_str(&format!(" · {} kept · {}", problems.len(), problems[0]));
                 }
-                Ok((message, receipts.into_inner()))
+                let receipts = receipts.into_inner();
+                if let Some(note) = super::transfers::undo_notice(gone.len(), receipts.len(), true) {
+                    message.push_str(&format!(" · {note}"));
+                    if receipts.is_empty() {
+                        jobs.record(vec![]);
+                    }
+                }
+                Ok((message, receipts))
             });
         });
     }
