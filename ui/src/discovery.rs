@@ -689,15 +689,18 @@ impl Discovery {
                             before.last_seen / 86_400 != after.last_seen / 86_400
                         })
                 };
+                let mut status = format!("{count} catalog matches · {offline} offline or unavailable{suffix}");
                 if update {
                     let mut next = this.settings.borrow().clone();
                     next.catalogs = catalogs;
-                    let _ = this.save(next);
+                    if this.save(next).is_err() {
+                        status.push_str(" · Could not save last seen dates. Check settings and disk space.");
+                    }
                 }
                 this.paint(
                     ui,
                     hits,
-                    format!("{count} catalog matches · {offline} offline or unavailable{suffix}"),
+                    status,
                 );
             },
         );

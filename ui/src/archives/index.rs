@@ -78,8 +78,12 @@ pub(crate) struct ArchiveIndex {
 
 impl ArchiveIndex {
     pub fn open(provider: Arc<FolderProvider>, settings_path: Option<PathBuf>, folder: Option<PathBuf>) -> Arc<Self> {
-        let settings = settings_path.as_deref().and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|text| toml::from_str::<Settings>(&text).ok()).unwrap_or_default();
+        let saved = folder_setup::index_settings::<Settings>(settings_path.as_deref());
+        let can_clean = saved.is_ok();
+        let settings = saved.unwrap_or_else(|error| {
+            tracing::warn!(%error, "Index paused. Existing data retained");
+            Settings::default()
+        });
         let index = Arc::new(Self {
             provider, settings_path,
             store: folder.map(|folder| folder.join("names")),
@@ -88,7 +92,7 @@ impl ArchiveIndex {
         });
         if settings.enabled {
             index.start();
-        } else {
+        } else if can_clean {
             // A crash while turning it off must not leave names behind.
             let _ = index.forget();
         }
@@ -113,7 +117,7 @@ impl ArchiveIndex {
         next.folders.dedup();
         next.folders.truncate(MAX_FOLDERS);
         if let Some(path) = &self.settings_path {
-            folder_setup::save(path, &next).map_err(|error| error.to_string())?;
+            folder_setup::save_index(path, &next)?;
         }
         let was = std::mem::replace(&mut *self.settings.lock().unwrap(), next.clone());
         if next.enabled {

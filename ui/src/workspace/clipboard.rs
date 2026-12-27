@@ -90,6 +90,10 @@ fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
 
 /// Puts files on the clipboard in the form that File Explorer reads and writes.
 pub(super) fn put(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    let format = effect_format();
+    if format == 0 {
+        return Err(io::Error::last_os_error());
+    }
     let clipboard = Open::new()?;
     if unsafe { EmptyClipboard() } == 0 {
         return Err(io::Error::last_os_error());
@@ -100,7 +104,7 @@ pub(super) fn put(paths: &[PathBuf], cut: bool) -> io::Result<()> {
         DROP_COPY | DROP_LINK
     };
     // The effect goes first: a file list without it would turn a cut into a copy.
-    clipboard.put(effect_format(), &effect.to_le_bytes())?;
+    clipboard.put(format, &effect.to_le_bytes())?;
     clipboard.put(FILE_DROP, &drop_list(paths))
 }
 

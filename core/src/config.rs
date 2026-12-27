@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{VelocityError, VelocityResult};
 
@@ -327,14 +332,14 @@ impl Config {
         let config_path = exe_dir.join("config.toml");
         let mut config = Self::default();
 
-        if config_path.exists() {
+        if config_path.try_exists()? {
             let content = std::fs::read_to_string(&config_path)?;
             config = Self::parse_toml(&content)?;
         } else {
             // Fallback: load individual files for backwards compatibility
             // Try to load excludes.txt
             let excludes_path = exe_dir.join("excludes.txt");
-            if excludes_path.exists() {
+            if excludes_path.try_exists()? {
                 let content = std::fs::read_to_string(&excludes_path)?;
                 config.excludes.patterns = content
                     .lines()
@@ -346,7 +351,7 @@ impl Config {
 
             // Try to load drives.txt
             let drives_path = exe_dir.join("drives.txt");
-            if drives_path.exists() {
+            if drives_path.try_exists()? {
                 let content = std::fs::read_to_string(&drives_path)?;
                 config.drives.drives = content
                     .lines()
@@ -358,7 +363,7 @@ impl Config {
 
             // Try to load hotkey.txt
             let hotkey_path = exe_dir.join("hotkey.txt");
-            if hotkey_path.exists() {
+            if hotkey_path.try_exists()? {
                 let content = std::fs::read_to_string(&hotkey_path)?;
                 let key = content.trim().to_string();
                 if !key.is_empty() {
@@ -376,7 +381,7 @@ impl Config {
     pub fn save_excludes(&self) -> VelocityResult<()> {
         if let Some(path) = &self.excludes.file_path {
             let content = self.excludes.patterns.join("\n");
-            std::fs::write(path, content)?;
+            write_settings(path, &content)?;
         }
         Ok(())
     }
@@ -384,7 +389,7 @@ impl Config {
     pub fn save_drives(&self) -> VelocityResult<()> {
         if let Some(path) = &self.drives.file_path {
             let content = self.drives.drives.join("\n");
-            std::fs::write(path, content)?;
+            write_settings(path, &content)?;
         }
         Ok(())
     }
@@ -398,10 +403,34 @@ impl Config {
         let config_path = dir.join("config.toml");
         let content = toml::to_string_pretty(self)
             .map_err(|e| VelocityError::Config(format!("Failed to serialize config: {}", e)))?;
-        std::fs::write(&config_path, content)?;
+        self.validate()?;
+        write_settings(&config_path, &content)?;
         Ok(())
     }
 }
+
+/// Commit only after the complete replacement is flushed in the same directory.
+pub fn write_settings(path: &Path, content: &str) -> VelocityResult<()> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = path.with_extension(format!("{}-{stamp}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    let saved = written.and_then(|_| fs::rename(&temporary, path));
+    if saved.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    Ok(saved?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

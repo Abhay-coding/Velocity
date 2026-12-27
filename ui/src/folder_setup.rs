@@ -1,10 +1,8 @@
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -116,27 +114,49 @@ pub fn load(path: &Path) -> VelocityResult<FolderSettings> {
     Ok(saved)
 }
 
+#[test]
+fn settings_survive_failed_replacement_and_invalid_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    let config = velocity_core::config::Config::default();
+    config.save_config(Some(temp.path().into())).unwrap();
+    let original = fs::read(&path).unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    let old = permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    let result = velocity_core::config::write_settings(&path, "replacement");
+    fs::set_permissions(&path, old).unwrap();
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    fs::write(&path, "invalid [").unwrap();
+    assert!(index_settings::<FolderSettings>(Some(&path)).is_err());
+    assert!(save_index(&path, &FolderSettings::default()).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid [");
+    fs::remove_file(&path).unwrap();
+    save_index(&path, &FolderSettings::default()).unwrap();
+    assert!(index_settings::<FolderSettings>(Some(&path)).is_ok());
+}
+
+pub fn index_settings<T: serde::de::DeserializeOwned + Default>(path: Option<&Path>) -> Result<T, String> {
+    let Some(path) = path else { return Ok(T::default()) };
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|_| "Invalid index settings. Repair or rename the settings file before saving.".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(err) => Err(format!("Cannot read index settings: {err}")),
+    }
+}
+
+pub fn save_index<T: Serialize + serde::de::DeserializeOwned + Default>(path: &Path, next: &T) -> Result<(), String> {
+    index_settings::<T>(Some(path))?;
+    save(path, next).map_err(|err| err.to_string())
+}
+
 pub fn save(path: &Path, settings: &impl Serialize) -> VelocityResult<()> {
     let content = toml::to_string(settings)
         .map_err(|err| VelocityError::Config(format!("Cannot save the selected folder: {err}")))?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temporary = path.with_extension(format!("{}-{stamp}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let written = file
-        .write_all(content.as_bytes())
-        .and_then(|_| file.sync_all());
-    drop(file);
-    let saved = written.and_then(|_| fs::rename(&temporary, path));
-    if saved.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    Ok(saved?)
+    velocity_core::config::write_settings(path, &content)
 }
 
 pub fn choose(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {

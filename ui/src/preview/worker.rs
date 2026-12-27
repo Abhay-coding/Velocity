@@ -123,14 +123,14 @@ impl Pages {
         let input = process.child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let output = process.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let (send, replies) = mpsc::channel();
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let mut output = BufReader::new(output);
             while let Ok(reply) = read_reply(&mut output) {
                 if send.send(reply).is_err() {
                     break;
                 }
             }
-        });
+        })?;
         Ok(Self { process, input, replies })
     }
 
@@ -260,6 +260,12 @@ pub(super) fn serve(
     Ok(())
 }
 
+#[test]
+fn missing_helper_returns_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Process::start(&mut Command::new(dir.path().join("missing.exe"))).is_err());
+}
+
 /// Runs a helper that writes one bounded answer and exits.
 pub(super) fn ask(mode: &str, path: &Path, limit: u64, cancelled: &AtomicBool) -> io::Result<Option<Vec<u8>>> {
     let mut process = Process::start(
@@ -271,18 +277,27 @@ pub(super) fn ask(mode: &str, path: &Path, limit: u64, cancelled: &AtomicBool) -
     )?;
     let output = process.child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let (send, answer) = mpsc::channel();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
         let read = output.take(limit + 1).read_to_end(&mut bytes);
         let _ = send.send(read.map(|_| bytes));
-    });
+    })?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
         match answer.recv_timeout(Duration::from_millis(15)) {
             Ok(bytes) => {
                 let bytes = bytes?;
-                let complete = bytes.len() as u64 <= limit && process.child.wait()?.success();
-                return Ok(complete.then_some(bytes));
+                if bytes.len() as u64 > limit {
+                    return Ok(None);
+                }
+                // EOF can arrive before exit. Keep the original timeout and cancellation.
+                while !cancelled.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if let Some(status) = process.child.try_wait()? {
+                        return Ok(status.success().then_some(bytes));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                break;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
