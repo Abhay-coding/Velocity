@@ -1518,6 +1518,10 @@ fn send_to_bin(paths: &[&Path]) -> Result<bool> {
     if paths.is_empty() {
         return Ok(false);
     }
+    #[cfg(any(test, feature = "desktop-acceptance"))]
+    if crate::workspace::pretend_bin::take(paths)? {
+        return Ok(false);
+    }
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         struct Apartment;

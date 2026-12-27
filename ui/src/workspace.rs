@@ -51,6 +51,8 @@ mod photos;
 mod devices;
 pub(crate) mod hidden;
 mod places;
+#[cfg(any(test, feature = "desktop-acceptance"))]
+pub(crate) mod pretend_bin;
 pub(crate) mod quick;
 mod queue;
 mod recycle_bin;

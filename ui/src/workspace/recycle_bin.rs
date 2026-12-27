@@ -16,7 +16,7 @@ use crate::{file_jobs, WorkspaceWindow};
 
 pub(super) const ADDRESS: &str = "shell:RecycleBinFolder";
 /// Seconds between 1601, where Windows starts counting, and 1970.
-const EPOCH: u64 = 11_644_473_600;
+pub(super) const EPOCH: u64 = 11_644_473_600;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Deleted {
@@ -67,6 +67,10 @@ fn bins() -> Vec<PathBuf> {
 
 /// Other drives are not touched, because one that sleeps takes seconds to answer.
 fn bins_on(wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    #[cfg(any(test, feature = "desktop-acceptance"))]
+    if let Some(bin) = super::pretend_bin::folder() {
+        return if bin.is_dir() { vec![bin] } else { vec![] };
+    }
     use windows_sys::Win32::{
         Foundation::{CloseHandle, LocalFree},
         Security::{
