@@ -183,10 +183,12 @@ try {
     $warm = foreach ($round in 0..$Starts) {
         $run = Start-Velocity
         $null = Wait-Quiet $run.process
+        $run.process.Refresh()
+        $peak = $run.process.PeakWorkingSet64; $peakPrivate = $run.process.PeakPagedMemorySize64
         $quit = Stop-Velocity $run
         $index = Read-Index $run
         # The first one fills the caches of Windows and is not counted.
-        if ($round) { @{ visible = $run.visible; idle = $run.idle; ready = $index.ready; last = $index.last; quit = $quit } }
+        if ($round) { @{ visible = $run.visible; idle = $run.idle; ready = $index.ready; last = $index.last; quit = $quit; peak = $peak; peakPrivate = $peakPrivate } }
         $run = $null
     }
 
@@ -252,6 +254,8 @@ try {
             input_idle_ms = Get-Summary ($warm | ForEach-Object { $_.idle })
             index_ready_ms = Get-Summary ($warm | ForEach-Object { $_.ready })
             last_publication_ms = Get-Summary ($warm | ForEach-Object { $_.last })
+            peak_working_set_bytes = Get-Summary ($warm | ForEach-Object { $_.peak })
+            peak_private_bytes = Get-Summary ($warm | ForEach-Object { $_.peakPrivate })
         }
         start_of_a_new_copy = [ordered]@{ window_visible_ms = Get-Summary $cold }
         idle = $idle

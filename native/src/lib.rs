@@ -781,6 +781,7 @@ impl FolderProvider {
                     root.clone(),
                     &exclusions,
                     &mut visited,
+                    &by_root[index],
                     &mut found,
                     ntfs_batch_bytes,
                     pace,
@@ -885,7 +886,9 @@ fn adopt_metadata(published: &[Arc<Entry>], found: &[Arc<Entry>], changed: &mut 
         return false;
     }
     for (entry, fresh) in published.iter().zip(found) {
-        *changed |= entry.update(fresh.metadata());
+        if !Arc::ptr_eq(entry, fresh) {
+            *changed |= entry.update(fresh.metadata());
+        }
     }
     true
 }

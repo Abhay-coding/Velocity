@@ -301,6 +301,7 @@ pub(crate) fn scan(
     root: PathBuf,
     exclusions: &Exclusions,
     visited: &mut HashSet<PathBuf>,
+    previous: &[Arc<Entry>],
     entries: &mut Vec<Arc<Entry>>,
     #[cfg_attr(not(windows), allow(unused_variables))] ntfs_batch_bytes: Option<usize>,
     pace: crate::walk::Pace,
@@ -363,11 +364,11 @@ pub(crate) fn scan(
             }
         }
     }
-    let (found, skips) = crate::walk::walk(&root, exclusions, pace, &cancelled, &mut progress);
+    let (found, skips) = crate::walk::walk(&root, exclusions, pace, previous, &cancelled, &mut progress);
     coverage.entries = found.len() as u64;
     coverage.skipped = skips.count;
     coverage.examples = skips.examples;
-    entries.extend(found);
+    *entries = found;
     coverage
 }
 

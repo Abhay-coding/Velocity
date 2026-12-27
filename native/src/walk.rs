@@ -100,6 +100,7 @@ struct Walk<'a, C> {
     found: AtomicU64,
     exclusions: &'a Exclusions,
     cancelled: &'a C,
+    previous: &'a [Arc<Entry>],
 }
 
 /// Ends the turn of a thread also when it panics, so that the others do not wait for it.
@@ -200,6 +201,7 @@ impl<C: Fn() -> bool + Sync> Walk<'_, C> {
         }
         let details = metadata.as_ref().map_or_else(|_| Metadata::default(), Metadata::from);
         let entry = folder::entry_with_parent_key(parent, Some(key), child.file_name(), directory, details);
+        let entry = reuse_entry(self.previous, entry, details);
         if directory {
             below.push(Folder { path: child.path(), entry: Some(entry) });
         } else {
@@ -209,11 +211,23 @@ impl<C: Fn() -> bool + Sync> Walk<'_, C> {
     }
 }
 
+// Compare exact names and types in addition to the normalized sort key.
+fn reuse_entry(previous: &[Arc<Entry>], fresh: Arc<Entry>, metadata: Metadata) -> Arc<Entry> {
+    if let Ok(index) = previous.binary_search_by(|entry| crate::compare_entries(entry, &fresh)) {
+        let known = &previous[index];
+        if **known == *fresh && known.metadata() == metadata {
+            return known.clone();
+        }
+    }
+    fresh
+}
+
 /// Everything below `root` in index order.
 pub(crate) fn walk<C: Fn() -> bool + Sync>(
     root: &Path,
     exclusions: &Exclusions,
     pace: Pace,
+    previous: &[Arc<Entry>],
     cancelled: &C,
     mut progress: impl FnMut(u64),
 ) -> (Vec<Arc<Entry>>, Skips) {
@@ -222,6 +236,7 @@ pub(crate) fn walk<C: Fn() -> bool + Sync>(
         more: Condvar::new(),
         found: AtomicU64::new(0),
         exclusions,
+        previous,
         cancelled,
     };
     let work = || {
@@ -295,6 +310,23 @@ fn merge(mut lists: Vec<Vec<Arc<Entry>>>, pace: Pace) -> Vec<Arc<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_reuses_only_exact_unchanged_entries() {
+        let parent: Arc<Path> = Arc::from(Path::new("fixture"));
+        let make = |name: &str, dir, metadata| folder::make_entry(&parent, name.into(), dir, metadata);
+        let original = make("Report.txt", false, Metadata::default());
+        let previous = std::slice::from_ref(&original);
+        let same = reuse_entry(previous, make("Report.txt", false, Metadata::default()), Metadata::default());
+        assert!(Arc::ptr_eq(&same, &original));
+        let changed = Metadata { size: 20, modified: 10 };
+        let edited = reuse_entry(previous, make("Report.txt", false, changed), changed);
+        assert_eq!(edited.metadata(), changed);
+        assert_eq!(original.metadata(), Metadata::default());
+        for fresh in [make("report.txt", false, Metadata::default()), make("Report.txt", true, Metadata::default())] {
+            assert!(Arc::ptr_eq(&fresh, &reuse_entry(previous, fresh.clone(), Metadata::default())));
+        }
+    }
 
     #[test]
     fn merged_lists_are_in_the_order_of_one_sort() {
