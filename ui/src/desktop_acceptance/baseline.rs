@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, preview_tour::choose, ui_wait};
-use crate::{FileCommand, FileDesk, PreviewHost, SearchBar};
+use crate::{FileCommand, FileDesk, PreviewHost, PreviewKind, SearchBar};
 
 const PREVIEWS: [&str; 20] = [
     "Photo small.png", "Photo.jpg", "Photo 24MP.jpg", "Scan.bmp", "Picture.webp", "Notes.txt", "Long log.log", "Readme.md",
@@ -201,6 +201,70 @@ impl Bench<'_> {
         Ok(())
     }
 
+    async fn endurance(&self, fixture: &Path, work: &Path) -> VelocityResult<()> {
+        let samples = fixture.join("samples");
+        let rows = fs::read_dir(&samples)?.count();
+        let memory = |stage: &str, round: usize| {
+            if let Some(bytes) = super::folder_views::private_bytes() {
+                println!("endurance {stage} round={round} private_bytes={bytes}");
+            }
+        };
+        self.open(&samples, rows).await?;
+        on_ui(self.ui, |ui| {
+            if !ui.get_preview_shown() { ui.invoke_toggle_preview(); }
+        }).await?;
+        let source = work.join("endurance-source");
+        fs::create_dir(&source)?;
+        let expected = b"Velocity endurance fixture";
+        fs::write(source.join("test.txt"), expected)?;
+        memory("initial", 0);
+        for round in 1..=self.rounds {
+            self.open(&samples, rows).await?;
+            let original = on_ui(self.ui, |ui| ui.get_active_tab()).await?;
+            let count = on_ui(self.ui, |ui| ui.get_tabs().row_count()).await?;
+            for _ in 0..2 {
+                on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+                let opened = on_ui(self.ui, |ui| ui.get_active_tab()).await?;
+                check(opened != original, "Could not create an endurance tab")?;
+                self.open(&samples, rows).await?;
+                on_ui(self.ui, |ui| {
+                    ui.invoke_activate_pane(0);
+                    if !ui.get_preview_shown() { ui.invoke_toggle_preview(); }
+                }).await?;
+                for name in ["Photo small.png", "Notes.txt", "One page.pdf", "Slides.pptx", "Bundle.zip",
+                    "Readme.md", "Picture.webp", "Many pages.pdf", "Letter.docx", "Stations.csv"] {
+                    let outcome = choose(self.ui, name).await;
+                    let (shown, current, ready, kind) = on_ui(self.ui, |ui| {
+                        (ui.get_preview_shown(), ui.get_preview_name(), ui.get_preview_ready(), ui.get_preview_data().kind)
+                    }).await?;
+                    check(outcome.is_ok() && !matches!(kind, PreviewKind::Empty | PreviewKind::Metadata),
+                        &format!("Round {round} preview {name}: shown {shown}, selected {current}, ready {ready}, {kind:?}"))?;
+                }
+                on_ui(self.ui, move |ui| ui.invoke_close_tab(opened)).await?;
+                ui_wait(self.ui, "tab closed", move |ui| ui.get_tabs().row_count() == count).await?;
+            }
+            on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+            let copied = work.join(format!("endurance-copy-{round}"));
+            let moved = work.join(format!("endurance-move-{round}"));
+            self.transfer(&source, &copied, false).await?;
+            self.transfer(&copied, &moved, true).await?;
+            check(fs::read(moved.join("test.txt"))? == expected, "Transfer changed the contents")?;
+            check(fs::read(source.join("test.txt"))? == expected, "Copy changed the source")?;
+            on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;
+            if round % 5 == 0 || round == self.rounds {
+                memory("cycle", round);
+            }
+        }
+        self.open(&samples, rows).await?;
+        on_ui(self.ui, |ui| {
+            ui.invoke_pick_row(-1, false, false);
+            if ui.get_preview_shown() { ui.invoke_toggle_preview(); }
+        }).await?;
+        sleep(Duration::from_secs(15)).await;
+        memory("settled", self.rounds);
+        Ok(())
+    }
+
     /// How long the window takes to answer while nothing happens.
     async fn answers(&self) -> VelocityResult<()> {
         for _ in 0..200 {
@@ -230,6 +294,9 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, fixture: &Path) -> VelocityResu
     ui_wait(ui, "a folder tab", |ui| ui.get_browsing() && !ui.get_first().loading).await?;
     ui_wait(ui, "a finished index", |ui| ui.get_coverage().contains("ready")).await?;
     sleep(Duration::from_secs(1)).await;
+    if only.split(',').any(|name| name == "endurance") {
+        bench.endurance(fixture, &work).await?;
+    }
     if wanted("answers") {
         bench.answers().await?;
     }

@@ -616,6 +616,12 @@ fn main() -> VelocityResult<()> {
             Err(err) => return config_recovery::show(err),
         }
     };
+    if config.ui.software_renderer && std::env::var_os("SLINT_BACKEND").is_none() {
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name("software".into())
+            .select()?;
+    }
     let max_results = config.ui.max_results;
     let folder_settings;
     let client_label;

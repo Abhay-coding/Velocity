@@ -268,6 +268,7 @@ Copy [config.example.toml](config.example.toml) to `config.toml` beside the exec
 
 - **Locations** · Set absolute paths with `search.roots`, add whole drives with `drives.drives`, or filter out paths like `**/node_modules/**` with `excludes.patterns` and `excludes.enabled`.
 - **Window** · Set `ui.theme` to `"system"`, `"light"` or `"dark"` for a copy without a theme chosen under **Settings**, choose `ui.max_results` per page, and use `ui.placement = "active_monitor"` to open on the active window’s monitor. The default placement is `"last_position"`.
+- **Lower memory use** · Set `ui.software_renderer = true` and restart Velocity. This uses CPU rendering and plain window backgrounds in place of GPU glass effects. An explicit `SLINT_BACKEND` environment setting takes precedence.
 - **Keyboard** · Set the initial shortcut with `hotkey.key`. A shortcut saved in the app takes precedence.
 
 Folder choices made in the UI are stored separately. For an offline location, check the path, connection, and permissions before selecting **Retry**. For a configuration error, choose **Edit config** and **Retry**, or **Search a folder for now** to use a temporary session.

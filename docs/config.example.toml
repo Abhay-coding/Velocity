@@ -10,6 +10,7 @@ theme = "dark"
 max_results = 100
 # Set to false to hide file previews, or lower the maximum eligible file size.
 # preview_enabled = true
+# software_renderer = false # Enable to lower graphics memory use with plain backgrounds.
 # preview_max_size_mb = 50
 # Restore on the monitor with the active window when the global shortcut is pressed.
 # placement = "active_monitor"

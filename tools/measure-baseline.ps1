@@ -11,6 +11,7 @@ param(
     [string]$OtherDrive,
     [ValidateRange(1, 100)][int]$Rounds = 5,
     [ValidateRange(5, 100)][int]$TypingTrials = 100,
+    [switch]$Endurance,
     [switch]$Build
 )
 
@@ -58,7 +59,7 @@ $null = [Velocity.Power]::SetThreadExecutionState([Convert]::ToUInt32('80000003'
 Push-Location -LiteralPath $repo
 $saved = @{}
 foreach ($name in 'LOCALAPPDATA', 'TEMP', 'TMP', 'RUST_LOG', 'SLINT_BACKEND', 'VELOCITY_BASELINE', 'VELOCITY_BASELINE_WORK',
-    'VELOCITY_BASELINE_OTHER_DRIVE', 'VELOCITY_BASELINE_ROUNDS') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    'VELOCITY_BASELINE_OTHER_DRIVE', 'VELOCITY_BASELINE_ROUNDS', 'VELOCITY_BASELINE_ONLY') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 $stage = $null
 $away = $null
 try {
@@ -177,6 +178,7 @@ try {
             $env:VELOCITY_BASELINE = $fixture
             $env:VELOCITY_BASELINE_WORK = Join-Path $stage 'work'
             $env:VELOCITY_BASELINE_ROUNDS = "$Rounds"
+            if ($Endurance) { $env:VELOCITY_BASELINE_ONLY = "endurance" }
             if ($OtherDrive) {
                 $away = Join-Path $OtherDrive ('velocity-baseline-' + [guid]::NewGuid().ToString('N'))
                 $env:VELOCITY_BASELINE_OTHER_DRIVE = [IO.Directory]::CreateDirectory($away).FullName
@@ -193,6 +195,10 @@ try {
                 }
             }
             $desktop = [ordered]@{ entries = $count; failed = @($lines | Where-Object { $_ -like 'baseline-failed*' }) }
+            if ($Endurance) {
+                $desktop.endurance_rounds = $Rounds
+                $desktop.endurance_samples = @($lines | Where-Object { $_ -like 'endurance *' })
+            }
             foreach ($name in $times.Keys) {
                 $desktop[$name] = [ordered]@{ ms = Get-Summary $times[$name]; longest_window_wait_ms = ($waits[$name] | Measure-Object -Maximum).Maximum }
             }

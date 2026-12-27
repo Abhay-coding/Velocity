@@ -8,6 +8,7 @@ param(
     [ValidateRange(1, 100)][int]$Starts = 10,
     [ValidateRange(1, 100)][int]$ColdStarts = 5,
     [ValidateRange(5, 600)][int]$IdleSeconds = 30,
+    [switch]$SoftwareRenderer,
     [string]$WorkFolder = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target')
 )
 
@@ -160,8 +161,9 @@ $run = $null
 try {
     Copy-Item -LiteralPath $exe -Destination $binary
     foreach ($name in 'profile', 'temp') { $null = [IO.Directory]::CreateDirectory((Join-Path $stage $name)) }
-    [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]@(
-        '[search]', ('roots = ' + (ConvertTo-Json -InputObject @($root) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"'))
+    $config = @('[search]', ('roots = ' + (ConvertTo-Json -InputObject @($root) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
+    if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
+    [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
     # The question of a first start would stay open over everything else.
     [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`n")
 
@@ -237,6 +239,7 @@ try {
     $run = $null
 
     $result = [ordered]@{
+        software_renderer = [bool]$SoftwareRenderer
         executable_bytes = (Get-Item -LiteralPath $exe).Length
         executable_sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
         windows = [Environment]::OSVersion.Version.ToString()

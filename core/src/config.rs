@@ -167,6 +167,8 @@ pub struct UiConfig {
     pub preview_max_size_mb: u64,
     pub hover_delay_ms: u64,
     #[serde(default)]
+    pub software_renderer: bool,
+    #[serde(default)]
     pub placement: SearchPlacement,
 }
 
@@ -252,6 +254,7 @@ impl Default for Config {
                 preview_enabled: true,
                 preview_max_size_mb: 50,
                 hover_delay_ms: 300,
+                software_renderer: false,
                 placement: SearchPlacement::default(),
             },
         }
@@ -438,6 +441,14 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         Config::default().validate().expect("default config must be usable");
+    }
+
+    #[test]
+    fn software_rendering_is_opt_in() {
+        assert!(!Config::default().ui.software_renderer);
+        let config = Config::parse_toml("[ui]\nsoftware_renderer = true\n").unwrap();
+        assert!(config.ui.software_renderer);
+        assert!(Config::parse_toml(&toml::to_string(&config).unwrap()).unwrap().ui.software_renderer);
     }
 
     #[test]

@@ -57,6 +57,14 @@ This makes a folder with exactly that many entries: pictures, text, PDF, Office 
 
 `-Parts`, `-Entries` and `-Rounds` choose less or more. `-Executable` measures another build in the `app` part, such as a published one. `-OtherDrive` adds moves to a second drive. Close other programs first, stay on mains power, and compare only results from the same PC. Before each size, the script waits up to 10 minutes until other programs use less than 10% of the processor, and it records that load.
 
+To repeat tab opening and closing, previews, split panes, and verified file transfers, use the desktop endurance run. Fifty rounds cover 100 tabs, 1,000 preview selections, and 100 transfers.
+
+```powershell
+./tools/measure-baseline.ps1 -Build -Parts desktop -Entries 1000 -Endurance -Rounds 50 -Output target/measurements/endurance
+```
+
+Use `-SoftwareRenderer` with `tools/measure-app.ps1` to measure the lower-memory rendering setting through the executable's configuration.
+
 Two more benchmarks look at single parts. The first runs over 40 kinds of searches on a folder from **Test data**: exact, no match, typos, filters, every order, far pages and canceled ones. It also reads the folder by itself and stops if a filename or filter search gives a different count, order or page. Its `digest` lines show the rows of searches with typos. They must be the same for two versions.
 
 ```powershell
