@@ -357,7 +357,7 @@ fn paint(ui: &CleanupWindow, desk: &Desk) {
     });
     ui.set_can_clean(places > 0);
     let bin = chosen(desk).any(|index| desk.rules[index].bin);
-    let warning = if bin { "This also empties the Recycle Bin. " } else { "" };
+    let warning = if bin { "This includes the scanned Recycle Bin items. " } else { "" };
     ui.set_question(format!("{warning}{} will be deleted for good, not moved to the Recycle Bin. Files that are in use stay.", plural(files as usize, "file")).into());
     ui.set_rows(ModelRc::new(VecModel::from(rows)));
 }
@@ -370,16 +370,17 @@ fn remember(saved: &Saved) -> String {
         1 => "yesterday".into(),
         days => format!("{days} days ago"),
     };
-    format!("Last cleaned {when}, {} freed  ·  {} in total", format_bytes(freed), format_bytes(saved.total))
+    format!("Last cleaned {when}, {} removed  ·  {} in total", format_bytes(freed), format_bytes(saved.total))
 }
 
 fn clean(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
+    if ui.get_stage() != 1 { return; }
     let (work, bin, places) = {
         let desk = desk.borrow();
         let chosen = chosen(&desk).collect::<Vec<_>>();
-        let bin = chosen.iter().any(|&index| desk.rules[index].bin);
+        let bin = chosen.iter().find(|&&i| desk.rules[i].bin).map(|&i| desk.findings[i].bin.clone());
         let work = chosen.into_iter().filter(|&index| !desk.rules[index].bin).map(|index| (desk.rules[index].clone(), desk.findings[index].clone())).collect::<Vec<_>>();
-        (work, bin.then(|| desk.findings.iter().zip(&desk.rules).find(|(_, rule)| rule.bin).map_or((0, 0), |(found, _)| (found.files, found.bytes))), desk.places.clone())
+        (work, bin, desk.places.clone())
     };
     let Some(places) = places.filter(|_| !work.is_empty() || bin.is_some()) else { return };
     let token = begin(desk);
@@ -412,6 +413,7 @@ fn clean(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
         });
         let mut sum = Swept::default();
         let mut opened = 0;
+        let mut failures = Vec::new();
         for (rule, finding) in &work {
             if token.load(Ordering::Relaxed) {
                 break;
@@ -426,11 +428,25 @@ fn clean(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
             sum.bytes += swept.bytes;
             sum.busy += swept.busy;
             sum.changed += swept.changed;
+            if swept.failed > 0 {
+                failures.push(rule.name.clone());
+            }
+            sum.failed += swept.failed;
+            sum.gone += swept.gone;
         }
-        if let Some((files, bytes)) = bin.filter(|_| !token.load(Ordering::Relaxed) && places.recycle_bin) {
-            if sweep::empty_recycle_bin() {
-                sum.files += files;
-                sum.bytes += bytes;
+        if let Some(bin) = bin.filter(|_| places.recycle_bin) {
+            use crate::workspace::recycle_bin::BinOutcome;
+            let before_bin = sum.failed;
+            bin.clean(&token, |outcome| match outcome {
+                BinOutcome::Removed(bytes) => {
+                    sum.files += 1;
+                    sum.bytes = sum.bytes.saturating_add(bytes);
+                }
+                BinOutcome::Changed => sum.changed += 1,
+                BinOutcome::Failed => sum.failed += 1,
+            });
+            if sum.failed > before_bin {
+                failures.push("Recycle Bin".to_owned());
             }
         }
         finished.store(true, Ordering::Relaxed);
@@ -451,7 +467,11 @@ fn clean(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
             }
             ui.set_done(1.);
             ui.set_size(format_bytes(sum.bytes).into());
-            ui.set_note(report(&sum, opened, stopped).into());
+            let mut message = report(&sum, opened, stopped);
+            if !failures.is_empty() {
+                message.push_str(&format!("  ·  Check {}", failures.join(", ")));
+            }
+            ui.set_note(message.into());
             ui.set_room(match (before, free) {
                 (Some(before), Some(free)) => format!("{} is free on this drive now, {} before", format_bytes(free), format_bytes(before)).into(),
                 _ => Default::default(),
@@ -474,6 +494,12 @@ fn report(sum: &Swept, opened: u64, stopped: bool) -> String {
     if sum.changed > 0 {
         parts.push(format!("{} changed since the look and kept", grouped(&sum.changed.to_string())));
     }
+    if sum.failed > 0 {
+        parts.push(format!("{} failed", sum.failed));
+    }
+    if sum.gone > 0 {
+        parts.push(format!("{} already gone", sum.gone));
+    }
     if opened > 0 {
         parts.push(format!("{} kept because their app was opened", grouped(&opened.to_string())));
     }
@@ -486,10 +512,12 @@ mod tests {
 
     #[test]
     fn the_report_says_what_stayed() {
-        let sum = Swept { files: 1200, bytes: 5, busy: 3, changed: 0 };
+        let partial = Swept { failed: 2, gone: 1, ..Swept::default() };
+        assert_eq!(report(&partial, 0, true), "Stopped  ·  0 files deleted  ·  2 failed  ·  1 already gone");
+        let sum = Swept { files: 1200, bytes: 5, busy: 3, ..Swept::default() };
         assert_eq!(report(&sum, 0, false), "1,200 files deleted  ·  3 in use and kept");
         assert_eq!(report(&Swept::default(), 4, true), "Stopped  ·  0 files deleted  ·  4 kept because their app was opened");
         assert_eq!(remember(&Saved::default()), "");
-        assert!(remember(&Saved { last: Some((0, 1024)), total: 2048, ..Saved::default() }).ends_with("1.0 KB freed  ·  2.0 KB in total"));
+        assert!(remember(&Saved { last: Some((0, 1024)), total: 2048, ..Saved::default() }).ends_with("1.0 KB removed  ·  2.0 KB in total"));
     }
 }

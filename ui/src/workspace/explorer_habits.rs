@@ -376,6 +376,22 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert!(desk.ui.get_browsing());
     assert!(from.join("New").is_dir());
 
+    // A refresh can replace the selection without a click on a different row.
+    desk.ui.invoke_file_command(crate::FileCommand::Delete);
+    desk.until("delete identity check", |ui| ui.get_recycle_ready());
+    {
+        let mut state = browser.state.lock().unwrap();
+        let pane = state.active_mut().unwrap().active_mut();
+        let index = pane.entries.iter().position(|e| e.path == from.join("delta.txt")).unwrap();
+        pane.pick(index, false, false);
+    }
+    desk.ui.invoke_confirm_delete();
+    desk.ui.invoke_confirm_delete();
+    assert!(desk.ui.get_action_notice().contains("Selection changed"));
+    assert!(from.join("New").is_dir() && from.join("delta.txt").is_file());
+    assert!(!desk.ui.get_transfer_busy());
+    desk.turn();
+
     // Right-clicking empty space offers folder actions, and a file offers its own.
     desk.click(&[], last + 100., PointerEventButton::Right);
     let labels = |ui: &WorkspaceWindow| -> Vec<String> {
@@ -564,6 +580,17 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert!(desk.ui.get_result_delete().is_empty());
     assert!(!desk.ui.get_browsing());
 
+    // A refreshed result must not inherit a previous confirmation.
+    desk.ui.invoke_result_command(crate::FileCommand::Delete);
+    desk.until("search target reviewed", |ui| ui.get_result_delete_ready());
+    search.lock().unwrap().paths.swap(0, 1);
+    desk.ui.invoke_delete_results();
+    assert!(desk.ui.get_action_notice().contains("Selection changed"));
+    assert!(from.join("x.txt").is_file());
+    search.lock().unwrap().paths.swap(0, 1);
+    desk.ui.set_result_delete("".into());
+    desk.turn();
+
     // Keys typed in the search box never reach the files.
     desk.ui.invoke_focus_search();
     desk.press(&[], Key::Delete);
@@ -583,6 +610,28 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     icons_look_like_explorer(&desk, root.path());
     phones_feel_like_folders(&desk, &browser, root.path());
     results_in_archives_work_like_files(&desk, &browser, root.path(), &search);
+
+    // Measure the UI callback separately from the background file checks.
+    let bulk = root.path().join("delete review");
+    fs::create_dir(&bulk).unwrap();
+    for i in 0..1000 {
+        fs::write(bulk.join(format!("{i}.txt")), "fixture").unwrap();
+    }
+    assert!(browser.open_tab(&desk.ui, bulk.clone(), true));
+    desk.ui.invoke_begin_browsing();
+    desk.open(&bulk);
+    desk.ui.invoke_file_command(crate::FileCommand::SelectAll);
+    desk.turn();
+    assert_eq!(browser.selected_files().len(), 1000);
+    let start = Instant::now();
+    desk.ui.invoke_file_command(crate::FileCommand::Delete);
+    let dispatched = start.elapsed();
+    desk.until("1,000 delete checks", |ui| ui.get_recycle_ready());
+    eprintln!("Delete review, 1000 items: UI callback {dispatched:?}, ready by {:?}", start.elapsed());
+    desk.press(&[], Key::Escape);
+    assert!(!desk.ui.get_confirm_recycle());
+    desk.ui.invoke_confirm_delete();
+    assert_eq!(fs::read_dir(bulk).unwrap().count(), 1000);
 }
 
 /// Drawing a box, Ctrl+Z after a delete, shortcuts, the creation date and what belongs to Windows.
@@ -708,7 +757,10 @@ fn everyday_basics(desk: &Desk, browser: &Browser, root: &Path) {
     };
     select("item 10.txt");
     desk.press(&[Key::Shift], Key::DownArrow);
-    desk.ui.invoke_recycle_selection();
+    desk.ui.invoke_file_command(crate::FileCommand::Delete);
+    desk.until("both items checked", |ui| ui.get_recycle_ready());
+    desk.ui.invoke_confirm_delete();
+    desk.ui.invoke_confirm_delete();
     desk.until("the deleted files", |ui| ui.get_first().rows.row_count() == 59 && !ui.get_transfer_busy());
     assert!(!place.join("item 10.txt").exists());
     desk.ui.invoke_focus_list();

@@ -85,6 +85,7 @@ impl Phase {
 }
 
 pub(super) struct Request {
+    pub reviewed: Option<Arc<file_jobs::Reviewed>>,
     pub kind: Kind,
     pub paths: Vec<PathBuf>,
     pub folder: Option<PathBuf>,
@@ -112,7 +113,7 @@ pub(super) type Then = Box<dyn FnOnce(Vec<PathBuf>) -> String + Send>;
 
 impl Request {
     pub fn new(kind: Kind, paths: Vec<PathBuf>, folder: Option<PathBuf>) -> Self {
-        Self { kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None, pick: None, keep: None, title: None, then: None }
+        Self { reviewed: None, kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None, pick: None, keep: None, title: None, then: None }
     }
 }
 
@@ -147,6 +148,7 @@ pub(super) struct Job {
     policy: Option<Conflict>,
     pub verify: bool,
     cut: Option<u32>,
+    reviewed: Option<Arc<file_jobs::Reviewed>>,
     _hold: Option<tempfile::TempDir>,
     _keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pick: Option<Arc<Pick>>,
@@ -332,6 +334,7 @@ impl Queue {
             policy: request.policy,
             verify: request.verify || request.kind.packs(),
             cut: request.cut,
+            reviewed: request.reviewed,
             _hold: request.hold,
             _keep: request.keep,
             pick: request.pick,
@@ -1152,7 +1155,8 @@ impl Queue {
         self.edit(id, |job| job.phase = Phase::Running);
         let paths: Vec<_> = items.into_iter().map(|item| item.source).collect();
         let mut handled = HashSet::new();
-        let receipts = file_jobs::recycle_many(&paths, control, |path, result| {
+        let reviewed = self.edit(id, |job| job.reviewed.clone()).flatten();
+        let receipts = file_jobs::recycle_checked(&paths, reviewed.as_deref(), control, |path, result| {
             handled.insert(path.to_owned());
             if let Err(error) = &result {
                 problems.lock().unwrap().push(Problem {
@@ -1193,6 +1197,9 @@ impl Queue {
             } else {
                 Phase::Done
             };
+            if job.phase == Phase::Done {
+                job.reviewed = None;
+            }
             let packs = job.kind.packs();
             let stopped = std::mem::take(&mut job.message);
             let files = job.progress.files.load(Ordering::Relaxed);

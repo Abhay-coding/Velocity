@@ -114,10 +114,10 @@ impl State {
 }
 
 /// Recycles each item and returns the ones that left, with a message for the user.
-pub(super) fn recycle_all(paths: Vec<PathBuf>, cancel: &AtomicBool) -> (Vec<PathBuf>, String, Vec<Receipt>) {
+pub(super) fn recycle_all(paths: Vec<PathBuf>, reviewed: Option<&file_jobs::Reviewed>, cancel: &AtomicBool) -> (Vec<PathBuf>, String, Vec<Receipt>) {
     let mut sent = Vec::new();
     let mut problems = Vec::new();
-    let receipts = file_jobs::recycle_many(&paths, &TransferControl::new(cancel), |path, result| match result {
+    let receipts = file_jobs::recycle_checked(&paths, reviewed, &TransferControl::new(cancel), |path, result| match result {
         Ok(()) => sent.push(path.to_owned()),
         Err(error) => problems.push(format!("{} · {error:#}", path.display())),
     });

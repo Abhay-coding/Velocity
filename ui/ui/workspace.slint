@@ -915,6 +915,10 @@ export component WorkspaceShell inherits Rectangle {
     callback apply-rename(bool);
     callback duplicate-selection();
     callback recycle-selection();
+    callback confirm-delete();
+    callback cancel-delete();
+    in-out property <bool> recycle-ready;
+    changed confirm-recycle => { if !confirm-recycle { cancel-delete(); } }
     callback paste-text-file();
     callback cancel-transfer();
     callback reverse-transfer(bool);
@@ -1499,7 +1503,7 @@ export component WorkspaceShell inherits Rectangle {
             if confirm-recycle: HorizontalLayout {
                 spacing: 5px;
                 Text { text: delete-prompt; color: Theme.ink; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: assertive; }
-                Button { text: "Move to Recycle Bin"; compact: true; primary: true; init => { self.focus-button(); } clicked => { confirm-recycle = false; recycle-selection(); focus-list(); } }
+                Button { text: recycle-ready ? "Move to Recycle Bin" : "Checking…"; compact: true; primary: true; init => { self.focus-button(); } clicked => { if recycle-ready { confirm-delete(); focus-list(); } } }
                 Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
             }
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }

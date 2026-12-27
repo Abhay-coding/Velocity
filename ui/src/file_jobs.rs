@@ -1458,8 +1458,28 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
     Ok(())
 }
 
-/// Sends many items in groups, and reports each one as it leaves or fails. The receipts bring them back.
-pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
+#[test]
+fn reviewed_delete_rejects_a_replacement_at_the_same_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selection.txt");
+    std::fs::write(&path, "before").unwrap();
+    let expected = std::collections::HashMap::from([(path.clone(), file_identity(&path).unwrap())]);
+    std::fs::rename(&path, dir.path().join("old")).unwrap();
+    std::fs::write(&path, "replacement").unwrap();
+    let mut rejected = false;
+    recycle_checked(std::slice::from_ref(&path), Some(&expected), &TransferControl::new(&AtomicBool::new(false)), |_, result| rejected = result.is_err());
+    assert!(rejected);
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+}
+
+pub(crate) type Reviewed = std::collections::HashMap<PathBuf, Identity>;
+
+pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
+    recycle_checked(paths, None, control, done)
+}
+
+/// Check reviewed identities again after any queue delay, including retries.
+pub(crate) fn recycle_checked(paths: &[PathBuf], expected: Option<&Reviewed>, control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
     let started = std::time::SystemTime::now();
     let mut sent = Vec::new();
@@ -1475,7 +1495,12 @@ pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut
                 if !parents.contains_key(folder) {
                     parents.insert(folder, pin_folders(folder)?);
                 }
-                open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)
+                let file = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
+                if let Some(reviewed) = expected {
+                    let original = reviewed.get(path).context("Could not verify this item. Select it again")?;
+                    ensure!(Identity::read(&file)? == *original, "Item changed. Review it again");
+                }
+                Ok(file)
             });
             match opened {
                 Ok(file) => ready.push((path.as_path(), file)),
@@ -1488,7 +1513,7 @@ pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, mut
         drop(ready);
         for path in names {
             let gone = path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-            let result = if gone { Ok(()) } else { recycle_verified(path, None, control.cancel) };
+            let result = if gone { Ok(()) } else { recycle_verified(path, expected.and_then(|map| map.get(path).copied()), control.cancel) };
             if result.is_ok() {
                 sent.push(path.to_owned());
             }

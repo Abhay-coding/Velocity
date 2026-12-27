@@ -16,18 +16,37 @@ use crate::{
 use super::{
     context_menu::{Choice, Row},
     convert,
-    file_commands::{delete_prompt, name_stem},
+    file_commands::{delete_prompt, name_stem, PendingDelete},
     found::{Archives, Way},
     queue::Kind,
     transfers, Browser,
 };
+
+#[derive(PartialEq)]
+struct SearchContext {
+    query: slint::SharedString,
+    filters: slint::SharedString,
+    scope: slint::SharedString,
+    kind: i32,
+}
+
+impl SearchContext {
+    fn current(ui: &WorkspaceWindow) -> Self {
+        Self {
+            query: ui.get_query_text(),
+            filters: ui.get_visual_filters(),
+            scope: ui.get_project_scope(),
+            kind: ui.get_result_filter(),
+        }
+    }
+}
 
 struct SearchMenu {
     browser: Browser,
     search: Arc<Mutex<SearchState>>,
     open: RefCell<Option<(Targets, Vec<Row>)>>,
     renaming: RefCell<Option<PathBuf>>,
-    deleting: RefCell<Vec<PathBuf>>,
+    deleting: RefCell<Option<(PendingDelete, SearchContext)>>,
 }
 
 #[derive(Clone, Default)]
@@ -95,9 +114,19 @@ impl Browser {
             }
         });
         let weak = ui.as_weak();
+        let cancel = menu.clone();
+        ui.on_cancel_result_delete(move || { cancel.deleting.take(); });
         ui.on_delete_results(move || {
             if let Some(ui) = weak.upgrade() {
-                menu.delete(&ui);
+                if !ui.get_result_delete_ready() || ui.get_result_delete().is_empty() { return; }
+                let Some((plan, context)) = menu.deleting.take() else { return };
+                let files = menu.targets(&ui).files;
+                let Some(ids) = plan.checked(&files).filter(|_| !ui.get_browsing()
+                    && SearchContext::current(&ui) == context) else {
+                    menu.notify(&ui, "Selection changed. Review the items again.");
+                    return;
+                };
+                menu.delete(&ui, files, Some(ids));
             }
         });
     }
@@ -279,10 +308,12 @@ impl SearchMenu {
             }
             FileCommand::Delete => {
                 let prompt = delete_prompt(&files);
-                *self.deleting.borrow_mut() = files;
                 if !crate::options::asks_before_deleting() {
-                    return self.delete(ui);
+                    return self.delete(ui, files, None);
                 }
+                ui.set_result_delete_ready(false);
+                self.deleting.replace(Some((PendingDelete::start(&self.browser, ui, files, true),
+                    SearchContext::current(ui))));
                 ui.set_result_delete(prompt.into());
             }
             _ => {}
@@ -312,8 +343,7 @@ impl SearchMenu {
             });
     }
 
-    fn delete(&self, ui: &WorkspaceWindow) {
-        let files = std::mem::take(&mut *self.deleting.borrow_mut());
+    fn delete(&self, ui: &WorkspaceWindow, files: Vec<PathBuf>, reviewed: Option<Arc<file_jobs::Reviewed>>) {
         if files.is_empty() {
             return;
         }
@@ -321,7 +351,7 @@ impl SearchMenu {
         let (weak, search) = (ui.as_weak(), self.search.clone());
         self.browser
             .job(ui, "Sending files to the Recycle Bin…", move |cancel| {
-                let (sent, message, receipts) = transfers::recycle_all(files, cancel);
+                let (sent, message, receipts) = transfers::recycle_all(files, reviewed.as_deref(), cancel);
                 let gone: Vec<_> = sent.into_iter().map(|path| (path, None)).collect();
                 let _ = weak.upgrade_in_event_loop(move |ui| settle(&ui, &search, &gone));
                 Ok((message, receipts))

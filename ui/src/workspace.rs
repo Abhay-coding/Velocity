@@ -55,7 +55,7 @@ mod places;
 pub(crate) mod pretend_bin;
 pub(crate) mod quick;
 mod queue;
-mod recycle_bin;
+pub(crate) mod recycle_bin;
 pub(crate) use recycle_bin::{in_bin_since, undelete};
 mod rename_batch;
 mod search_menu;

@@ -2,7 +2,8 @@
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
-    sync::Mutex,
+    rc::Rc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -12,14 +13,75 @@ use crate::{file_jobs, FileCommand, WorkspaceWindow};
 
 use super::{clipboard, model::Workspace, paint_marks, paint_pane, Browser};
 
+pub(super) struct PendingDelete {
+    files: Vec<PathBuf>,
+    reviewed: Arc<OnceLock<Arc<file_jobs::Reviewed>>>,
+}
+
+impl PendingDelete {
+    pub(super) fn start(browser: &Browser, ui: &WorkspaceWindow, files: Vec<PathBuf>, search: bool) -> Self {
+        let reviewed = Arc::new(OnceLock::new());
+        let ticket = Arc::downgrade(&reviewed);
+        let weak = ui.as_weak();
+        let paths = files.clone();
+        browser.services.runtime.spawn_blocking(move || {
+            let mut identities = file_jobs::Reviewed::with_capacity(paths.len());
+            for path in paths {
+                if ticket.strong_count() == 0 {
+                    return;
+                }
+                if let Ok(id) = file_jobs::file_identity(&path) {
+                    identities.insert(path, id);
+                }
+            }
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let Some(current) = ticket.upgrade() else { return };
+                let _ = current.set(Arc::new(identities));
+                if search {
+                    ui.set_result_delete_ready(true);
+                } else {
+                    ui.set_recycle_ready(true);
+                }
+            });
+        });
+        Self { files, reviewed }
+    }
+
+    pub(super) fn checked(self, current: &[PathBuf]) -> Option<Arc<file_jobs::Reviewed>> {
+        if self.files != current {
+            return None;
+        }
+        self.reviewed.get().cloned()
+    }
+}
+
 const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 impl Browser {
     pub(super) fn wire_file_commands(&self, ui: &WorkspaceWindow) {
         let (this, weak) = (self.clone(), ui.as_weak());
+        let pending = Rc::new(RefCell::new(None::<(super::model::ReadKey, PendingDelete)>));
+        let cancel = pending.clone();
+        ui.on_cancel_delete(move || { cancel.take(); });
+        let (owner, window, prompt) = (self.clone(), ui.as_weak(), pending.clone());
+        ui.on_confirm_delete(move || {
+            let Some(ui) = window.upgrade() else { return };
+            if !ui.get_confirm_recycle() || !ui.get_recycle_ready() { return; }
+            let Some((key, plan)) = prompt.take() else { return };
+            ui.set_confirm_recycle(false);
+            let files = owner.selected_files();
+            let context = owner.state.lock().unwrap().active().map(|tab| tab.active().key(tab.id));
+            let Some(ids) = plan.checked(&files).filter(|_| ui.get_browsing() && context == Some(key)) else {
+                ui.set_action_notice("Selection changed. Review the items again.".into());
+                return;
+            };
+            let mut request = super::queue::Request::new(super::queue::Kind::Recycle, files, None);
+            request.reviewed = Some(ids);
+            owner.enqueue(&ui, request);
+        });
         ui.on_file_command(move |command| {
             if let Some(ui) = weak.upgrade() {
-                this.run_file_command(&ui, command);
+                this.run_file_command(&ui, command, &pending);
             }
         });
         let (this, weak) = (self.clone(), ui.as_weak());
@@ -74,7 +136,8 @@ impl Browser {
         });
     }
 
-    fn run_file_command(&self, ui: &WorkspaceWindow, command: FileCommand) {
+    fn run_file_command(&self, ui: &WorkspaceWindow, command: FileCommand,
+        pending: &RefCell<Option<(super::model::ReadKey, PendingDelete)>>) {
         self.finish_rename(ui, false);
         // Pastes and deletes join the queue instead of waiting here.
         let waits = !matches!(
@@ -104,6 +167,9 @@ impl Browser {
                     return ui.invoke_recycle_selection();
                 }
                 ui.set_delete_prompt(delete_prompt(&files).into());
+                let Some(key) = self.state.lock().unwrap().active().map(|tab| tab.active().key(tab.id)) else { return };
+                ui.set_recycle_ready(false);
+                pending.replace(Some((key, PendingDelete::start(self, ui, files, false))));
                 ui.set_confirm_recycle(true);
             }
             FileCommand::Undo | FileCommand::Redo => {

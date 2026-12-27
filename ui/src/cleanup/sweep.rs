@@ -9,7 +9,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE, INVALID_HANDLE_VALUE},
+    Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         CreateFileW, FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandle, GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -48,6 +48,7 @@ pub(super) enum State {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Finding {
     pub state: State,
+    pub bin: crate::workspace::recycle_bin::BinPreview,
     pub roots: Vec<PathBuf>,
     /// Deepest first, so that a folder comes after what is in it.
     pub items: Vec<Found>,
@@ -104,9 +105,14 @@ pub(super) fn look(rule: &Rule, places: &Places, running: &HashSet<String>, admi
     let mut finding = Finding::default();
     if rule.bin {
         if places.recycle_bin {
-            let (files, bytes) = recycle_bin();
-            (finding.files, finding.bytes) = (files, bytes);
-            finding.state = if files > 0 { State::Ready } else { State::Empty };
+            match crate::workspace::recycle_bin::preview_bin(cancel) {
+                Ok(bin) => {
+                    (finding.files, finding.bytes) = bin.totals();
+                    finding.bin = bin;
+                    finding.state = if finding.files > 0 { State::Ready } else { State::Empty };
+                }
+                Err(_) => finding.state = State::Skipped("Could not verify the Recycle Bin. Scan again.".into()),
+            }
         }
         return finding;
     }
@@ -183,12 +189,15 @@ pub(super) struct Swept {
     pub bytes: u64,
     pub busy: u64,
     pub changed: u64,
+    pub gone: u64,
+    pub failed: u64,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 enum Kept {
     Busy,
     Changed,
+    Failed,
     Gone,
 }
 
@@ -210,15 +219,16 @@ pub(super) fn sweep(finding: &Finding, places: &Places, cancel: &AtomicBool, pro
             continue;
         }
         progress.files.fetch_add(1, Ordering::Relaxed);
-        progress.bytes.fetch_add(item.size, Ordering::Relaxed);
         match result {
             Ok(()) => {
                 swept.files += 1;
                 swept.bytes += item.size;
+                progress.bytes.fetch_add(item.size, Ordering::Relaxed);
             }
             Err(Kept::Busy) => swept.busy += 1,
             Err(Kept::Changed) => swept.changed += 1,
-            Err(Kept::Gone) => {}
+            Err(Kept::Gone) => swept.gone += 1,
+            Err(Kept::Failed) => swept.failed += 1,
         }
     }
     swept
@@ -232,7 +242,8 @@ fn ticks(time: FILETIME) -> u64 {
 fn remove(item: &Found, root: &Path) -> Result<(), Kept> {
     let failed = || match unsafe { GetLastError() } {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Kept::Gone,
-        _ => Kept::Busy,
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => Kept::Busy,
+        _ => Kept::Failed,
     };
     let long: Vec<u16> = r"\\?\".encode_utf16().chain(item.path.as_os_str().encode_wide()).chain([0]).collect();
     let open = |access| {
@@ -258,7 +269,7 @@ fn remove(item: &Found, root: &Path) -> Result<(), Kept> {
     let handle = file.as_raw_handle() as HANDLE;
     let mut data: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(handle, &mut data) } == 0 {
-        return Err(Kept::Busy);
+        return Err(Kept::Failed);
     }
     let folder = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     let size = (data.nFileSizeHigh as u64) << 32 | data.nFileSizeLow as u64;
@@ -278,7 +289,7 @@ fn remove(item: &Found, root: &Path) -> Result<(), Kept> {
     }
     let wish = FILE_DISPOSITION_INFO { DeleteFile: true };
     match unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const wish).cast(), size_of_val(&wish) as u32) } {
-        0 => Err(Kept::Busy),
+        0 => Err(failed()),
         _ => Ok(()),
     }
 }
@@ -296,22 +307,6 @@ fn place_of(handle: HANDLE) -> Option<PathBuf> {
         }
         buffer.resize(length + 1, 0);
     }
-}
-
-/// Files and bytes in the Recycle Bins of all drives.
-fn recycle_bin() -> (u64, u64) {
-    use windows::{core::PCWSTR, Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO}};
-    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
-    match unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) } {
-        Ok(()) => (info.i64NumItems.max(0) as u64, info.i64Size.max(0) as u64),
-        Err(_) => (0, 0),
-    }
-}
-
-pub(super) fn empty_recycle_bin() -> bool {
-    use windows::{core::PCWSTR, Win32::{Foundation::HWND, UI::Shell::{SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND}}};
-    let _apartment = crate::shell_windows::Apartment::enter();
-    unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) }.is_ok()
 }
 
 /// The names of all programs that run now.
@@ -434,6 +429,23 @@ mod tests {
         assert_eq!((swept.files, swept.bytes, swept.busy, swept.changed), (2, 20, 0, 0));
         assert!(!temp.join("setup").exists() && !readonly.exists());
         assert!(new.exists() && key.exists() && temp.is_dir(), "The folder itself, new files and keys stay");
+    }
+
+    #[test]
+    fn cancellation_and_disappearing_files_do_not_inflate_totals() {
+        let pc = Pc::new();
+        let temp = pc.1.local.join("Temp");
+        let gone = pc.file(&temp.join("gone.tmp"), 50);
+        let keep = pc.file(&temp.join("keep.tmp"), 50);
+        let finding = see("temp", &pc, &[]);
+        let progress = Progress { files: 0.into(), bytes: 0.into() };
+        let stopped = sweep(&finding, &pc.1, &AtomicBool::new(true), &progress);
+        assert_eq!(stopped.files, 0);
+        assert!(gone.exists() && keep.exists());
+        fs::remove_file(gone).unwrap();
+        let result = sweep(&finding, &pc.1, &AtomicBool::new(false), &progress);
+        assert_eq!((result.files, result.bytes, result.gone), (1, 10, 1));
+        assert_eq!(progress.bytes.load(Ordering::Relaxed), 10);
     }
 
     #[test]

@@ -383,6 +383,9 @@ export component SearchBar inherits VelocityWindow {
     callback result-command(FileCommand);
     callback finish-result-rename(bool);
     callback delete-results();
+    callback cancel-result-delete();
+    in property <bool> result-delete-ready;
+    changed result-delete => { if result-delete == "" { cancel-result-delete(); } }
     in-out property <bool> result-notice;
     in-out property <string> result-delete;
     in-out property <string> result-rename-path;
@@ -524,6 +527,9 @@ export component SearchBar inherits VelocityWindow {
     callback apply-rename <=> shell.apply-rename;
     callback duplicate-selection <=> shell.duplicate-selection;
     callback recycle-selection <=> shell.recycle-selection;
+    callback confirm-delete <=> shell.confirm-delete;
+    callback cancel-delete <=> shell.cancel-delete;
+    in-out property <bool> recycle-ready <=> shell.recycle-ready;
     callback paste-text-file <=> shell.paste-text-file;
     callback cancel-transfer <=> shell.cancel-transfer;
     callback reverse-transfer <=> shell.reverse-transfer;
@@ -759,6 +765,7 @@ export component SearchBar inherits VelocityWindow {
     property <bool> hint-in-footer: wide && show-shortcuts && !has-selection && hotkey-hint != "" && coverage != "";
     callback toggle-compact();
     changed browsing => {
+        if browsing { result-delete = ""; } else { confirm-recycle = false; }
         file-menu-open = false;
         reset-result-actions();
         quick-files = false;
@@ -2378,7 +2385,7 @@ export component SearchBar inherits VelocityWindow {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: result-delete; color: Theme.ink; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: assertive; }
-                    Button { text: "Move to Recycle Bin"; compact: true; primary: true; init => { self.focus-button(); } clicked => { result-keys.focus(); delete-results(); result-delete = ""; } }
+                    Button { text: result-delete-ready ? "Move to Recycle Bin" : "Checking…"; compact: true; primary: true; init => { self.focus-button(); } clicked => { if result-delete-ready { result-keys.focus(); delete-results(); result-delete = ""; } } }
                     Button { text: "Cancel"; compact: true; quiet: true; clicked => { result-keys.focus(); result-delete = ""; } }
                 }
             }

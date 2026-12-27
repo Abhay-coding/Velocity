@@ -183,7 +183,7 @@ export component CleanupWindow inherits VelocityWindow {
                         VerticalLayout { alignment: center; horizontal-stretch: 0; Ring { done: stage == 1 ? 1 : root.done; busy: stage == 0 || stage == 2; finished: stage == 3; } }
                         VerticalLayout {
                             horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 2px;
-                            Text { text: stage == 0 ? "Preview" : stage == 1 ? "You can free" : stage == 2 ? "Freed so far" : "All done. You freed"; color: Theme.muted; font-size: 12.5px * Theme.text-scale; font-weight: 600; }
+                            Text { text: stage == 0 ? "Preview" : stage == 1 ? "Estimated size" : stage == 2 ? "Removed so far" : "Size of removed items"; color: Theme.muted; font-size: 12.5px * Theme.text-scale; font-weight: 600; }
                             Text { text: stage == 0 ? floor(done * 100) + "%" : size; color: Theme.ink; font-size: 33px * Theme.text-scale; font-weight: 700; accessible-live-region: stage == 1 || stage == 3 ? AccessibleLiveness.polite : AccessibleLiveness.off; }
                             Text { text: note; color: Theme.muted; font-size: 12.5px * Theme.text-scale; wrap: word-wrap; }
                             if stage == 3 && room != "": Text { text: room; color: Theme.ink; font-size: 12.5px * Theme.text-scale; wrap: word-wrap; }

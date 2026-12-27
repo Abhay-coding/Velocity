@@ -221,6 +221,59 @@ fn restore(item: &Deleted) -> Result<(PathBuf, bool)> {
     Ok((place, renamed))
 }
 
+/// The cleanup window can only remove entries from its own preview.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BinPreview(Vec<(Deleted, file_jobs::Identity)>);
+
+pub(crate) enum BinOutcome {
+    Removed(u64),
+    Changed,
+    Failed,
+}
+
+pub(crate) fn preview_bin(cancel: &AtomicBool) -> Result<BinPreview> {
+    scan_for_cleanup(&bins(), cancel)
+}
+
+fn scan_for_cleanup(roots: &[PathBuf], cancel: &AtomicBool) -> Result<BinPreview> {
+    let mut entries = Vec::new();
+    for root in roots {
+        for child in fs::read_dir(root)? {
+            anyhow::ensure!(!cancel.load(Ordering::Acquire), "Scan stopped");
+            let child = child?;
+            if child.file_name().to_string_lossy().starts_with("$I") {
+                let entry = read(&child.path()).context("Recycle Bin changed during scan")?;
+                let identity = file_jobs::file_identity(&entry.item)?;
+                entries.push((entry, identity));
+            }
+        }
+    }
+    Ok(BinPreview(entries))
+}
+
+impl BinPreview {
+    pub(crate) fn totals(&self) -> (u64, u64) {
+        (self.0.len() as u64, self.0.iter().fold(0u64, |n, (item, _)| n.saturating_add(item.size)))
+    }
+
+    pub(crate) fn clean(&self, cancel: &AtomicBool, mut report: impl FnMut(BinOutcome)) {
+        for (entry, identity) in &self.0 {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            if read(&entry.record).as_ref() != Some(entry)
+                || file_jobs::file_identity(&entry.item).ok().as_ref() != Some(identity)
+            {
+                report(BinOutcome::Changed);
+            } else if purge(entry).is_ok() {
+                report(BinOutcome::Removed(entry.size));
+            } else {
+                report(BinOutcome::Failed);
+            }
+        }
+    }
+}
+
 /// Deletes for good. Links are removed without touching what they point to.
 fn purge(item: &Deleted) -> io::Result<()> {
     use std::os::windows::fs::FileTypeExt;
@@ -365,6 +418,27 @@ mod tests {
         fs::write(bin.join(format!("$I{code}")), record).unwrap();
         fs::write(bin.join(format!("$R{code}")), text).unwrap();
         read(&bin.join(format!("$I{code}"))).unwrap()
+    }
+
+    #[test]
+    fn cleanup_keeps_new_changed_and_canceled_items() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        let put = |name| bury(&bin, name, &root.path().join(name), "old");
+        let a = put("AAAAAA");
+        let b = put("BBBBBB");
+        let cancel = AtomicBool::new(false);
+        let snapshot = scan_for_cleanup(&[bin.clone()], &cancel).unwrap();
+        let c = put("CCCCCC");
+        fs::write(&b.item, "changed after preview").unwrap();
+        let mut seen = Vec::new();
+        snapshot.clean(&AtomicBool::new(true), |outcome| seen.push(outcome));
+        assert!(seen.is_empty());
+        snapshot.clean(&cancel, |outcome| seen.push(outcome));
+        assert_eq!(seen.len(), 2);
+        assert!(!a.item.exists() && !a.record.exists());
+        assert!(b.item.exists() && c.item.exists());
+        assert_eq!(fs::read(b.item).unwrap(), b"changed after preview");
     }
 
     #[test]
