@@ -1,6 +1,6 @@
 //! Scans one snapshot, applies the filters and keeps the best rows for a page.
 
-use std::{collections::{BinaryHeap, HashMap}, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use memchr::memmem::Finder;
 use velocity_core::index_provider::Ranking;
@@ -60,7 +60,7 @@ pub(crate) struct Page {
     /// What each row is ordered by. Empty when that is the name alone.
     pub(crate) keys: Vec<(u64, u64)>,
     pub(crate) total: usize,
-    /// Changes whenever a match, its date or its size changes.
+    /// Changes whenever a match, its date or its size changes. Zero when the search uses neither.
     pub(crate) fingerprint: u64,
 }
 
@@ -78,26 +78,79 @@ pub(crate) struct Scan<'a, R> {
     pub(crate) renamed: &'a HashMap<usize, String>,
 }
 
+/// Keeps the smallest keys. Far pages keep many, so they are cut now and then instead of being held in order.
+struct Best {
+    keep: usize,
+    keys: Vec<Key>,
+    /// Only keys below this one can still be on the page.
+    worst: Option<Key>,
+}
+
+impl Best {
+    fn new(keep: usize) -> Self {
+        Self { keep, keys: Vec::new(), worst: None }
+    }
+
+    fn push(&mut self, key: Key) {
+        if self.keep == 0 || self.worst.is_some_and(|worst| key >= worst) {
+            return;
+        }
+        self.keys.push(key);
+        if self.keys.len() >= self.keep.saturating_add((self.keep / 2).max(1024)) {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        if self.keep > 0 && self.keys.len() > self.keep {
+            self.worst = Some(*self.keys.select_nth_unstable(self.keep - 1).1);
+            self.keys.truncate(self.keep);
+        }
+    }
+
+    /// The kept keys in order, without the first `offset`.
+    fn page(mut self, offset: usize) -> Vec<Key> {
+        self.cut();
+        if offset >= self.keys.len() {
+            return Vec::new();
+        }
+        if offset > 0 {
+            self.keys.select_nth_unstable(offset);
+        }
+        let mut page = self.keys.split_off(offset);
+        page.sort_unstable();
+        page
+    }
+}
+
 struct Collector<'a, R> {
     scan: &'a Scan<'a, R>,
     wanted: Vec<&'a Finder<'static>>,
-    keep: usize,
-    best: BinaryHeap<Key>,
+    /// Terms to compare with the name, and those that need more than the name.
+    by_name: Vec<&'a Term>,
+    by_entry: Vec<&'a Term>,
+    uses_metadata: bool,
+    best: Best,
     page: Page,
 }
 
 impl<R: Rows> Collector<'_, R> {
     fn visit(&mut self, index: usize, name: &str) {
         let scan = self.scan;
-        if !scan.terms.iter().all(|term| term.allows_name(name)) && !scan.renamed.contains_key(&index) {
-            return;
-        }
-        if !scan.terms.iter().all(|term| scan.list.matches(term, index, name)) && !scan.renamed.contains_key(&index) {
+        let matches = self.by_name.iter().all(|term| term.allows_name(name))
+            && self.by_entry.iter().all(|term| scan.list.matches(term, index, name));
+        if !matches && !scan.renamed.contains_key(&index) {
             return;
         }
         let page = &mut self.page;
         let position = page.total;
         page.total += 1;
+        if !self.uses_metadata {
+            if position >= scan.offset && page.rows.len() < scan.limit {
+                page.rows.push(index);
+            }
+            return;
+        }
         // Each value is read once, so the order and the fingerprint always agree.
         let (modified, size) = scan.list.details(index);
         let after = if matches!(scan.rank, Ranking::Newest | Ranking::Relevance) { scan.after.get(&index) } else { None };
@@ -116,13 +169,7 @@ impl<R: Rows> Collector<'_, R> {
             Ranking::Relevance => (relevance(&self.wanted, name, scan.list.is_directory(index)), !modified, index as u32),
             Ranking::Newest | Ranking::Name => (!modified, 0, index as u32),
         };
-        if self.best.len() < self.keep {
-            self.best.push(key);
-        } else if let Some(mut worst) = self.best.peek_mut() {
-            if key < *worst {
-                *worst = key;
-            }
-        }
+        self.best.push(key);
     }
 }
 
@@ -134,11 +181,18 @@ impl<R: Rows> Scan<'_, R> {
         }).collect();
         let anchor = wanted.iter().copied().filter(|finder| !finder.needle().is_empty() && !finder.needle().contains(&0))
             .max_by_key(|finder| finder.needle().len());
+        // The names of the list are looked through for this one word, so each match has it already.
+        let anchor = anchor.filter(|_| self.only.is_none() && self.renamed.is_empty() && self.list.names().is_some());
         let mut found = Collector {
             scan: self,
             wanted,
-            keep: if self.limit == 0 { 0 } else { self.offset.saturating_add(self.limit) },
-            best: BinaryHeap::new(),
+            by_name: self.terms.iter().filter(|term| match (term, anchor) {
+                (Term::Name { finder, .. }, Some(anchor)) => !std::ptr::eq(finder, anchor),
+                _ => true,
+            }).collect(),
+            by_entry: self.terms.iter().filter(|term| !term.only_name()).collect(),
+            uses_metadata: self.rank != Ranking::Name || self.terms.iter().any(Term::uses_metadata),
+            best: Best::new(if self.limit == 0 { 0 } else { self.offset.saturating_add(self.limit) }),
             page: Page { rows: Vec::new(), keys: Vec::new(), total: 0, fingerprint: 0 },
         };
         let mut announced = self.rank != Ranking::Name || self.limit == 0;
@@ -154,7 +208,7 @@ impl<R: Rows> Scan<'_, R> {
             while start < self.list.len() {
                 let end = (start + CHUNK).min(self.list.len());
                 match (self.list.names(), anchor) {
-                    (Some(names), Some(anchor)) if self.renamed.is_empty() => {
+                    (Some(names), Some(anchor)) => {
                         names.find(anchor, start..end, |index| found.visit(index, names.get(index)));
                     }
                     (Some(names), _) => (start..end).for_each(|index| found.visit(index, names.get(index))),
@@ -171,7 +225,7 @@ impl<R: Rows> Scan<'_, R> {
         }
         let mut page = found.page;
         if self.rank != Ranking::Name {
-            (page.rows, page.keys) = found.best.into_sorted_vec().into_iter().skip(self.offset).map(|key| (key.2 as usize, (key.0, key.1))).unzip();
+            (page.rows, page.keys) = found.best.page(self.offset).into_iter().map(|key| (key.2 as usize, (key.0, key.1))).unzip();
         }
         page
     }
@@ -199,4 +253,32 @@ fn relevance(wanted: &[&Finder<'static>], name: &str, is_directory: bool) -> u64
         3
     }).sum();
     (class << 32) | name.len() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_equal_a_full_sort() {
+        let mut state = 9_u64;
+        for count in [0, 1, 50, 1023, 1025, 5000, 20_000] {
+            let mut keys: Vec<Key> = (0..count).map(|index| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                // Few different values, so many keys differ only by their place.
+                ((state >> 60), (state >> 40) % 3, index)
+            }).collect();
+            for order in 0..3 {
+                match order { 1 => keys.sort_unstable(), 2 => keys.reverse(), _ => {} }
+                let mut sorted = keys.clone();
+                sorted.sort_unstable();
+                for (offset, limit) in [(0, 0), (0, 1), (0, 50), (50, 50), (3000, 7), (19_990, 50), (30_000, 50), (0, usize::MAX), (10, usize::MAX)] {
+                    let mut best = Best::new(if limit == 0 { 0 } else { offset + limit.min(usize::MAX - offset) });
+                    keys.iter().for_each(|key| best.push(*key));
+                    let expected: Vec<_> = sorted.iter().copied().skip(offset).take(limit).collect();
+                    assert_eq!(best.page(offset), expected, "{count} {order} {offset} {limit}");
+                }
+            }
+        }
+    }
 }

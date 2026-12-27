@@ -57,6 +57,7 @@ mod quick_access;
 mod result_icons;
 mod shelf;
 mod shell_windows;
+mod settled;
 mod window_placement;
 mod windows_menu;
 mod workspace;
@@ -82,6 +83,10 @@ struct SearchState {
     total: Option<usize>,
     query: Option<SearchQuery>,
     snapshot_revision: Option<u64>,
+    /// Finished renames and deletes that a search on its way may not know yet.
+    settled: Vec<Vec<settled::Change>>,
+    /// Rows of this snapshot that left the list. The next page still counts them.
+    removed: usize,
 }
 
 impl SearchState {
@@ -283,7 +288,10 @@ fn update_page(
     );
     if offset == 0 {
         state.clear_rows();
+        state.removed = 0;
     }
+    // A row may have left the list while this page was on its way.
+    let first = state.page.len();
     for (index, result) in results.results.into_iter().enumerate() {
         let suggested = !result.suggested_name.is_empty();
         let label = result.archive.as_deref().map(archive_label).unwrap_or_default();
@@ -292,7 +300,7 @@ fn update_page(
             state.highlights.push(label.into_iter().chain(result.suggested_name).collect());
         }
         state.page.push(SearchResultItem {
-            id: (offset + index) as i32,
+            id: (first + index) as i32,
             category: file_icon_category(&result.path).into(),
             name: (label + &result.name).into(),
             archived: result.archive.is_some(),
@@ -329,8 +337,7 @@ fn update_page(
         state.paths.push(result.path);
     }
     locations::label_locations(&mut state.page, &state.paths);
-    let paths = &state.paths;
-    state.marks.retain(|path| paths.iter().any(|item| item == path));
+    state.keep_shown_marks();
     show_page(ui, state, selection);
 }
 
@@ -350,8 +357,9 @@ async fn show_excerpts(
         let mut state = state.lock().unwrap();
         let rows = ui.get_search_results();
         for (index, path, excerpt) in found {
-            let index = start + index;
-            if state.paths.get(index) != Some(&path) { continue; }
+            // Rows that left the list move the ones after them.
+            let expected = Some(start + index).filter(|index| state.paths.get(*index) == Some(&path));
+            let Some(index) = expected.or_else(|| state.paths.iter().position(|item| *item == path)) else { continue };
             let Some(row) = state.page.get_mut(index) else { continue };
             row.match_note = excerpt.into();
             rows.set_row_data(index, row.clone());
@@ -369,6 +377,7 @@ fn receive_page(
     ui.set_refreshing(false);
     match results {
         Ok(mut results) => {
+            let gone = state.catch_up(&mut results);
             let is_suggestion = results.results.first().is_some_and(|row| !row.suggested_name.is_empty());
             let mut selection = (!is_suggestion).then_some(0);
             if let Some(limit) = refresh_limit {
@@ -381,12 +390,17 @@ fn receive_page(
                     }
                 }
                 ui.set_selection_lost(selection.is_none());
-                let retain = limit.max(selection.map_or(0, |index| index + 1));
+                // Newer files can push a chosen row past the old end of the list.
+                let marked = if state.marks.count() == 0 { None } else {
+                    results.results.iter().rposition(|item| state.marks.contains(&item.path))
+                };
+                let retain = limit.max(selection.max(marked).map_or(0, |index| index + 1));
                 results.results.truncate(retain);
                 results.partial |= results.total_count.is_some_and(|total| total > retain);
             }
             ui.set_page_refreshed(refresh_limit.is_some());
             update_page(ui, state, results, 0, selection);
+            state.removed = settled::before(&gone, state.page.len());
             ui.set_page_refreshed(false);
         }
         Err(err) if refresh_limit.is_some() && !state.page.is_empty() && ui.get_event_coverage().is_empty() => {
@@ -1046,6 +1060,7 @@ fn main() -> VelocityResult<()> {
             job.abort();
         }
         state.pending_open = None;
+        state.settled.clear();
         let refresh_limit = refresh.then(|| state.page.len().max(max_results));
         if !refresh {
             state.clear_rows();
@@ -1227,6 +1242,7 @@ fn main() -> VelocityResult<()> {
                         let mut state = result_state.lock().unwrap();
                         if state.snapshot_revision != Some(revision) { return; }
                         state.pending = None;
+                        let total = total.saturating_sub(state.removed);
                         state.total = Some(total);
                         show_result_count(&ui, &state);
                         ui.set_can_load_more(total > state.page.len());
@@ -1258,7 +1274,8 @@ fn main() -> VelocityResult<()> {
         let (Some(mut query), Some(revision)) = (state.query.clone(), state.snapshot_revision) else {
             return;
         };
-        let offset = state.page.len();
+        state.settled.clear();
+        let offset = state.page.len() + state.removed;
         query.offset = offset;
         let phrases = content_index::phrases(&query.text);
         let generation = ui.get_search_generation();
@@ -1288,7 +1305,12 @@ fn main() -> VelocityResult<()> {
                 state.pending = None;
                 ui.set_loading_next_page(false);
                 match outcome {
-                    Ok((page, start)) => update_page(&ui, &mut state, page, start, Some(offset)),
+                    Ok((mut page, start)) => {
+                        let gone = state.catch_up(&mut page);
+                        let first_new = state.page.len();
+                        update_page(&ui, &mut state, page, start, Some(first_new));
+                        state.removed += gone.len();
+                    }
                     Err(err) => {
                         ui.set_status_text(format!("Could not load more results: {err}").into());
                     }

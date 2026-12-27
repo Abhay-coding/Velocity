@@ -603,7 +603,9 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.turn();
     assert_eq!(found(&desk.ui), ["x.txt"]);
     assert_eq!(desk.ui.get_detail().name, "x.txt");
+    late_answers_fit_the_list(&desk, &from, &search);
 
+    typed_letters_stay_in_their_folder(&desk, &browser, root.path());
     everyday_basics(&desk, &browser, root.path());
     archives_feel_like_folders(&desk, &browser, root.path());
     hidden_items_come_and_go(&desk, &browser, root.path());
@@ -632,6 +634,112 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert!(!desk.ui.get_confirm_recycle());
     desk.ui.invoke_confirm_delete();
     assert_eq!(fs::read_dir(bulk).unwrap().count(), 1000);
+}
+
+/// Answers that were on their way during a delete show neither the deleted file nor lose a chosen one.
+fn late_answers_fit_the_list(desk: &Desk, from: &Path, search: &Mutex<crate::SearchState>) {
+    let rows = |ui: &WorkspaceWindow| ui.get_search_results().iter().map(|row| (row.id, row.name.to_string())).collect::<Vec<_>>();
+    let answer = |names: &[&str]| {
+        let paths: Vec<_> = names.iter().map(|name| from.join(name).to_string_lossy().into_owned()).collect();
+        crate::settled::tests::found(&paths.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let gone = |name: &str| (from.join(name), None);
+    let mut state = search.lock().unwrap();
+    state.marks.insert(&from.join("x.txt"));
+    state.settled = vec![vec![gone("new.txt")]];
+    // A newer file pushed the marked one past the one row that is shown.
+    crate::receive_page(&desk.ui, &mut state, Ok(answer(&["newer.txt", "new.txt", "x.txt", "y.txt"])), Some(1));
+    assert_eq!(rows(&desk.ui), [(0, "newer.txt".into()), (1, "x.txt".into())]);
+    assert_eq!(state.chosen(None), [from.join("x.txt")]);
+    assert_eq!((state.total, state.removed), (Some(19), 1));
+    // Another row goes while the next page is on its way.
+    drop(state);
+    desk.turn();
+    assert_eq!(desk.ui.get_detail().name, "x.txt");
+    super::search_menu::settle(&desk.ui, search, &[gone("newer.txt")]);
+    let mut state = search.lock().unwrap();
+    crate::update_page(&desk.ui, &mut state, answer(&["y.txt", "z.txt"]), 3, None);
+    assert_eq!(rows(&desk.ui), [(0, "x.txt".into()), (1, "y.txt".into()), (2, "z.txt".into())]);
+    drop(state);
+    super::search_menu::settle(&desk.ui, search, &[gone("y.txt"), gone("z.txt")]);
+    let mut state = search.lock().unwrap();
+    state.marks = Default::default();
+    state.settled.clear();
+    drop(state);
+    desk.turn();
+    assert_eq!(rows(&desk.ui), [(0, "x.txt".into())]);
+}
+
+/// Letters typed in one folder, tab or pane never count in another, even when they follow quickly.
+fn typed_letters_stay_in_their_folder(desk: &Desk, browser: &Browser, root: &Path) {
+    let [first, second] = ["typed first", "typed second"].map(|name| root.join(name));
+    for folder in [&first, &second] {
+        fs::create_dir(folder).unwrap();
+        for name in ["apple.txt", "banana.txt", "bee.txt"] {
+            fs::write(folder.join(name), name).unwrap();
+        }
+    }
+    let ui = &desk.ui;
+    let shows = |folder: &Path| {
+        let folder = folder.to_owned();
+        move |ui: &WorkspaceWindow| !ui.get_first().loading && ui.get_first().rows.row_count() == 3 && Path::new(ui.get_first().location.as_str()) == folder
+    };
+    let row = |name: &str| desk.names().iter().position(|row| row == name).unwrap() as i32;
+    let typed = |text: &str| ui.invoke_find_typed(text.into());
+    let rest = || browser.typed.borrow_mut().0.clear();
+    assert!(browser.open_tab(ui, first.clone(), true));
+    ui.invoke_begin_browsing();
+    desk.until("the first folder", shows(&first));
+    let home = ui.get_active_tab();
+    ui.invoke_change_view(1, 0);
+    desk.until("sorted by name", shows(&first));
+
+    // Another folder in the same tab, and the way back.
+    rest();
+    assert_eq!(typed("a"), row("apple.txt"));
+    ui.invoke_enter_address(second.to_string_lossy().as_ref().into());
+    desk.until("the second folder", shows(&second));
+    assert_eq!(typed("b"), row("banana.txt"));
+    ui.invoke_go_back();
+    desk.until("the first folder again", shows(&first));
+    assert_eq!(typed("a"), row("apple.txt"));
+
+    // Reading the same folder again keeps the word that is being typed.
+    rest();
+    assert_eq!(typed("b"), row("banana.txt"));
+    ui.invoke_refresh();
+    desk.until("the folder read again", shows(&first));
+    assert_eq!(typed("e"), row("bee.txt"));
+
+    // Another tab with the same folder, and back without typing there.
+    rest();
+    assert!(browser.open_tab(ui, second.clone(), true));
+    let other = ui.get_active_tab();
+    assert_ne!(home, other);
+    ui.invoke_activate_tab(home);
+    desk.until("the first tab", shows(&first));
+    assert_eq!(typed("a"), row("apple.txt"));
+    ui.invoke_activate_tab(other);
+    desk.until("the other tab", shows(&second));
+    ui.invoke_activate_tab(home);
+    desk.until("the first tab again", shows(&first));
+    assert_eq!(typed("b"), row("banana.txt"));
+
+    // The other half of a split window.
+    rest();
+    ui.invoke_toggle_split();
+    desk.until("both halves", |ui| ui.get_split() && !ui.get_first().loading && !ui.get_second().loading);
+    let at = ui.get_active_pane();
+    assert_eq!(typed("a"), row("apple.txt"));
+    ui.invoke_activate_pane(1 - at);
+    assert!(typed("b") >= 0);
+    ui.invoke_toggle_split();
+    desk.until("one half", |ui| !ui.get_split() && !ui.get_first().loading);
+    ui.invoke_close_tab(other);
+    ui.invoke_close_tab(home);
+    desk.turn();
+    ui.set_browsing(false);
+    ui.invoke_focus_list();
 }
 
 /// Drawing a box, Ctrl+Z after a delete, shortcuts, the creation date and what belongs to Windows.

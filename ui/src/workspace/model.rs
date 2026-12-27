@@ -281,6 +281,8 @@ pub(super) struct Pane {
     anchor: Option<PathBuf>,
     // Set when a file operation left new items here. True starts renaming the first one.
     pub arrival: Option<bool>,
+    /// The folder is being read since before new items arrived, so that list may lack some of them.
+    outdated: bool,
 }
 
 impl Pane {
@@ -306,6 +308,7 @@ impl Pane {
             outside: None,
             anchor: None,
             arrival: None,
+            outdated: false,
         }
     }
 
@@ -400,8 +403,13 @@ impl Pane {
     }
 
     pub fn selected(&self) -> Option<usize> {
-        let path = self.history[self.current].selected.as_ref()?;
-        self.entries.iter().position(|entry| &entry.path == path)
+        self.find(self.history[self.current].selected.as_ref()?)
+    }
+
+    fn find(&self, path: &Path) -> Option<usize> {
+        // The same text is the same path, and comparing text is far quicker than comparing folder by folder.
+        self.entries.iter().position(|entry| entry.path.as_os_str() == path.as_os_str())
+            .or_else(|| self.entries.iter().position(|entry| entry.path == path))
     }
 
     pub fn set_scroll(&mut self, scroll: f32) {
@@ -436,7 +444,7 @@ impl Pane {
         let anchor = self
             .anchor
             .as_ref()
-            .and_then(|anchor| self.entries.iter().position(|entry| &entry.path == anchor))
+            .and_then(|anchor| self.find(anchor))
             .or(cursor)
             .unwrap_or(index);
         let visit = &mut self.history[self.current];
@@ -477,6 +485,7 @@ impl Pane {
             paths.iter().for_each(|path| visit.marks.insert(path));
         }
         self.arrival = visit.selected.is_some().then_some(rename);
+        self.outdated = self.loading();
     }
 
     pub fn selection_mut(&mut self) -> (&mut Marks, &mut Option<PathBuf>) {
@@ -527,26 +536,23 @@ impl Pane {
 
     /// Files and folders that an action applies to: the marked group, or else the current item.
     pub fn chosen(&self) -> Vec<PathBuf> {
-        let files: HashSet<_> = self
-            .entries
-            .iter()
-            .filter(|entry| !entry.shell)
-            .map(|entry| entry.path.as_path())
-            .collect();
-        self.view().marks.paths(
-            |path| files.contains(path),
-            self.selected()
-                .and_then(|index| self.entries.get(index))
-                .filter(|entry| !entry.shell)
-                .map(|entry| entry.path.as_path()),
-        )
+        self.chosen_where(|entry| !entry.shell)
+    }
+
+    fn chosen_where(&self, suits: impl Fn(&Entry) -> bool) -> Vec<PathBuf> {
+        let marks = &self.view().marks;
+        // One plain selected item needs no list of the whole folder, and a few marked ones need a short list.
+        let few = marks.count() < self.entries.len() / 4;
+        let listed: HashSet<_> = if marks.count() == 0 { HashSet::new() } else {
+            self.entries.iter().filter(|entry| suits(entry) && (!few || marks.contains(&entry.path))).map(|entry| entry.path.as_path()).collect()
+        };
+        let cursor = self.selected().map(|index| &self.entries[index]).filter(|entry| suits(entry)).map(|entry| entry.path.as_path());
+        marks.paths(|path| listed.contains(path), cursor)
     }
 
     /// Selected items that are no files on a drive, such as those in the Recycle Bin or an archive.
     pub fn chosen_items(&self) -> Vec<PathBuf> {
-        let listed: HashSet<_> = self.entries.iter().map(|entry| entry.path.as_path()).collect();
-        let cursor = self.selected().map(|index| self.entries[index].path.as_path());
-        self.view().marks.paths(|path| listed.contains(path), cursor)
+        self.chosen_where(|_| true)
     }
 
     /// Finds the next item whose name starts with the typed text, wrapping at the end.
@@ -557,11 +563,7 @@ impl Pane {
         let find = |prefix: &str, start: usize| {
             let count = self.entries.len();
             (0..count).map(|step| (start + step) % count).find(|&index| {
-                self.entries[index]
-                    .row
-                    .name
-                    .to_lowercase()
-                    .starts_with(prefix)
+                begins(&self.entries[index].row.name, prefix)
             })
         };
         let next = cursor.map_or(0, |index| index + 1);
@@ -668,6 +670,7 @@ impl Pane {
         self.problem.clear();
         self.partial = false;
         self.hidden = 0;
+        self.outdated = false;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancelled.clone());
         ReadRequest {
@@ -683,6 +686,16 @@ impl Pane {
         if let Some(cancelled) = self.pending.take() {
             cancelled.store(true, Ordering::Release);
         }
+    }
+}
+
+/// Whether the lowercase form of `name` starts with `prefix`, which is lowercase already.
+fn begins(name: &str, prefix: &str) -> bool {
+    match name.as_bytes().get(..prefix.len()) {
+        // Plain letters change their case one by one, so no copy is needed.
+        Some(start) if start.is_ascii() => start.eq_ignore_ascii_case(prefix.as_bytes()),
+        None if name.is_ascii() => false,
+        _ => name.to_lowercase().starts_with(prefix),
     }
 }
 
@@ -801,6 +814,13 @@ impl Workspace {
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
             self.active = index;
         }
+    }
+
+    /// What the keyboard works on: the tab, the pane and the step in its history.
+    pub fn place(&self) -> Option<(i32, u64, usize, Location, String)> {
+        let tab = self.active()?;
+        let pane = tab.active();
+        Some((tab.id, pane.id, pane.current, pane.view().location.clone(), pane.view().query.clone()))
     }
 
     pub fn cycle(&mut self, backwards: bool) {
@@ -972,11 +992,13 @@ impl Workspace {
                 pane.archive = listing.archive;
                 pane.room = listing.room;
                 // An item that has left the folder must not stay in a hidden selection.
-                let listed: HashSet<_> =
-                    pane.entries.iter().map(|entry| entry.path.as_path()).collect();
-                pane.history[pane.current]
-                    .marks
-                    .retain(|path| listed.contains(path));
+                if !std::mem::take(&mut pane.outdated) && pane.view().marks.count() > 0 {
+                    let listed: HashSet<_> =
+                        pane.entries.iter().map(|entry| entry.path.as_path()).collect();
+                    pane.history[pane.current]
+                        .marks
+                        .retain(|path| listed.contains(path));
+                }
             }
             Err(error) if pane.view().location.archive().is_some() => {
                 pane.entries.clear();
@@ -1166,6 +1188,129 @@ mod tests {
         assert_eq!(pane.jump("é"), Some(4));
         assert_eq!(pane.jump("z"), None);
         assert_eq!(pane_with(&[]).jump("a"), None);
+        // Every name gives the answer that a lowercase copy of it would give.
+        let names = ["", "a", "É", "ÉCLAIR", "eclair", "İstanbul", "\u{212a}elvin", "ΟΔΟΣ", "Straße", "ab\u{301}c", "A\u{1f600}", "预算.TXT"];
+        for name in names {
+            for other in names {
+                for prefix in other.to_lowercase().char_indices().map(|(at, ch)| other.to_lowercase()[..at + ch.len_utf8()].to_owned()) {
+                    assert_eq!(begins(name, &prefix), name.to_lowercase().starts_with(&prefix), "{name} {prefix}");
+                }
+            }
+        }
+    }
+
+    /// The way a selection was resolved before, as a reference.
+    fn chosen_slowly(pane: &Pane, shell: bool) -> Vec<PathBuf> {
+        let suits = |path: &Path| pane.entries.iter().any(|entry| entry.path == path && (shell || !entry.shell));
+        pane.view().marks.paths(suits, pane.view().selected.as_deref().filter(|path| suits(path)))
+    }
+
+    #[test]
+    fn a_selection_resolves_the_same_as_item_by_item() {
+        let names: Vec<_> = (0..12).map(|at| format!(r"C:\Studio\Item {at}")).collect();
+        let mut pane = pane_with(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for at in [2, 7] { pane.entries[at].shell = true; }
+        for at in [0, 5] { pane.entries[at].row.folder = true; }
+        let mut state = 7_u64;
+        for step in 0..3000 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let at = (state >> 40) as usize % 13;
+            match (state >> 33) % 12 {
+                0..=2 => pane.pick(at, false, false),
+                3..=6 => pane.pick(at, true, false),
+                7 | 8 => pane.pick(at, false, true),
+                9 => pane.invert_selection(),
+                10 => pane.select_all(),
+                // An item can leave the folder while it is chosen.
+                _ if pane.entries.len() > 9 => drop(pane.entries.remove(at % 9)),
+                _ => pane.clear_selection(),
+            }
+            assert_eq!(pane.chosen(), chosen_slowly(&pane, false), "step {step}");
+            assert_eq!(pane.chosen_items(), chosen_slowly(&pane, true), "step {step}");
+        }
+    }
+
+    /// A list that was read while files still arrived must not take the selection from the last ones.
+    #[test]
+    fn an_older_list_keeps_what_has_just_arrived() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\First"))));
+        let list = |names: &[&str]| empty().map(|listing| Listing { entries: std::mem::take(&mut pane_with(names).entries), ..listing });
+        let two = [r"C:\First\a", r"C:\First\b"];
+        let old = read_active(&mut workspace);
+        workspace.active_mut().unwrap().active_mut().expect(two.map(PathBuf::from).to_vec(), false);
+        workspace.complete(old.key, list(&two[..1]));
+        let new = read_active(&mut workspace);
+        workspace.complete(new.key, list(&two));
+        assert_eq!(workspace.active().unwrap().active().chosen(), two.map(PathBuf::from));
+        // Later lists take away what is really gone.
+        let last = read_active(&mut workspace);
+        workspace.complete(last.key, list(&two[1..]));
+        assert_eq!(workspace.active().unwrap().active().chosen(), [PathBuf::from(two[1])]);
+    }
+
+    #[test]
+    fn files_are_acted_on_in_the_order_they_were_chosen() {
+        let mut pane = pane_with(&["a", "b", "c", "d"]);
+        pane.pick(3, false, false);
+        pane.pick(0, true, false);
+        pane.pick(2, true, false);
+        assert_eq!(names(&pane), ["d", "a", "c"]);
+        pane.pick(0, true, false);
+        pane.pick(0, true, false);
+        assert_eq!(names(&pane), ["d", "c", "a"]);
+        // The order of the list does not matter.
+        pane.entries.reverse();
+        assert_eq!(names(&pane), ["d", "c", "a"]);
+        pane.invert_selection();
+        assert_eq!(names(&pane), ["b"]);
+    }
+
+    #[test]
+    #[ignore = "measures the time of selections, run it alone with --release"]
+    fn selection_speed() {
+        const ROUNDS: usize = 15;
+        for count in [1, 100, 1000, 10_000, 50_000] {
+            let names: Vec<_> = (0..count).map(|at| format!(r"C:\Users\Someone\Pictures\Holiday\Photo {at:05}.jpg")).collect();
+            let mut pane = pane_with(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let mut line = format!("selection,{count}");
+            let mut time = |label: &str, prepare: &dyn Fn(&mut Pane), act: &dyn Fn(&mut Pane)| {
+                let mut times: Vec<_> = (0..ROUNDS).map(|_| {
+                    prepare(&mut pane);
+                    let started = std::time::Instant::now();
+                    act(&mut pane);
+                    started.elapsed()
+                }).collect();
+                times.sort_unstable();
+                line.push_str(&format!(",{label}={:.1}us", times[ROUNDS / 2].as_secs_f64() * 1e6));
+            };
+            let last = count - 1;
+            let nothing = |_: &mut Pane| {};
+            time("click", &nothing, &|pane| pane.pick(last, false, false));
+            // How it was done before: a list of the whole folder, whatever was chosen.
+            let before = |pane: &mut Pane| {
+                let files: HashSet<_> = pane.entries.iter().filter(|entry| !entry.shell).map(|entry| entry.path.as_path()).collect();
+                let selected = pane.view().selected.as_ref().and_then(|path| pane.entries.iter().position(|entry| &entry.path == path));
+                drop(std::hint::black_box(pane.view().marks.paths(|path| files.contains(path), selected.map(|index| pane.entries[index].path.as_path()))));
+            };
+            time("one-chosen-before", &nothing, &before);
+            time("one-chosen", &nothing, &|pane| drop(std::hint::black_box(pane.chosen())));
+            time("find-row-before", &nothing, &|pane| {
+                let path = pane.view().selected.as_ref().unwrap();
+                std::hint::black_box(pane.entries.iter().position(|entry| &entry.path == path));
+            });
+            time("find-row", &nothing, &|pane| { std::hint::black_box(pane.selected()); });
+            time("shift", &|pane| pane.pick(0, false, false), &|pane| pane.pick(last, false, true));
+            time("ctrl-off", &|pane| pane.select_all(), &|pane| pane.pick(last / 2, true, false));
+            time("select-all", &|pane| pane.clear_selection(), &|pane| pane.select_all());
+            time("all-chosen-before", &nothing, &before);
+            time("all-chosen", &nothing, &|pane| drop(std::hint::black_box(pane.chosen())));
+            time("invert-to-none", &|pane| pane.select_all(), &|pane| pane.invert_selection());
+            time("invert-to-all", &|pane| pane.clear_selection(), &|pane| pane.invert_selection());
+            time("type-no-match-before", &nothing, &|pane| assert!(!pane.entries.iter().any(|entry| entry.row.name.to_lowercase().starts_with("zz"))));
+            time("type-no-match", &nothing, &|pane| assert_eq!(pane.jump("zz"), None));
+            println!("{line}");
+        }
     }
 
     #[test]

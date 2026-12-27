@@ -57,4 +57,18 @@ This makes a folder with exactly that many entries: pictures, text, PDF, Office 
 
 `-Parts`, `-Entries` and `-Rounds` choose less or more. `-Executable` measures another build in the `app` part, such as a published one. `-OtherDrive` adds moves to a second drive. Close other programs first, stay on mains power, and compare only results from the same PC. Before each size, the script waits up to 10 minutes until other programs use less than 10% of the processor, and it records that load.
 
+Two more benchmarks look at single parts. The first runs over 40 kinds of searches on a folder from **Test data**: exact, no match, typos, filters, every order, far pages and canceled ones. It also reads the folder by itself and stops if a filename or filter search gives a different count, order or page. Its `digest` lines show the rows of searches with typos. They must be the same for two versions.
+
+```powershell
+cargo run --release --locked --target x86_64-pc-windows-gnullvm -p velocity-native --example search_profile -- target/fixture 100
+```
+
+The second measures selecting and using 1 to 50,000 files in a folder and in the search results, next to the way it was done before v0.11.1.
+
+```powershell
+cargo test --release --locked --target x86_64-pc-windows-gnullvm -p velocity-ui --bin velocity-ui -- --ignored --nocapture --test-threads=1 selection_speed
+```
+
+To compare two versions, run them in turns: old, new, old, new. The same version can take twice as long while the processor is slowed down.
+
 A start of a new copy reads Velocity from the drive, but Windows' own libraries are already in memory. It is not the same as the first start after Windows itself starts. The p99 is given only for 100 samples or more, and with fewer than 20 samples the p95 is the slowest one.

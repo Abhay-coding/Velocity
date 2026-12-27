@@ -112,9 +112,8 @@ impl Browser {
             }
         });
         let this = self.clone();
-        let typed = RefCell::new((String::new(), Instant::now()));
         ui.on_find_typed(move |text| {
-            let mut typed = typed.borrow_mut();
+            let mut typed = this.typed.borrow_mut();
             if typed.1.elapsed() > TYPING_PAUSE {
                 typed.0.clear();
             }

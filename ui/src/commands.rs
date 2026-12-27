@@ -1046,6 +1046,12 @@ impl Marks {
         self.order.len()
     }
 
+    /// Keeps the order while files get new names. Nothing takes a mark away.
+    pub(crate) fn follow(&mut self, now: impl Fn(&Path) -> Option<PathBuf>) {
+        if self.order.is_empty() { return; }
+        *self = self.order.iter().filter_map(|path| now(path)).collect::<Vec<_>>().into();
+    }
+
     pub(crate) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
         self.order.retain(|path| keep(path));
         self.lookup.retain(|path| keep(path));
@@ -1175,10 +1181,7 @@ pub(crate) fn wire_search(
             let (paths, cursor, archives) = {
                 let state = state.lock().unwrap();
                 let cursor = state.paths.get(ui.get_detail().id as usize);
-                let paths = state.marks.paths(
-                    |path| state.paths.iter().any(|candidate| candidate == path),
-                    cursor.map(PathBuf::as_path),
-                );
+                let paths = state.chosen(cursor.map(PathBuf::as_path));
                 (paths, cursor.cloned(), state.archives.clone())
             };
             if paths.is_empty() {

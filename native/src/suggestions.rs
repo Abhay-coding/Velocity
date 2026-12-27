@@ -47,7 +47,21 @@ pub(crate) async fn find(
         for &index in &candidates {
             let entry = &entries[index];
             let name = packed.map_or_else(|| entry.name_key(), |names| names.get(index));
-            let Some(score) = score(&names, name, || entry.is_directory, |_| {}) else {
+            // Reading the entry is the slow part, so ask only when the name can still make the list.
+            let worst = if best.len() == limit { best.last().map(|(score, _)| *score) } else { None };
+            let fits = |score: &Option<_>| score.is_some_and(|score| worst.is_none_or(|worst| score < worst));
+            let stem = file_stem(name);
+            if name.is_ascii() && !fits(&Some((1, 0, stem.len()))) {
+                continue;
+            }
+            let as_file = score(&names, name, stem, worst, |_| {});
+            // Only the end of a folder name such as "my.report" can make the folder closer than a file.
+            let end = &name[stem.len()..];
+            if !fits(&as_file) && (end.len() <= 4 || !names.iter().any(|(_, fuzzy)| fuzzy.as_ref().is_some_and(|fuzzy| fuzzy.possible(end)))) {
+                continue;
+            }
+            let found = if entry.is_directory { score(&names, name, name, worst, |_| {}) } else { as_file };
+            let Some(score) = found.filter(|_| fits(&found)) else {
                 continue;
             };
             if !filters.iter().all(|term| term.matches(entry, name)) {
@@ -65,7 +79,9 @@ pub(crate) async fn find(
     best.into_iter()
         .map(|(_, entry)| {
             let mut ranges = Vec::new();
-            let _ = score(&names, entry.name_key(), || entry.is_directory, |range| ranges.push(range));
+            let name = entry.name_key();
+            let stem = if entry.is_directory { name } else { file_stem(name) };
+            let _ = score(&names, name, stem, None, |range| ranges.push(range));
             let mut result = entry.result();
             result.suggested_name = highlight(&result.name, &ranges);
             result
@@ -73,13 +89,22 @@ pub(crate) async fn find(
         .collect()
 }
 
+/// The name without its extension.
+fn file_stem(name: &str) -> &str {
+    name.rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or(name, |(stem, _)| stem)
+}
+
 type NameTerm<'a> = (&'a Finder<'static>, Option<FuzzyName<'a>>);
 
 fn score(
     names: &[NameTerm<'_>],
     name: &str,
-    // Reading the entry is the slow part, so ask only when the name is close.
-    is_directory: impl Fn() -> bool,
+    // The part of the name that may hold a mistake.
+    stem: &str,
+    // The score to beat. A name that cannot do that may give nothing.
+    worst: Option<(u8, usize, usize)>,
     mut matched: impl FnMut(Range<usize>),
 ) -> Option<(u8, usize, usize)> {
     if names.iter().any(|(finder, fuzzy)| {
@@ -87,13 +112,12 @@ fn score(
     }) {
         return None;
     }
-    let stem = if is_directory() {
-        name
-    } else {
-        name.rsplit_once('.')
-            .filter(|(stem, _)| !stem.is_empty())
-            .map_or(name, |(stem, _)| stem)
-    };
+    if let Some(worst) = worst.filter(|_| names.len() > 1 && name.is_ascii()) {
+        let mistakes = names.iter().filter(|(finder, _)| finder.find(name.as_bytes()).is_none()).count();
+        if worst <= (mistakes.min(3) as u8, 0, stem.len()) {
+            return None;
+        }
+    }
     let mut edits = 0;
     let mut extra = 0;
     for (finder, fuzzy) in names {
@@ -151,17 +175,9 @@ impl<'a> FuzzyName<'a> {
     }
 
     fn best_word(&self, stem: &str) -> Option<WordMatch> {
-        if !self.possible(stem) {
-            return None;
-        }
-        let mut start = 0;
         let mut best: Option<WordMatch> = None;
-        for (end, separator) in stem
-            .match_indices(|ch: char| !ch.is_alphanumeric())
-            .chain([(stem.len(), "")])
-        {
-            let word = &stem[start..end];
-            if let Some(candidate) = self.match_word(word, start) {
+        let mut compare = |word: Range<usize>| {
+            if let Some(candidate) = self.match_word(&stem[word.clone()], word.start) {
                 if best.as_ref().is_none_or(|current| {
                     (candidate.leftover, candidate.gap.is_some())
                         < (current.leftover, current.gap.is_some())
@@ -169,8 +185,23 @@ impl<'a> FuzzyName<'a> {
                     best = Some(candidate);
                 }
             }
-            start = end + separator.len();
+        };
+        let mut start = 0;
+        if stem.is_ascii() {
+            for (end, byte) in stem.bytes().enumerate() {
+                if !byte.is_ascii_alphanumeric() {
+                    // One mistake leaves a word at most one letter shorter.
+                    if end - start + 1 >= self.letters.len() { compare(start..end); }
+                    start = end + 1;
+                }
+            }
+        } else {
+            for (end, separator) in stem.match_indices(|ch: char| !ch.is_alphanumeric()) {
+                compare(start..end);
+                start = end + separator.len();
+            }
         }
+        compare(start..stem.len());
         best
     }
 
@@ -283,4 +314,53 @@ pub(crate) fn highlight(name: &str, ranges: &[Range<usize>]) -> Vec<NameSpan> {
         start = end;
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Skipping names early must give the same five rows as scoring every one of them.
+    #[tokio::test]
+    async fn suggestions_equal_a_full_comparison() {
+        let mut state = 3_u64;
+        let mut next = |below: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        let parent = Arc::<std::path::Path>::from(std::path::Path::new("C:/files"));
+        let words = ["budget", "bugdet", "report", "reports", "rpeort", "harbour", "é", "budgets2", "a", "repart", "bud"];
+        let ends = ["", ".txt", ".report", ".budgt", ".rep", ".docx"];
+        let mut suggested = 0;
+        for _ in 0..300 {
+            let mut entries: Vec<_> = (0..60).map(|_| {
+                let name = format!("{} {}{}", words[next(words.len())], words[next(words.len())], ends[next(ends.len())]);
+                crate::folder::make_entry(&parent, name.into(), next(3) == 0, Default::default())
+            }).collect();
+            entries.sort_by(crate::compare_entries);
+            let packed = Names::build(&entries, None);
+            for text in ["budgte", "reprot", "budegt reprot", "budgte report", "harbor ext:txt", "bugget type:folder"] {
+                let terms = Term::parse(text).unwrap();
+                let names: Vec<NameTerm> = terms.iter().filter_map(|term| match term {
+                    Term::Name { finder, .. } => Some((finder, FuzzyName::new(finder))),
+                    _ => None,
+                }).collect();
+                let mut expected: Vec<_> = entries.iter().enumerate().filter_map(|(index, entry)| {
+                    let name = entry.name_key();
+                    let stem = if entry.is_directory { name } else { file_stem(name) };
+                    let score = score(&names, name, stem, None, |_| {})?;
+                    terms.iter().all(|term| matches!(term, Term::Name { .. }) || term.matches(entry, name)).then_some((score, index))
+                }).collect();
+                expected.sort_unstable();
+                expected.truncate(5);
+                let expected: Vec<_> = expected.into_iter().map(|(_, index)| entries[index].result().name).collect();
+                for packed in [packed.as_ref(), None] {
+                    let found: Vec<_> = find(&terms, &entries, packed, 50).await.into_iter().map(|row| row.name).collect();
+                    assert_eq!(found, expected, "{text}");
+                }
+                suggested += expected.len();
+            }
+        }
+        assert!(suggested > 3000);
+    }
 }

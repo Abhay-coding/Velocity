@@ -174,6 +174,11 @@ impl Term {
         }
     }
 
+    /// True when `allows_name` is the whole answer.
+    pub(crate) fn only_name(&self) -> bool {
+        matches!(self, Self::Name { .. } | Self::Exclude(_))
+    }
+
     pub(crate) fn uses_metadata(&self) -> bool {
         matches!(self, Self::Modified(..) | Self::Size(_))
     }

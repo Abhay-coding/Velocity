@@ -138,15 +138,11 @@ impl SearchMenu {
         let cursor = ui.get_detail().id as usize;
         let state = self.search.lock().unwrap();
         let cursor = state.paths.get(cursor).cloned();
-        let files = state.marks.paths(
-            |path| state.paths.iter().any(|item| item == path),
-            cursor.as_deref(),
-        );
-        let folder = state
-            .page
-            .iter()
-            .zip(&state.paths)
-            .any(|(row, path)| row.is_directory && files.contains(path));
+        let files = state.chosen(cursor.as_deref());
+        let marked = state.marks.count() > 0;
+        let folder = state.page.iter().zip(&state.paths).any(|(row, path)| {
+            row.is_directory && if marked { state.marks.contains(path) } else { cursor.as_ref() == Some(path) }
+        });
         let archives = files.iter().filter_map(|file| Some((file.clone(), state.archives.get(file)?.clone()))).collect();
         Targets { cursor, files, folder, archives }
     }
@@ -371,56 +367,11 @@ pub(super) fn settle(
 ) {
     {
         let mut state = search.lock().unwrap();
-        let mut selected = usize::try_from(ui.get_detail().id).ok();
-        let mut changed = false;
-        for (old, new) in changes {
-            let Some(index) = state.paths.iter().position(|path| path == old) else {
-                continue;
-            };
-            changed = true;
-            if index < state.highlights.len() {
-                // Suggested names carry highlights for the old name.
-                state.highlights.remove(index);
-                if let Some(new) = new {
-                    let text = new.file_name().unwrap_or_default().to_string_lossy();
-                    state.highlights.insert(
-                        index,
-                        vec![velocity_core::index_provider::NameSpan {
-                            text: text.into_owned(),
-                            matched: false,
-                        }],
-                    );
-                }
-            }
-            if let Some(new) = new {
-                let row = &mut state.page[index];
-                row.name = new
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .as_ref()
-                    .into();
-                row.path = new.to_string_lossy().as_ref().into();
-                row.category = crate::file_icon_category(new).into();
-                state.paths[index] = new.clone();
-            } else {
-                state.page.remove(index);
-                state.paths.remove(index);
-                state.total = state.total.map(|total| total.saturating_sub(1));
-                selected = selected.map(|at| if index < at { at - 1 } else { at });
-            }
+        if state.pending.is_some() {
+            state.settled.push(changes.to_vec());
         }
-        if !changed {
-            return;
-        }
-        for (id, row) in state.page.iter_mut().enumerate() {
-            row.id = id as i32;
-        }
-        let SearchState { marks, paths, .. } = &mut *state;
-        marks.retain(|path| paths.iter().any(|item| item == path));
-        let selected = selected
-            .filter(|_| !state.paths.is_empty())
-            .map(|at| at.min(state.paths.len() - 1));
+        let selected = usize::try_from(ui.get_detail().id).ok();
+        let Some(selected) = state.settle(changes, selected) else { return };
         crate::show_page(ui, &state, selected);
     }
     if ui.get_latest_pdf() {

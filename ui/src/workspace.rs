@@ -118,6 +118,8 @@ pub(crate) struct Browser {
     /// Items whose tags are open.
     tagging: Rc<RefCell<Vec<PathBuf>>>,
     keep: Rc<slint::Timer>,
+    /// The letters typed to find an item, and when the last one came.
+    typed: Rc<RefCell<(String, std::time::Instant)>>,
 }
 
 /// True is the button that the question is about, false the other one.
@@ -170,6 +172,7 @@ impl Browser {
             asking: Rc::default(),
             tagging: Rc::default(),
             keep: Rc::default(),
+            typed: Rc::new(RefCell::new((String::new(), std::time::Instant::now()))),
             places: Arc::default(),
             services,
             detached,
@@ -344,6 +347,7 @@ impl Browser {
     }
 
     fn show_window(&self, ui: &WorkspaceWindow) -> bool {
+        self.typed.borrow_mut().0.clear();
         ui.invoke_begin_browsing();
         if self.detached.is_none() {
             self.refresh_places(ui);
@@ -410,7 +414,13 @@ impl Browser {
     fn edit<T>(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Workspace) -> T) -> T {
         let mut state = self.state.lock().unwrap();
         save_scroll(ui, &mut state);
-        action(&mut state)
+        let before = state.place();
+        let done = action(&mut state);
+        if state.place() != before {
+            // Letters typed in one folder must not count in the next.
+            self.typed.borrow_mut().0.clear();
+        }
+        done
     }
 
     fn show_hidden(&self, ui: &WorkspaceWindow, shown: bool) {
