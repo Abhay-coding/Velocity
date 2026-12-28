@@ -75,7 +75,16 @@ public static class VelocityProbe {
 function Get-Summary([double[]]$Values) {
     $sorted = @($Values | Sort-Object)
     $at = { param($share) $sorted[[Math]::Max(0, [int][Math]::Ceiling($share * $sorted.Count) - 1)] }
-    [ordered]@{ samples = $sorted.Count; min = $sorted[0]; p50 = (& $at .5); p95 = (& $at .95); max = $sorted[-1]; values = @($Values | ForEach-Object { [Math]::Round($_, 3) }) }
+    $summary = [ordered]@{
+        samples = $sorted.Count
+        min = $sorted[0]
+        p50 = (& $at .5)
+        p95 = (& $at .95)
+        max = $sorted[-1]
+        values = @($Values | ForEach-Object { [Math]::Round($_, 3) })
+    }
+    if ($sorted.Count -ge 100) { $summary.p99 = & $at .99 }
+    $summary
 }
 
 $target = [IO.Directory]::CreateDirectory($WorkFolder).FullName
@@ -224,10 +233,12 @@ try {
         $process.Refresh()
         @{ private = $process.PrivateMemorySize64; working = $process.WorkingSet64; threads = $process.Threads.Count; handles = $process.HandleCount }
     }
-    $cpu = ($process.TotalProcessorTime.TotalMilliseconds - $before) / $watch.Elapsed.TotalMilliseconds * 100
+    $cpuTime = $process.TotalProcessorTime.TotalMilliseconds - $before
+    $cpu = $cpuTime / $watch.Elapsed.TotalMilliseconds * 100
     $idle = [ordered]@{
         settled = $settled
         seconds = $IdleSeconds
+        cpu_time_ms = [Math]::Round($cpuTime, 3)
         cpu_percent_of_one_core = [Math]::Round($cpu, 3)
         private_bytes = Get-Summary ($samples | ForEach-Object { $_.private })
         working_set_bytes = Get-Summary ($samples | ForEach-Object { $_.working })

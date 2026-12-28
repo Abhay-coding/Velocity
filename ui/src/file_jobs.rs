@@ -1146,6 +1146,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verification_rejects_changed_bytes_after_a_matching_chunk() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.txt");
+        let target = root.path().join("copy.txt");
+        let chunk = 256 * 1024;
+        let mut bytes = vec![b'a'; chunk + 1];
+        fs::write(&source, &bytes).unwrap();
+        bytes[chunk] = b'b';
+        fs::write(&target, &bytes).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let progress = Progress::default();
+        let control = TransferControl {
+            progress: Some(&progress),
+            ..TransferControl::new(&cancel)
+        };
+        let mut file = File::open(&source).unwrap();
+        let error = verify_copy(&mut file, &target, bytes.len() as u64, &control).unwrap_err();
+        assert_eq!(error.to_string(), "Destination data differs from source");
+        assert_eq!(progress.checked.load(Ordering::Relaxed), chunk as u64);
+    }
+
+    #[test]
     fn shortcuts_lie_beside_the_item_and_can_be_undone() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("report पत्र.txt");

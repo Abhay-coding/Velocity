@@ -2,12 +2,13 @@
 
 [Back to using Velocity](usage.md)
 
-Velocity asks before it replaces, deletes for good or empties anything. Work on the disk runs in the background, so the window stays usable.
+Velocity asks before replacing files, permanently deleting items, or emptying the Recycle Bin. Work on the disk runs in the background, so the window stays usable.
 
 ## Copy, move and delete
 
 Copies, moves and deletes run two at a time. Further jobs wait their turn. **Transfers** at the bottom of the window lists each job with its progress, speed and time left. You can pause, resume and cancel jobs, and retry the items that failed.
 
+- **Ask before deleting.** This setting is on by default. Turn it off to send selected items to the Recycle Bin immediately. Permanent deletion and emptying the Recycle Bin still require confirmation.
 - **Names that are taken.** Velocity asks once, before anything changes. You can keep both, skip or replace. A replaced file goes to the Recycle Bin first. Where a drive has no Recycle Bin, Velocity refuses to replace.
 - **Folders with the same name.** Replace merges them. Files that exist only in the target stay.
 - **Moves between drives.** The source leaves for the Recycle Bin only after every byte was copied and checked. If one item could not be copied, the source stays.
@@ -84,7 +85,7 @@ Apps and shortcuts show their own icon in every view, and shortcuts go by their 
 
 In Details, **Folder sizes** fills the Size column for folders. Sizes are added up in the background without following links. A folder that could only be read in part is marked.
 
-A folder shows up to 100,000 items. The pane footer says so when a listing is incomplete.
+A folder shows up to 100,000 items. Velocity scans at most about 500,000 entries when building the listing. The pane footer indicates an incomplete listing.
 
 **This PC** shows how much space is free on each drive, with a bar that turns red when a drive is more than 90% full. Mapped network drives show no space, because asking one that is away can take a long time. Dates follow the short date and time format chosen in Windows. The line under the files shows the size of the selection. Folders in it are not counted until you calculate their size.
 

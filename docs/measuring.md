@@ -30,6 +30,24 @@ cargo clippy --workspace --all-targets --locked
 
 `tools/verify-desktop-controls.ps1` checks the real window. Tests and acceptance builds use a pretend Recycle Bin inside the temporary folder. `VELOCITY_REAL_WINDOWS` turns that off.
 
+## Windows CI
+
+The Windows quality workflow runs locked dependency resolution, native-only workspace compilation, all-feature Clippy, and the workspace test suite on Windows Server 2022. The generated `velocity-screens` crate has no independent runtime tests and is exercised through the app. The single-instance handoff test runs separately after building the executable. The separate portable job builds the MSVC release, checks ZIP contents and the Windows x64 GUI executable, and attaches the ZIP and its SHA-256 to the workflow run.
+
+The formatting step records the workspace's existing rustfmt differences as a diagnostic. Clippy fails on errors and reports existing warnings. The two warnings in the vendored femtovg renderer are kept visible alongside the renderer's local changes. Windows dependency advisories are checked weekly and on manual runs. The installer verification has its own workflow.
+
+For desktop controls, run these from an unlocked, non-elevated Windows session with the Rust MSVC toolchain and Windows SDK. An optional manual run on the default branch uses a dedicated interactive runner labeled `velocity-desktop` with GitHub Actions runner version 2.327.1 or newer.
+
+```powershell
+./tools/verify-desktop-controls.ps1 -WorkspaceViews
+./tools/verify-desktop-controls.ps1 -Discovery
+./tools/verify-desktop-controls.ps1 -Archives
+./tools/verify-desktop-controls.ps1 -Integrations
+./tools/verify-desktop-controls.ps1 -Integrations -Software
+```
+
+Tests marked ignored can be listed with `cargo test --workspace --locked --all-features -- --ignored --list`. Physical hotkeys, accessibility with desktop tools, phones, removable drives, live Recycle Bin operations, and tests requiring administrator rights or disposable NTFS volumes need the respective Windows setup. Hosted CI uses disposable fixtures and leaves Windows integration settings alone.
+
 ## Test data
 
 ```powershell
@@ -79,6 +97,10 @@ The second measures selecting and using 1 to 50,000 files in a folder and in the
 cargo test --release --locked --target x86_64-pc-windows-gnullvm -p velocity-ui --bin velocity-ui -- --ignored --nocapture --test-threads=1 selection_speed
 ```
 
-To compare two versions, run them in turns: old, new, old, new. The same version can take twice as long while the processor is slowed down.
+To compare two executables on one fixture, give both builds the same compiler, target and profile. The comparison runs baseline then candidate in the first round and switches the order in the next. It saves the raw sample values, peak memory, idle CPU time, executable hashes and supplied build profile in the report directory.
 
-A start of a new copy reads Velocity from the drive, but Windows' own libraries are already in memory. It is not the same as the first start after Windows itself starts. The p99 is given only for 100 samples or more, and with fewer than 20 samples the p95 is the slowest one.
+```powershell
+./tools/compare-app.ps1 -Baseline target/old.exe -Candidate target/new.exe -Fixture target/fixture -BuildProfile 'release gnullvm' -Output target/measurements/comparison -Query 'Notes.txt'
+```
+
+The optional query measures the command-line round trip, including startup of the client process and communication with the warm app. Launch measurements share the Windows filesystem cache. The p99 appears when a run has at least 100 samples. With fewer than 20 samples, the p95 is the slowest measurement. Use the same machine, rendering mode and power settings for both builds.

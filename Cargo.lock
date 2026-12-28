@@ -5819,7 +5819,6 @@ dependencies = [
 name = "velocity-everything"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "serde",
  "serde_json",
@@ -5832,7 +5831,6 @@ dependencies = [
 name = "velocity-mft"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "byteorder",
  "globset",

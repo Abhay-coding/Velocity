@@ -8,6 +8,5 @@ velocity-core = { path = "../core" }
 tokio = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-anyhow = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }

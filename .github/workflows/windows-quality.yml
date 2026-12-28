@@ -1,0 +1,143 @@
+name: Windows quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, maintenance/v0.11.1]
+  schedule:
+    - cron: '41 8 * * 1'
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: Run acceptance on the interactive Windows runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+
+jobs:
+  checks:
+    if: github.event_name != 'schedule'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust and check locked dependencies
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Record workspace formatting debt
+        continue-on-error: true
+        run: |
+          cargo fmt --all -- --check > "$env:RUNNER_TEMP/velocity-rustfmt.txt"
+          if ($LASTEXITCODE) {
+            Write-Warning 'Rustfmt reported differences. See the Windows diagnostics artifact.'
+            exit $LASTEXITCODE
+          }
+      - name: Check native-only workspace
+        run: cargo check --locked --workspace --no-default-features
+      - name: Run Clippy across features and targets
+        run: cargo clippy --locked --workspace --all-features --all-targets
+      - name: Build the app used by integration tests
+        run: cargo build --locked -p velocity-ui --all-features
+      - name: Run unit and integration tests
+        run: cargo test --locked --workspace --exclude velocity-screens --all-features --no-fail-fast -- --test-threads=3
+      - name: Verify single-instance startup handoff
+        if: success() || failure()
+        run: cargo test --locked -p velocity-ui --features everything --bin velocity-ui a_second_start_hands_over_to_the_first
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: windows-diagnostics
+          path: ${{ runner.temp }}/velocity-rustfmt.txt
+
+  portable:
+    if: github.event_name != 'schedule'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - name: Build and verify the standalone ZIP
+        run: |
+          ./tools/package-standalone.ps1
+          $revision = git rev-parse --short=12 HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/verify-standalone-package.ps1 "target/velocity-standalone-windows-x64-$revision.zip"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: velocity-portable-windows-x64
+          path: |
+            target/velocity-standalone-windows-x64-*.zip
+            target/velocity-standalone-windows-x64-*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, Windows, X64, velocity-desktop]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify workspace, discovery and archives
+        run: |
+          Remove-Item Env:VELOCITY_REAL_WINDOWS -ErrorAction SilentlyContinue
+          ./tools/verify-desktop-controls.ps1 -WorkspaceViews
+          ./tools/verify-desktop-controls.ps1 -Discovery
+          ./tools/verify-desktop-controls.ps1 -Archives
+      - name: Verify integrations with both renderers
+        run: |
+          Remove-Item Env:VELOCITY_REAL_WINDOWS -ErrorAction SilentlyContinue
+          ./tools/verify-desktop-controls.ps1 -Integrations
+          ./tools/verify-desktop-controls.ps1 -Integrations -Software
+
+  dependency-audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust and the pinned RustSec scanner
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo install cargo-audit --locked --version 0.23.0
+      - name: Audit Windows dependencies
+        run: |
+          cargo audit --target-arch x86_64 --target-os windows --json > "$env:RUNNER_TEMP/velocity-audit.json"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: windows-dependency-audit
+          path: ${{ runner.temp }}/velocity-audit.json
