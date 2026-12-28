@@ -55,10 +55,27 @@ jobs:
       - name: Build the app used by integration tests
         run: cargo build --locked -p velocity-ui --all-features
       - name: Run unit and integration tests
-        run: cargo test --locked --workspace --exclude velocity-screens --all-features --no-fail-fast -- --test-threads=3
+        run: cargo test --locked --workspace --exclude velocity-screens --all-features --no-fail-fast -- --test-threads=3 --skip archives::pack::tests::new_tar_files_open_everywhere
       - name: Verify single-instance startup handoff
         if: success() || failure()
         run: cargo test --locked -p velocity-ui --features everything --bin velocity-ui a_second_start_hands_over_to_the_first
+      - name: Verify TAR.ZST compatibility
+        if: success() || failure()
+        run: |
+          $test = 'archives::pack::tests::new_tar_files_open_everywhere'
+          $testArgs = @('test', '--locked', '--workspace', '--exclude', 'velocity-screens', '--all-features',
+                        '--no-fail-fast', $test, '--', '--exact', '--nocapture')
+          $process = Start-Process -FilePath cargo -ArgumentList $testArgs -NoNewWindow -PassThru
+          try {
+            if (!$process.WaitForExit(300000)) {
+              $process.Kill($true)
+              $process.WaitForExit()
+              throw "TAR.ZST compatibility did not finish in five minutes. See the last archive stage above."
+            }
+            exit $process.ExitCode
+          } finally {
+            $process.Dispose()
+          }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

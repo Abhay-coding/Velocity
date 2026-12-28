@@ -32,7 +32,7 @@ cargo clippy --workspace --all-targets --locked
 
 ## Windows CI
 
-The Windows quality workflow runs locked dependency resolution, native-only workspace compilation, all-feature Clippy, and the workspace test suite on Windows Server 2022. The generated `velocity-screens` crate has no independent runtime tests and is exercised through the app. The single-instance handoff test runs separately after building the executable. The separate portable job builds the MSVC release, checks ZIP contents and the Windows x64 GUI executable, and attaches the ZIP and its SHA-256 to the workflow run.
+The Windows quality workflow runs locked dependency resolution, native-only workspace compilation, all-feature Clippy, and the workspace test suite on Windows Server 2022. The generated `velocity-screens` crate has no independent runtime tests and is exercised through the app. The single-instance handoff test runs separately after building the executable. TAR.ZST compatibility also runs separately with a five-minute limit and logs each stage of archive creation and extraction. The portable job builds the MSVC release, checks ZIP contents and the Windows x64 GUI executable, and attaches the ZIP and its SHA-256 to the workflow run.
 
 The formatting step records the workspace's existing rustfmt differences as a diagnostic. Clippy fails on errors and reports existing warnings. The two warnings in the vendored femtovg renderer are kept visible alongside the renderer's local changes. Windows dependency advisories are checked weekly and on manual runs. The installer verification has its own workflow.
 

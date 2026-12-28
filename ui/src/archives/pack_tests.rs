@@ -110,7 +110,15 @@ fn seven_agrees(archive: &Path, password: &str, expected: &Tree) {
     }
     let out = tempfile::tempdir().unwrap();
     let run = |archive: &Path, to: &Path| {
-        let done = Command::new(SEVEN).arg("x").arg(archive).arg(format!("-o{}", to.display())).arg(format!("-p{password}")).arg("-y").output().unwrap();
+        let mut command = Command::new(SEVEN);
+        command.arg("x").arg(archive).arg(format!("-o{}", to.display())).arg("-y");
+        if !password.is_empty() {
+            command.arg(format!("-p{password}"));
+        }
+        if archive.extension().is_some_and(|ext| ext == "zst" || ext == "tar") {
+            eprintln!("7-Zip extracting {}", archive.display());
+        }
+        let done = command.output().unwrap();
         assert!(done.status.success(), "{}: {}", archive.display(), String::from_utf8_lossy(&done.stderr));
         assert!(!String::from_utf8_lossy(&done.stdout).contains("Warning"), "{}: {}", archive.display(), String::from_utf8_lossy(&done.stdout));
     };
@@ -137,6 +145,9 @@ fn round(container: Container) {
             let what = format!("{container:?} {effort:?} {password:?} {part:?}");
             let secret = Secret::new(password);
             let recipe = Recipe { name: "Trip".into(), container, effort, secret: secret.clone(), hide_names: part.is_none(), part };
+            if container == Container::TarZst {
+                eprintln!("{what}: creating and verifying archive");
+            }
             let (made, problems) = room.create(&recipe);
             let made = made.unwrap_or_else(|error| panic!("{what}: {error:#}"));
             assert!(problems.is_empty(), "{what}: {problems:?}");
@@ -145,6 +156,9 @@ fn round(container: Container) {
             assert_eq!(left_over(&room.at("to")).len(), made.files.len(), "{what}: nothing else stays");
             assert_eq!(room.switches.progress.copied.swap(0, Ordering::Relaxed), room.at_bytes(), "{what}: progress");
             room.switches.progress.checked.store(0, Ordering::Relaxed);
+            if container == Container::TarZst {
+                eprintln!("{what}: checking Velocity extraction");
+            }
             same(&expected, &room.unpack(&made.files[0], &secret), &what);
             if effort != Effort::Smallest || part.is_none() {
                 seven_agrees(&made.files[0], password, &expected);
