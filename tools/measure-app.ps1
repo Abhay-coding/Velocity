@@ -176,7 +176,7 @@ try {
     if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
     [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
     # The question of a first start would stay open over everything else.
-    [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`ntoured = true`n")
+    [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`ntoured = true`nstart_menu = true`n")
 
     # Nothing saved: the folder is scanned from the beginning.
     $first = foreach ($round in 1..3) {

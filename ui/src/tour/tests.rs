@@ -993,3 +993,30 @@ fn an_interrupted_drag_lets_go() {
         assert_eq!((room.desk().get_held().as_str(), all(room.desk().get_left()).len()), ("", before));
     });
 }
+
+#[test]
+fn settings_place_and_remove_the_icons() {
+    let room = Room::with(1180, 760, "welcomed = true\ntoured = true");
+    let places = room.folder.path().to_owned();
+    for name in ["Start", "Desktop"] {
+        std::fs::create_dir(places.join(name)).unwrap();
+    }
+    crate::app_icon::tests::ROOM.set(Some(places.clone()));
+    let sheet = room.ui.global::<SettingsDesk>();
+    sheet.invoke_show_page(4);
+    room.turn();
+    room.shot("settings-icons");
+    assert!(!sheet.get_in_start_menu() && !sheet.get_on_desktop() && !options::has_icon());
+    sheet.invoke_place_icon(true, true);
+    assert!(!sheet.get_in_start_menu() && sheet.get_on_desktop() && !options::has_icon());
+    sheet.invoke_place_icon(false, true);
+    assert!(sheet.get_in_start_menu() && places.join("Start/Velocity.lnk").is_file() && options::has_icon());
+    room.turn();
+    room.shot("settings-icons-on");
+    sheet.invoke_place_icon(false, false);
+    assert!(!sheet.get_in_start_menu() && !places.join("Start/Velocity.lnk").exists() && options::has_icon(), "It does not come back by itself");
+    // What goes wrong is said.
+    std::fs::remove_dir(places.join("Start")).unwrap();
+    sheet.invoke_place_icon(false, true);
+    assert!(!sheet.get_in_start_menu() && sheet.get_problem().starts_with("The icon did not change."));
+}

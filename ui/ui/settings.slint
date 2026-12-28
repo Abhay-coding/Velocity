@@ -24,6 +24,9 @@ export global SettingsDesk {
     in property <bool> ask-delete: true;
     // Velocity starts with Windows.
     in property <bool> starts;
+    // Where Velocity has an icon.
+    in property <bool> in-start-menu;
+    in property <bool> on-desktop;
     // Folders open in Velocity instead of File Explorer.
     in property <bool> folders;
     // Another copy of Velocity, or another file manager, that opens folders now.
@@ -38,6 +41,8 @@ export global SettingsDesk {
     // "glass", "animations", "swipe" or "ask-delete"
     callback turn(string, bool);
     callback start-with-windows(bool);
+    // On the desktop or in the Start menu, then on or off.
+    callback place-icon(bool, bool);
     callback open-folders-here(bool);
     // False while the keys are not a complete shortcut.
     callback record-shortcut(string, bool, bool, bool) -> bool;
@@ -296,6 +301,17 @@ export component SettingsSheet inherits Sheet {
                         Row {
                             icon: FileIcon.path("options"); title: "File Explorer menu"; note: ExplorerMenu.on ? "On. Right-click files in File Explorer to use Velocity" : "Extract and compress from a right-click in File Explorer"; last: true;
                             Button { text: "Set up…"; accessible-name: "Set up the File Explorer menu"; tip: ""; compact: true; clicked => { leave(); ExplorerMenu.show(); } }
+                        }
+                    }
+                    Group {
+                        title: "Open Velocity again";
+                        SwitchRow {
+                            icon: "M 2 2.5 H 7.2 V 7.5 H 2 Z M 8.8 2.5 H 14 V 7.5 H 8.8 Z M 2 9 H 7.2 V 14 H 2 Z M 8.8 9 H 14 V 14 H 8.8 Z"; title: "Start menu"; note: "Press the Windows key and type Velocity";
+                            on: SettingsDesk.in-start-menu; turn(on) => { SettingsDesk.place-icon(false, on); }
+                        }
+                        SwitchRow {
+                            icon: "M 1 2 H 15 V 11 H 1 Z M 8 11 V 14 M 4 14 H 12"; title: "Desktop icon"; note: "Double-click it to open Velocity"; last: true;
+                            on: SettingsDesk.on-desktop; turn(on) => { SettingsDesk.place-icon(true, on); }
                         }
                     }
                     Group {

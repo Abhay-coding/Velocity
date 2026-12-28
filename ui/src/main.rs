@@ -24,6 +24,7 @@ use velocity_core::{
 use velocity_everything::EverythingCliAdapter;
 use velocity_native::{FolderProvider, NativeStatus, RootCoverage, RootState};
 
+mod app_icon;
 mod archives;
 mod assist;
 mod calendar;
@@ -580,6 +581,7 @@ fn main() -> VelocityResult<()> {
     if hook.as_deref() == Some(std::ffi::OsStr::new("--veloapp-uninstall")) {
         explorer_menu::uninstall();
         options::uninstall();
+        app_icon::uninstall();
         default_explorer::uninstall();
     }
     if matches!(
@@ -602,7 +604,8 @@ fn main() -> VelocityResult<()> {
     // Child processes launched through the shell can inherit our working directory.
     // Keep installed launches outside the directory the updater replaces.
     let settings_directory = Config::settings_directory()?;
-    if std::env::current_exe()?.parent() != Some(settings_directory.as_path()) {
+    let portable = std::env::current_exe()?.parent() == Some(settings_directory.as_path());
+    if !portable {
         std::env::set_current_dir(settings_directory)?;
     }
 
@@ -1749,6 +1752,7 @@ fn main() -> VelocityResult<()> {
     if !temporary {
         explorer_menu::repair();
         options::repair();
+        app_icon::begin(portable);
         default_explorer::repair();
         browser.take_orders(&ui);
     }

@@ -54,11 +54,13 @@ struct Saved {
     welcomed: bool,
     /// The tour was opened, or its line on Home was closed.
     toured: bool,
+    /// Velocity added itself to the Start menu once. Later only Settings does.
+    start_menu: bool,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
     }
 }
 
@@ -233,6 +235,16 @@ pub(crate) fn set_toured() {
     }
 }
 
+pub(crate) fn has_icon() -> bool {
+    desk().is_none_or(|desk| desk.saved.borrow().start_menu)
+}
+
+pub(crate) fn set_has_icon() {
+    if let Some(desk) = desk().filter(|desk| !desk.saved.borrow().start_menu) {
+        desk.change(|saved| saved.start_menu = true);
+    }
+}
+
 /// The graphics card turned out to support glass.
 pub(crate) fn repaint() {
     if let Some(desk) = desk() {
@@ -266,6 +278,7 @@ pub(crate) fn wire(ui: &SearchBar) {
         crate::explorer_menu::refresh(&ui);
         crate::default_explorer::refresh(&ui);
         paint_start(&ui, "");
+        crate::app_icon::paint(&ui);
         let sheet = ui.global::<SettingsDesk>();
         sheet.set_problem("".into());
         sheet.set_open(true);
@@ -324,6 +337,7 @@ pub(crate) fn wire(ui: &SearchBar) {
     });
     crate::default_explorer::wire(ui);
     crate::tour::wire(ui);
+    crate::app_icon::wire(ui);
     if let Some(desk) = desk() {
         desk.paint(None);
     }
@@ -458,7 +472,7 @@ mod tests {
         // Settings from before the newer switches keep their defaults.
         std::fs::write(&path, "theme = \"dark\"\nwindows_accent = false").unwrap();
         let older = read(&path);
-        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed && !older.toured);
+        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed && !older.toured && !older.start_menu);
         std::fs::write(&path, "welcomed = true").unwrap();
         let answered = read(&path);
         assert!(answered.welcomed && !answered.toured);

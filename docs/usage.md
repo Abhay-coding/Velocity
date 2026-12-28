@@ -40,7 +40,9 @@ Press **Ctrl+,** or choose **Settings** at the bottom of the sidebar or in the t
 - **Browsing** has the touchpad swipe, reopening tabs, hidden items and the question before deleting.
 - **Search** has the shortcut that opens search, the search folders, gentle indexing and remembered searches.
 - **Commands** has the toolbar and the keys of every command.
-- **Windows** makes Velocity your file explorer, starts it with Windows, sets up the File Explorer menu, and opens [Clean up](#clean-up-this-pc) and the [tour](#take-the-tour).
+- **Windows** makes Velocity your file explorer, puts its icon in the Start menu or on the desktop, starts it with Windows, sets up the File Explorer menu, and opens [Clean up](#clean-up-this-pc) and the [tour](#take-the-tour).
+
+**Start menu** and **Desktop icon** open Velocity again after you quit it. The first time you start Velocity from a folder of its own, it adds itself to the Start menu. Remove that icon and it stays away until you turn it on here. The desktop icon is off until you turn it on. If you move Velocity, start it once from its new place and the icons follow. An icon of another app with the same name is left alone.
 
 **Start with Windows** opens Velocity near the clock after you sign in, without a window, so the first search is ready. It is off until you turn it on. Windows lists it under **Startup apps**, and a choice made there counts too.
 

@@ -40,7 +40,7 @@
 2. **Open it and choose a folder** or a drive to search. The list of file names is built on your PC.
 3. **Type.** Then press <kbd>↓</kbd> to select, <kbd>Space</kbd> to look and <kbd>Enter</kbd> to open.
 
-From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app.
+From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app. After you quit it, press the <kbd>Windows</kbd> key and type `Velocity` to open it again.
 
 > [!NOTE]
 > The app is not signed yet, so Windows may show a warning about an unknown publisher. You can compare the file with the SHA-256 on the [release page](https://github.com/Abhay-coding/Velocity/releases/latest).
@@ -211,6 +211,7 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Full Windows menu** | Everything other programs add to a right-click, under **More options** |
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
 | **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
+| **Start menu and desktop icon** | Opens Velocity again after you quit it. It adds itself to the Start menu once, and the desktop icon is off until you turn it on |
 | **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |
 
 </details>
@@ -284,7 +285,7 @@ It was only tested with an Android phone, a Samsung Galaxy S24+.
 <summary><strong>How do I remove it?</strong></summary>
 <br>
 
-Turn off **Open folders in Velocity**, **Start with Windows** and the **File Explorer menu** in Settings if you used them, quit Velocity and delete its folder. The saved lists are in `%LOCALAPPDATA%\Velocity`, which you can delete too.
+Turn off **Open folders in Velocity**, **Start with Windows** and the **File Explorer menu** in Settings if you used them. Turn off **Start menu** and **Desktop icon** there too, quit Velocity and delete its folder. The saved lists are in `%LOCALAPPDATA%\Velocity`, which you can delete too.
 
 </details>
 

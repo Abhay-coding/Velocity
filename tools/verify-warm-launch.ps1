@@ -36,6 +36,8 @@ if ($Pass -eq 'Seed') {
         '[search]', "roots = $roots", "ntfs_snapshots = $($Ntfs.IsPresent.ToString().ToLowerInvariant())",
         '[hotkey]', 'key = "Ctrl+Shift+F9"'
     ))
+    # Nothing opens over the search, and the real Start menu stays as it is.
+    [IO.File]::WriteAllText((Join-Path $stagePath 'appearance.toml'), "welcomed = true`ntoured = true`nstart_menu = true`n")
 } elseif ($Pass -eq 'Offline') {
     if (Test-Path -LiteralPath $after) { throw 'The offline rename has already been exercised.' }
     Move-Item -LiteralPath $before -Destination $after
