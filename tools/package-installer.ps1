@@ -33,13 +33,12 @@ try {
         $app = ($metadata | ConvertFrom-Json).packages | Where-Object Name -CEQ 'velocity-ui'
         if ($app.version -cne $Version) { throw 'The release installer version must match the application version.' }
     }
-    cargo rustc --release --locked --no-default-features -p velocity-ui --bin velocity-ui -- -C target-feature=+crt-static
-    if ($LASTEXITCODE) { throw 'The standalone build failed.' }
+    $executable = & "$PSScriptRoot/build-windows-package.ps1" -TargetDirectory (Join-Path $repo 'target')
     $target = (Resolve-Path -LiteralPath target).Path
     $stage = Join-Path $target ('velocity-installer-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $stage
     try {
-        Copy-Item -LiteralPath target/release/velocity-ui.exe,docs/config.example.toml -Destination $stage
+        Copy-Item -LiteralPath $executable,docs/config.example.toml -Destination $stage
         $id = if ($LocalTest) { 'VelocitySearchPilot' } else { 'VelocitySearch' }
         $channel = if ($LocalTest) { 'pilot' } else { 'stable' }
         $title = if ($LocalTest) { 'Velocity Search Pilot' } else { 'Velocity Search' }

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory, Position = 0)][string]$Archive,
-    [string]$Executable = (Join-Path $PSScriptRoot '../target/release/velocity-ui.exe'),
+    [string]$Executable = (Join-Path $PSScriptRoot '../target/x86_64-pc-windows-msvc/release/velocity-ui.exe'),
     [string]$Configuration = (Join-Path $PSScriptRoot '../docs/config.example.toml')
 )
 
