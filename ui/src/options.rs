@@ -309,6 +309,7 @@ pub(crate) fn wire(ui: &SearchBar) {
         });
     });
     crate::default_explorer::wire(ui);
+    crate::tour::wire(ui);
     if let Some(desk) = desk() {
         desk.paint(None);
     }

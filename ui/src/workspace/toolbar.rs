@@ -130,6 +130,7 @@ impl Browser {
     }
 
     pub(super) fn paint_toolbar(&self, ui: &WorkspaceWindow) {
+        ui.global::<crate::TourDesk>().set_undo_key(self.commands.shortcut_label(Action::Undo));
         let ids = self.toolbar();
         let items: Vec<_> = ids.iter().map(|id| self.bar_item(id)).collect();
         let wide: usize = items

@@ -1,0 +1,115 @@
+import { EntryIcon, Theme } from "theme.slint";
+
+// A file in the example search, split where the typed words were found.
+export struct TourHit { name: string, before: string, found: string, after: string, icon: string, place: string }
+export struct TourFile { name: string, icon: string }
+// Of the example drive: -2 free, -1 a file, 0 to 2 a kind of leftover. Leftovers go one after another.
+export struct TourSquare { kind: int, rank: int }
+
+// A short tour of what Velocity offers. Everything in it is made up.
+export global TourDesk {
+    in-out property <bool> open;
+    // 0 find, 1 look, 2 clean up, 3 archives, 4 two folders, 5 more
+    in-out property <int> page;
+    // The two folds of the mark meet before the card opens.
+    in-out property <bool> opening;
+    // The question about opening folders follows.
+    in-out property <bool> asks;
+    // A page has a tick once its example was tried.
+    in-out property <[bool]> tried;
+    // Pages slide in from the side where they lie.
+    in property <bool> back;
+    // The keys people have set for Undo.
+    in property <string> undo-key;
+    // The window wants the keyboard somewhere else, and the tour keeps it.
+    in-out property <int> refocus;
+
+    // Find
+    in-out property <string> query;
+    in property <[TourHit]> hits;
+    in property <[string]> filters;
+    // Look
+    in-out property <int> file;
+    in-out property <bool> looking;
+    // Clean up, in GB
+    out property <[float]> sizes: [3.2, 1.8, 0.6];
+    in property <[TourSquare]> squares;
+    in property <[bool]> ticked;
+    in property <[bool]> cleaned;
+    in property <float> chosen;
+    in property <float> freed;
+    in property <float> free: 42;
+    // The one that has the keyboard, or -1.
+    in-out property <int> group: -1;
+    // Archives
+    in-out property <bool> inside;
+    // Two folders
+    in property <[TourFile]> left;
+    in property <[TourFile]> right;
+    in-out property <[TourFile]> old-left;
+    in-out property <[TourFile]> old-right;
+    in property <bool> can-undo;
+    // The one that has the keyboard, or -1.
+    in-out property <int> pane: -1;
+    // The file that is being dragged, and the one that arrived.
+    in-out property <string> held;
+    in property <string> fresh;
+    in property <string> notice;
+    // More
+    in-out property <int> scene;
+
+    callback turn-to(int);
+    callback done();
+    // True for Esc, which leaves everything. False for Skip and Done.
+    callback leave(bool);
+    callback search();
+    callback remove-filter(int);
+    callback tick(int);
+    callback clean();
+    // From a side, 0 or 1, and a row.
+    callback move-file(int, int);
+    callback undo();
+    // The beginning of what the first example types.
+    pure callback said(int) -> string;
+    pure callback types(string) -> bool;
+    pure callback undoes(string, bool, bool, bool) -> bool;
+}
+
+export component Panel inherits Rectangle {
+    background: Theme.surface; border-width: 1px; border-color: Theme.rim; border-radius: 11px; clip: true;
+}
+
+// A file in an example.
+export component FileLine inherits Rectangle {
+    in property <string> icon;
+    in property <bool> folder;
+    in property <string> name;
+    // The part of the name that was found, between what is before and after it.
+    in property <string> before;
+    in property <string> found;
+    in property <string> note;
+    in property <bool> chosen;
+    in property <bool> hot;
+    in property <bool> bold;
+    out property <color> tint: Theme.high-contrast && chosen ? Theme.selection-ink : Theme.ink;
+    property <length> size: (root.height < 30px * Theme.text-scale ? 12px : 14px) * Theme.text-scale;
+    border-radius: 7px; background: chosen ? Theme.selection : hot ? Theme.hover : transparent; clip: true;
+    accessible-role: list-item; accessible-label: before + found + name + (note == "" ? "" : ", " + note);
+    HorizontalLayout {
+        padding-left: 11px; padding-right: 12px; spacing: 0px;
+        Rectangle { horizontal-stretch: 0; width: 31px; EntryIcon { x: 0px; y: (parent.height - self.height) / 2; width: min(20px, root.height - 4px); category: icon; folder: folder; selected: chosen; } }
+        if before != "": Text { text: before; color: tint; font-size: size; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+        if found != "": Text { text: found; color: Theme.high-contrast && chosen ? tint : Theme.accent; font-size: size; font-weight: 700; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+        Text { text: name; color: tint; font-size: size; font-weight: bold ? 600 : 400; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; accessible-role: none; }
+        if note != "": Text { text: note; color: Theme.high-contrast && chosen ? tint : Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 0; accessible-role: none; }
+    }
+}
+
+// Fades in a moment after its page.
+export component Late inherits Rectangle {
+    in property <duration> wait;
+    out property <bool> here: Theme.reduce-motion || Theme.high-contrast;
+    Timer { interval: 1ms; running: !here; triggered => { here = true; } }
+    opacity: here ? 1 : 0;
+    animate opacity { delay: wait; duration: 300ms; easing: ease-out; }
+}

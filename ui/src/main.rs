@@ -47,6 +47,7 @@ mod launcher;
 mod launcher_catalog;
 mod locations;
 mod options;
+mod tour;
 mod phones;
 mod plain_search;
 mod preview;

@@ -1,0 +1,225 @@
+import { ScrollView } from "std-widgets.slint";
+import { Button, Glyph, Theme, VelocityMark } from "theme.slint";
+import { TourDesk } from "tour-parts.slint";
+import { FindPage, LookPage, CleanPage, ArchivePage, FoldersPage, MorePage } from "tour-pages.slint";
+
+struct TourPage { tab: string, title: string, text: string, hint: string }
+
+component Step inherits Rectangle {
+    in property <string> name;
+    in property <int> index;
+    in property <bool> named;
+    in property <bool> reached;
+    in property <bool> current;
+    in property <bool> tried;
+    callback clicked();
+    min-width: 0px; horizontal-stretch: 1; preferred-width: 0px;
+    accessible-role: tab; accessible-label: name + ", page " + (index + 1) + " of 6" + (tried ? ", tried" : "");
+    accessible-item-selected: current; accessible-item-index: index; accessible-item-count: 6;
+    accessible-action-default => { clicked(); }
+    Rectangle {
+        x: 0px; y: root.named ? 9px : (parent.height - self.height) / 2; width: parent.width; height: 3px; border-radius: 1.5px;
+        background: Theme.line;
+        Rectangle {
+            x: 0px; width: root.reached ? parent.width : 0px; height: parent.height; border-radius: 1.5px; background: Theme.accent;
+            animate width { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 350ms; easing: ease-out; }
+        }
+    }
+    if named: Text {
+        x: 1px; y: 17px; width: parent.width - (tried ? 16px : 2px); text: name; overflow: elide; accessible-role: none;
+        color: root.current || touch.has-hover ? Theme.ink : Theme.muted; font-size: 12px * Theme.text-scale; font-weight: root.current ? 600 : 400;
+        if root.tried: Glyph {
+            x: min(parent.width + 2px, parent.preferred-width + 5px); y: (parent.height - self.height) / 2; width: 11px; height: 11px;
+            commands: "M 3 8.5 L 6.5 12 L 13 4.5"; tint: Theme.accent; stroke-width: 1.6px;
+        }
+    }
+    if keys.has-focus: Rectangle { x: -3px; y: 0px; width: parent.width + 6px; height: parent.height; border-radius: 5px; border-width: 1px; border-color: Theme.accent; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+// The two folds of the mark come together, and the name follows.
+component Opening inherits Rectangle {
+    property <bool> met;
+    Timer { interval: 1ms; running: !met; triggered => { met = true; } }
+    accessible-role: none;
+    first := Path {
+        x: (parent.width - 104px) / 2 + (met ? 0px : -120px); y: parent.height / 2 - 86px + (met ? 0px : -70px); width: 104px; height: 104px;
+        viewbox-width: 256; viewbox-height: 256; fill: #ceff45; opacity: met ? 1 : 0;
+        commands: "M22 82L78 26H168L120 74H78L122 118L82 158Z";
+        animate x, y, opacity { duration: 620ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+    }
+    Path {
+        x: (parent.width - 104px) / 2 + (met ? 0px : 120px); y: parent.height / 2 - 86px + (met ? 0px : 70px); width: 104px; height: 104px;
+        viewbox-width: 256; viewbox-height: 256; fill: #a58aff; opacity: met ? 1 : 0;
+        commands: "M234 174L178 230H88L136 182H178L134 138L174 98Z";
+        animate x, y, opacity { duration: 620ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+    }
+    Text {
+        y: parent.height / 2 + 36px + (met ? 0px : 10px); opacity: met ? 1 : 0;
+        text: "Velocity"; color: #f4f5f7; font-size: 30px; font-weight: 700; letter-spacing: -0.4px; accessible-role: none;
+        animate y, opacity { delay: 380ms; duration: 400ms; easing: ease-out; }
+    }
+}
+
+export component TourSheet inherits Rectangle {
+    callback closed();
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> opening: TourDesk.opening;
+    property <int> page: TourDesk.page;
+    property <[TourPage]> pages: [
+        { tab: "Find", title: "Find it while you type", text: "Half a name is enough, even with a typo. Or just say what you remember.", hint: "Type in the box, or pick an idea below it." },
+        { tab: "Look", title: "Look before you open", text: "See photos, videos, PDFs and spreadsheets without opening other apps.", hint: "Choose a file and press Space." },
+        { tab: "Clean up", title: "Free up space safely", text: "See temporary files and caches first. Only what you tick is deleted.", hint: "Tick what may go, then press Clean." },
+        { tab: "Archives", title: "Open archives like folders", text: "Look inside ZIP, 7z and RAR, and pack your own files quickly.", hint: "Click the archive to open it, then pack it again." },
+        { tab: "Two folders", title: "Work in two folders at once", text: TourDesk.undo-key == "" ? "Put them side by side, drag files across, and undo a mistake." : "Put them side by side, drag files across, and undo with " + TourDesk.undo-key + ".", hint: "Drag a file to the other folder." },
+        { tab: "More", title: "And there is more", text: "Press Ctrl+K at any time to find a command by name.", hint: "Choose a picture to see it at work." },
+    ];
+    // The card arrives, and later its words and example slide in from the side of their page.
+    property <bool> shown: still;
+    property <bool> settled: still;
+    property <length> slip: settled ? 0px : TourDesk.back ? -26px : 26px;
+    animate slip { duration: settled && !still ? 260ms : 0ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    property <float> clear: settled ? 1 : 0;
+    animate clear { duration: settled && !still ? 260ms : 0ms; easing: ease-out; }
+    Timer { interval: 1ms; running: !root.opening && !(shown && settled); triggered => { shown = true; settled = true; } }
+    changed page => {
+        settled = still;
+        if page > 1 { next.focus-button(); }
+    }
+    property <int> refocus: TourDesk.refocus;
+    changed refocus => { if !opening && page > 1 { next.focus-button(); } }
+    changed opening => { if !opening && page > 1 { next.focus-button(); } }
+    init => { if opening { keys.focus(); } else if page > 1 { next.focus-button(); } }
+
+    function leave(all: bool) { TourDesk.leave(all); closed(); }
+
+    background: Theme.scrim;
+    TouchArea { scroll-event => { return accept; } clicked => { if TourDesk.opening { TourDesk.opening = false; } } }
+    if opening: Opening { width: root.width; height: root.height; }
+    Timer { interval: 1150ms; running: root.opening; triggered => { TourDesk.opening = false; } }
+    keys := FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if TourDesk.opening { TourDesk.opening = false; return accept; }
+            if event.text == Key.Escape {
+                if TourDesk.held != "" { TourDesk.held = ""; } else { leave(true); }
+                return accept;
+            }
+            if TourDesk.page == 4 && TourDesk.undoes(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift) { TourDesk.undo(); return accept; }
+            if event.text == Key.LeftArrow { TourDesk.turn-to(TourDesk.page - 1); return accept; }
+            if event.text == Key.RightArrow { TourDesk.turn-to(TourDesk.page + 1); return accept; }
+            if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
+            return accept;
+        }
+        // Tab goes round inside the tour, because the window behind has controls of its own.
+        before := FocusScope { width: 0px; height: 0px; changed has-focus => { if self.has-focus { next.focus-button(); } } }
+        card := Rectangle {
+            property <float> scale: Theme.text-scale;
+            property <bool> wide: self.width >= 760px;
+            property <length> head: wide ? 26px + 18px * scale : 34px;
+            property <length> side: 318px * min(1.2, max(1, scale));
+            // Below the stage in a small window. The words scroll when they need more.
+            property <length> foot: 34px * max(1, scale * 0.94);
+            property <length> below: min(copy.preferred-height, (self.height - head - foot) * 0.36);
+            visible: !root.opening;
+            width: min(parent.width - 24px, 940px); height: min(parent.height - 20px, 560px * max(1, scale * 0.86));
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (shown ? 0px : 20px); opacity: shown ? 1 : 0;
+            animate y, opacity { duration: root.still ? 0ms : 380ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+            background: Theme.chrome; border-radius: 16px; border-width: 1px; border-color: Theme.line; clip: true;
+            accessible-role: groupbox; accessible-label: "What Velocity can do";
+
+            skip := Button {
+                x: parent.width - self.width - 14px; y: (card.head - self.height) / 2 + 3px; width: self.min-width; height: self.min-height;
+                text: "Skip"; tip: ""; quiet: true; compact: true; clicked => { leave(false); }
+            }
+            VelocityMark { x: card.wide ? 24px : 14px; y: (card.head - self.height) / 2 + 3px; width: 22px; height: 22px; }
+            HorizontalLayout {
+                x: card.wide ? 62px : 46px; y: 5px; width: skip.x - self.x - 12px; height: card.head; spacing: 7px;
+                for entry[index] in pages: Step {
+                    name: entry.tab; index: index; named: card.wide; reached: index <= page; current: index == page; tried: TourDesk.tried[index];
+                    clicked => { TourDesk.turn-to(index); }
+                }
+            }
+
+            stage := Rectangle {
+                x: card.wide ? card.side + 14px : 12px; y: card.head + (card.wide ? 14px : 6px);
+                width: parent.width - self.x - (card.wide ? 16px : 12px);
+                height: parent.height - self.y - (card.wide ? 16px : card.below + card.foot + 22px);
+                property <bool> noted: card.height >= 420px;
+                border-radius: 12px; border-width: 1px; border-color: Theme.rim; background: Theme.canvas; clip: true;
+                if !Theme.high-contrast: Rectangle {
+                    // A soft violet light from the upper right corner.
+                    width: 2 * max(parent.width, parent.height); height: self.width; x: parent.width * 0.82 - self.width / 2; y: -self.height / 2;
+                    background: @radial-gradient(circle, (Theme.dark ? #7a63d44d : #cfc2fccc) 0%, (Theme.dark ? #7a63d400 : #cfc2fc00) 62%);
+                }
+                example := Rectangle {
+                    x: (card.wide ? 22px : 12px) + root.slip; y: card.wide ? 22px : 10px; opacity: root.clear;
+                    width: parent.width - (card.wide ? 44px : 24px);
+                    height: parent.height - self.y - (stage.noted ? 14px + 16px * card.scale : 10px);
+                    if !root.opening && page == 0: FindPage { width: parent.width; height: parent.height; }
+                    if !root.opening && page == 1: LookPage { width: parent.width; height: parent.height; }
+                    if !root.opening && page == 2: CleanPage { width: parent.width; height: parent.height; }
+                    if !root.opening && page == 3: ArchivePage { width: parent.width; height: parent.height; }
+                    if !root.opening && page == 4: FoldersPage { width: parent.width; height: parent.height; }
+                    if !root.opening && page == 5: MorePage { width: parent.width; height: parent.height; }
+                }
+                if stage.noted: Text {
+                    y: parent.height - self.height - 6px; width: parent.width; horizontal-alignment: center; overflow: elide;
+                    text: "Example files. Nothing on your PC changes."; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                }
+            }
+
+            words := ScrollView {
+                x: (card.wide ? 28px : 16px) + root.slip; y: card.wide ? card.head + 34px : stage.y + stage.height + 8px; opacity: root.clear;
+                width: card.wide ? card.side - 34px : parent.width - 32px;
+                height: card.wide ? parent.height - self.y - card.foot - 34px : card.below;
+                content-width: self.width; content-height: max(self.height, copy.preferred-height);
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: copy.preferred-height > self.height + 1px ? as-needed : always-off;
+                copy := VerticalLayout {
+                    width: parent.width - (card.wide ? 6px : 10px); alignment: start; spacing: card.wide ? 12px : 4px;
+                    Text {
+                        text: pages[page].title; color: Theme.ink; font-size: (card.wide ? 30px : 19px) * card.scale; font-weight: 700; letter-spacing: -0.3px;
+                        wrap: word-wrap; accessible-role: text; accessible-label: pages[page].title + ", page " + (page + 1) + " of 6"; accessible-live-region: polite;
+                    }
+                    Text { text: pages[page].text; color: Theme.muted; font-size: (card.wide ? 15px : 13px) * card.scale; wrap: word-wrap; }
+                    HorizontalLayout {
+                        padding-top: card.wide ? 9px : 2px; spacing: 10px;
+                        VerticalLayout {
+                            alignment: start; horizontal-stretch: 0;
+                            Rectangle {
+                                property <bool> done: TourDesk.tried[page];
+                                width: 20px; height: 20px; border-radius: 10px; border-width: 1.5px; border-color: Theme.accent; background: done ? Theme.accent : transparent;
+                                animate background { duration: root.still ? 0ms : 200ms; }
+                                accessible-role: none;
+                                if done: Glyph { width: 12px; height: 12px; commands: "M 3 8.5 L 6.5 12 L 13 4.5"; tint: Theme.action-ink; stroke-width: 1.8px; }
+                            }
+                        }
+                        Text { text: pages[page].hint; color: Theme.ink; font-size: 13px * card.scale; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-height: 20px; }
+                    }
+                }
+            }
+
+            // In the same place on every page.
+            back := Button {
+                x: next.x + next.width + 8px; y: next.y; width: self.min-width; height: next.height;
+                visible: page > 0; enabled: page > 0;
+                text: "Back"; tip: ""; quiet: true; inset: 14px; clicked => { TourDesk.turn-to(TourDesk.page - 1); }
+            }
+            next := Button {
+                x: card.wide ? 28px : 16px; y: parent.height - self.height - (card.wide ? 22px : 10px);
+                width: max(92px * card.scale, self.min-width); height: card.foot;
+                text: page == 5 ? "Done" : "Next"; tip: ""; primary: true;
+                clicked => { if TourDesk.page == 5 { leave(false); } else { TourDesk.turn-to(TourDesk.page + 1); } }
+            }
+        }
+        after := FocusScope { width: 0px; height: 0px; changed has-focus => { if self.has-focus { skip.focus-button(); } } }
+    }
+}

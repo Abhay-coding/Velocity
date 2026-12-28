@@ -31,6 +31,9 @@ import { SettingsDesk, SettingsSheet } from "settings.slint";
 import { WelcomeDesk, WelcomeSheet } from "welcome.slint";
 export { SettingsDesk } from "settings.slint";
 export { WelcomeDesk } from "welcome.slint";
+import { TourSheet } from "tour.slint";
+import { TourDesk } from "tour-parts.slint";
+export { TourDesk, TourFile, TourHit, TourSquare } from "tour-parts.slint";
 import { PackDialog, PackSheet } from "pack.slint";
 export { PackDialog } from "pack.slint";
 import { ExplorerMenu, ExplorerSheet } from "explorer.slint";
@@ -570,7 +573,7 @@ export component SearchBar inherits VelocityWindow {
     public function pane-scroll(slot: int) -> float { return shell.pane-scroll(slot); }
     public function restore-scroll(offset: float) { shell.restore-scroll(offset); }
     public function restore-pane-scroll(slot: int, offset: float) { shell.restore-pane-scroll(slot, offset); }
-    public function focus-list() { shell.focus-list(); }
+    public function focus-list() { if TourDesk.open { TourDesk.refocus += 1; } else { shell.focus-list(); } }
     public function show-address(value: string) { shell.show-address(value); }
     public function show-workspaces() { shell.show-workspaces(); }
     public function close-address() { shell.close-address(); }
@@ -868,6 +871,7 @@ export component SearchBar inherits VelocityWindow {
     callback escape-pressed();
 
     public function focus-search() {
+        if TourDesk.open { TourDesk.refocus += 1; return; }
         let returning = root.browsing;
         root.browsing = false;
         preview-open = false;
@@ -2661,6 +2665,10 @@ export component SearchBar inherits VelocityWindow {
         closed => { result-keys.focus(); }
     }
     if ExplorerMenu.open: ExplorerSheet {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if TourDesk.open: TourSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }

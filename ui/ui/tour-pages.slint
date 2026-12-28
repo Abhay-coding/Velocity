@@ -1,0 +1,541 @@
+import { Button, EntryIcon, Glyph, Theme } from "theme.slint";
+import { FileLine, Late, Panel, TourDesk, TourFile } from "tour-parts.slint";
+
+// Each page plays its example once, after a pause. The first touch ends that for good, so it never fights the person.
+// Without motion the finished example is there at once.
+
+export component FindPage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <length> gap: tight ? 5px : 12px;
+    property <bool> touched;
+    property <int> typed;
+    property <int> refocus: TourDesk.refocus;
+    changed refocus => { field.focus(); }
+    init => {
+        if still { TourDesk.query = TourDesk.said(100); TourDesk.search(); }
+        field.focus();
+        field.set-selection-offsets(1000, 1000);
+    }
+    function try-out(text: string) { touched = true; TourDesk.query = text; TourDesk.search(); TourDesk.done(); field.focus(); field.set-selection-offsets(1000, 1000); }
+    Timer {
+        // The words follow the typo after a moment, so that its results can be seen.
+        interval: typed == 0 ? 1000ms : typed == 5 ? 1200ms : 75ms;
+        running: !touched && !still && typed < 27;
+        triggered => { typed += 1; TourDesk.query = TourDesk.said(typed); field.set-selection-offsets(1000, 1000); TourDesk.search(); }
+    }
+
+    box := Rectangle {
+        y: 0px; width: parent.width; height: max(tight ? 30px : 46px, 24px * scale);
+        border-radius: 11px; border-width: 2px; border-color: Theme.accent; background: Theme.surface; clip: true;
+        Glyph { x: 14px; y: (parent.height - self.height) / 2; commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15"; tint: Theme.accent; stroke-width: 1.6px; }
+        TouchArea { mouse-cursor: text; clicked => { field.focus(); } }
+        if TourDesk.query == "": Text { x: 42px; width: parent.width - 54px; height: parent.height; vertical-alignment: center; overflow: elide; text: "Search files and folders"; color: Theme.muted; font-size: field.font-size; accessible-role: none; }
+        field := TextInput {
+            x: 42px; width: parent.width - 54px; height: parent.height; single-line: true; vertical-alignment: center;
+            text <=> TourDesk.query; color: Theme.ink; font-size: (tight ? 14px : 17px) * scale;
+            selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+            accessible-role: text-input; accessible-label: "Try a search";
+            edited => { touched = true; TourDesk.search(); if self.text != "" { TourDesk.done(); } }
+            key-pressed(event) => {
+                if self.text == "" || !touched {
+                    if event.text == Key.LeftArrow { TourDesk.turn-to(TourDesk.page - 1); return accept; }
+                    if event.text == Key.RightArrow { TourDesk.turn-to(TourDesk.page + 1); return accept; }
+                }
+                // What the example typed makes room for what the person types.
+                if !touched && !event.modifiers.control && !event.modifiers.alt && (event.text == Key.Backspace || TourDesk.types(event.text)) {
+                    touched = true;
+                    self.text = "";
+                    TourDesk.search();
+                }
+                return reject;
+            }
+        }
+    }
+    ideas := HorizontalLayout {
+        y: box.height + gap; width: parent.width; height: max(tight ? 23px : 29px, 19px * scale); spacing: 7px; alignment: start;
+        for idea[index] in ["budgt", "sunset photos from last week", "invoice pdfs"]: Rectangle {
+            property <bool> fits: index < 2 || root.width >= 385px * scale;
+            visible: fits; width: fits ? pick.min-width : 0px; horizontal-stretch: 0;
+            pick := Button { width: self.min-width; height: parent.height; enabled: fits; text: idea; tip: ""; accessible-name: "Search for " + idea; inset: 11px; border-radius: self.height / 2; clicked => { try-out(idea); } }
+        }
+    }
+    Panel {
+        y: ideas.y + ideas.height + gap; width: parent.width; height: parent.height - self.y;
+        property <length> top: tight ? 3px : 6px;
+        property <length> line: (tight ? 24px : 40px) * max(1, scale * 0.9);
+        property <length> asked: TourDesk.filters.length > 0 ? (tight ? 25px : 40px) * max(1, scale * 0.9) : 0px;
+        accessible-role: list; accessible-label: "Example results";
+        HorizontalLayout {
+            x: top + 5px; y: top; height: asked; spacing: 7px; alignment: start; padding-top: tight ? 1px : 5px; padding-bottom: tight ? 1px : 5px;
+            for filter[index] in TourDesk.filters: Late {
+                horizontal-stretch: 0; width: remove.min-width;
+                remove := Button {
+                    width: self.min-width; height: parent.height; text: filter; accessible-name: "Remove " + filter; tip: ""; compact: true; active: true; glyph: "M 5 5 L 11 11 M 11 5 L 5 11"; border-radius: self.height / 2;
+                    clicked => { touched = true; TourDesk.remove-filter(index); TourDesk.done(); field.focus(); }
+                }
+            }
+        }
+        for hit[index] in TourDesk.hits: FileLine {
+            x: top; y: top + asked + index * line; width: parent.width - 2 * top; height: line;
+            visible: self.y + self.height <= parent.height - top + 1px;
+            icon: hit.icon; before: hit.before; found: hit.found; name: hit.after; note: hit.place; chosen: index == 0;
+        }
+        if TourDesk.hits.length == 0: Text {
+            x: 14px; y: asked; width: parent.width - 28px; height: parent.height - asked; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            text: "No example file fits. Try “sunset”."; color: Theme.muted; font-size: 14px * scale;
+        }
+    }
+}
+
+component Photo inherits Rectangle {
+    background: @linear-gradient(180deg, #352a68 0%, #c5628a 46%, #ffb45e 62%, #274a6d 62.5%, #101f38 100%); clip: true;
+    // The sun is half behind the water.
+    Rectangle {
+        property <length> size: min(74px, parent.height * 0.24);
+        x: (parent.width - size) / 2; y: parent.height * 0.62 - size * 0.7; width: size; height: size * 0.7; clip: true;
+        Rectangle { y: 0px; width: parent.size; height: parent.size; border-radius: self.width / 2; background: #fff0b8; }
+    }
+    for line in 3: Rectangle { x: (parent.width - self.width) / 2; y: parent.height * (0.67 + line * 0.055); width: min(96px, parent.width * 0.3) - line * 4px; height: 3px; border-radius: 1.5px; background: #ffd38f.with-alpha(0.6 - line * 0.18); }
+}
+
+component Film inherits Rectangle {
+    property <float> way: Theme.reduce-motion || Theme.high-contrast ? 0.45 : mod(animation-tick() / 1ms, 9000) / 9000;
+    background: @linear-gradient(180deg, #7fc4ee 0%, #cfeaf7 55%, #2f7fae 55.3%, #174a70 100%); clip: true;
+    Rectangle {
+        width: 92px; height: 74px; x: -96px + (parent.width + 100px) * way; y: parent.height * 0.55 - 56px;
+        Path { width: 92px; height: 74px; viewbox-width: 92; viewbox-height: 74; fill: white; commands: "M 44 0 L 78 48 H 44 Z"; }
+        Path { width: 92px; height: 74px; viewbox-width: 92; viewbox-height: 74; fill: #d2553f; commands: "M 8 52 H 84 C 82 64 74 70 62 70 H 30 C 18 70 10 64 8 52 Z"; }
+    }
+    Rectangle {
+        x: 14px; y: parent.height - 18px; width: parent.width - 28px; height: 4px; border-radius: 2px; background: #ffffff55;
+        Rectangle { x: 0px; width: parent.width * way; height: 4px; border-radius: 2px; background: white; }
+    }
+}
+
+component Brief inherits Rectangle {
+    background: white; clip: true;
+    Text { x: 24px; y: parent.height * 0.07; text: "Launch brief"; color: #23232c; font-size: 18px; font-weight: 700; accessible-role: none; }
+    for part in [ { at: 0.21, wide: 1.0 }, { at: 0.26, wide: 0.92 }, { at: 0.31, wide: 0.7 }, { at: 0.68, wide: 1.0 }, { at: 0.73, wide: 0.8 }, { at: 0.78, wide: 0.88 } ]: Rectangle {
+        x: 24px; y: parent.height * part.at; width: (parent.width - 48px) * part.wide; height: 5px; border-radius: 2.5px; background: #d9d9e4;
+    }
+    Rectangle { x: 24px; y: parent.height * 0.39; width: parent.width - 48px; height: parent.height * 0.22; border-radius: 7px; background: @linear-gradient(120deg, #5a3fd0 0%, #a58aff 100%); }
+}
+
+component Costs inherits Rectangle {
+    background: Theme.surface; clip: true;
+    for row[index] in [ { item: "Item", cost: "Cost" }, { item: "Rent", cost: "1,200" }, { item: "Travel", cost: "340" }, { item: "Software", cost: "95" }, { item: "Total", cost: "1,635" } ]: Rectangle {
+        property <bool> strong: index == 0 || index == 4;
+        y: index * self.height; width: parent.width; height: min(parent.height / 5, 46px * Theme.text-scale); background: index == 0 ? Theme.selection : transparent;
+        property <color> tint: index == 0 ? Theme.selection-ink : Theme.ink;
+        Text { x: 14px; height: parent.height; vertical-alignment: center; text: row.item; color: parent.tint; font-weight: parent.strong ? 600 : 400; font-size: 13px * Theme.text-scale; accessible-role: none; }
+        Text { x: parent.width - self.width - 14px; height: parent.height; vertical-alignment: center; text: row.cost; color: parent.tint; font-weight: parent.strong ? 600 : 400; font-size: 13px * Theme.text-scale; accessible-role: none; }
+        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.divider; }
+        Rectangle { x: parent.width * 0.6; width: 1px; height: parent.height; background: Theme.divider; }
+    }
+}
+
+export component LookPage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <length> line: min((root.height - 12px) / 4, (tight ? 30px : 42px) * scale);
+    property <bool> touched;
+    property <int> refocus: TourDesk.refocus;
+    changed refocus => { keys.focus(); }
+    init => { TourDesk.looking = still; keys.focus(); }
+    Timer { interval: 1500ms; running: !touched && !still; triggered => { touched = true; TourDesk.looking = true; } }
+    names := Panel {
+        x: 0px; width: min(210px * scale, parent.width * 0.48); height: tight ? parent.height : 4 * line + 12px; y: 0px;
+        border-color: keys.has-focus ? Theme.accent : Theme.rim;
+        accessible-role: list; accessible-label: "Example files";
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Space || event.text == Key.Return { touched = true; TourDesk.looking = !TourDesk.looking; TourDesk.done(); return accept; }
+                if event.text == Key.DownArrow { touched = true; TourDesk.file = min(3, TourDesk.file + 1); return accept; }
+                if event.text == Key.UpArrow { touched = true; TourDesk.file = max(0, TourDesk.file - 1); return accept; }
+                return reject;
+            }
+        }
+        for file[index] in [ { icon: "image", name: "Lake sunset.jpg" }, { icon: "media", name: "Boat trip.mp4" }, { icon: "pdf", name: "Brief.pdf" }, { icon: "sheet", name: "Budget.xlsx" } ]: FileLine {
+            x: 6px; y: 6px + index * line; width: parent.width - 12px; height: line;
+            icon: file.icon; name: file.name; chosen: TourDesk.file == index; hot: touch.has-hover;
+            accessible-item-selected: self.chosen; accessible-action-default => { pick(index); }
+            touch := TouchArea { mouse-cursor: pointer; clicked => { pick(index); } }
+        }
+    }
+    function pick(index: int) { touched = true; TourDesk.file = index; TourDesk.looking = true; keys.focus(); TourDesk.done(); }
+    view := Rectangle {
+        x: names.width + (tight ? 8px : 14px); width: parent.width - self.x; height: parent.height; clip: true;
+        Text { width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; text: "Press Space to look"; color: Theme.muted; font-size: 14px * scale; opacity: TourDesk.looking ? 0 : 1; accessible-role: none; }
+        // It grows out of the row of its file.
+        paper := Rectangle {
+            property <bool> open: TourDesk.looking;
+            property <duration> pace: still ? 0ms : 340ms;
+            x: 0px; y: open ? 0px : 6px + TourDesk.file * line; width: open ? parent.width : 30px; height: open ? parent.height : line; opacity: open ? 1 : 0;
+            animate y, width, height { duration: paper.pace; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+            animate opacity { duration: still ? 0ms : 180ms; }
+            border-radius: 11px; border-width: 1px; border-color: Theme.line; background: Theme.surface; clip: true;
+            accessible-role: image; accessible-label: open ? "Preview of " + (TourDesk.file == 0 ? "a photo" : TourDesk.file == 1 ? "a video" : TourDesk.file == 2 ? "a PDF" : "a spreadsheet") : "";
+            if self.opacity > 0 && TourDesk.file == 0: Photo { }
+            if self.opacity > 0 && TourDesk.file == 1: Film { }
+            if self.opacity > 0 && TourDesk.file == 2: Brief { }
+            if self.opacity > 0 && TourDesk.file == 3: Costs { }
+        }
+    }
+}
+
+export component CleanPage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <float> shown: TourDesk.free;
+    animate shown { duration: still ? 0ms : 1000ms; easing: ease-out; }
+    property <length> top: (tight ? 24px : 48px) * scale;
+    property <length> foot: tight ? 0px : max(34px, 28px * scale) + 16px;
+    property <length> square: tight ? 4px : 15px;
+    property <length> gap: tight ? 2px : 4px;
+    property <length> field: 5 * square + 4 * gap;
+    property <length> line: min((tight ? 30px : 43px) * scale, (root.height - top - field - foot - (tight ? 12px : 30px)) / 3);
+    property <int> pointed: -1;
+
+    Text { y: 0px; x: 0px; height: top; vertical-alignment: center; text: shown.to-fixed(1) + " GB"; color: Theme.ink; font-size: (tight ? 18px : 34px) * scale; font-weight: 700; accessible-label: TourDesk.free.to-fixed(1) + " GB free on this example drive"; accessible-live-region: polite; }
+    Text { x: tight ? 86px * scale : parent.width - self.width; y: 0px; height: tight ? top : top - 7px; vertical-alignment: tight ? center : bottom; text: tight ? "free" : "free on this example drive"; color: Theme.muted; font-size: 13px * scale; accessible-role: none; }
+    // Leftovers lie between the files, as they do in real life. They go one after another.
+    for item[index] in TourDesk.squares: Rectangle {
+        property <length> side: (root.width + gap) / 24;
+        property <bool> leftover: item.kind >= 0;
+        property <bool> gone: leftover && TourDesk.cleaned[item.kind];
+        property <bool> hot: leftover && !gone && (pointed == item.kind || TourDesk.group == item.kind);
+        property <length> grow: hot ? min(2px, gap / 2) : 0px;
+        x: mod(index, 24) * side - grow; y: top + floor(index / 24) * (square + gap) - grow; width: side - gap + 2 * grow; height: square + 2 * grow; border-radius: tight ? 1px : 3px;
+        background: gone || item.kind == -2 ? (Theme.high-contrast ? Theme.ink.with-alpha(0.15) : Theme.rim) : !leftover ? Theme.muted.with-alpha(0.45) : TourDesk.ticked[item.kind] ? Theme.accent : Theme.mark-end.with-alpha(hot ? 1 : 0.5);
+        animate background { delay: gone && !still ? item.rank * 28ms : 0ms; duration: still ? 0ms : 250ms; }
+        accessible-role: none;
+    }
+    groups := Panel {
+        y: top + field + (tight ? 7px : 16px); width: parent.width; height: 3 * line + (tight ? 4px : 12px);
+        for name[index] in ["Temporary files", "Browsers", "Logs and crash reports"]: Rectangle {
+            property <bool> gone: TourDesk.cleaned[index];
+            property <bool> ticked: TourDesk.ticked[index];
+            x: 6px; y: (tight ? 2px : 6px) + index * line; width: parent.width - 12px; height: line; border-radius: 7px;
+            background: touch.has-hover && !gone ? Theme.hover : transparent; border-width: keys.has-focus ? 1px : 0px; border-color: Theme.accent;
+            opacity: gone ? 0.5 : 1; animate opacity { duration: still ? 0ms : 300ms; }
+            accessible-role: checkbox; accessible-label: name + ", " + (gone ? "deleted" : TourDesk.sizes[index] + " GB"); accessible-checkable: true; accessible-checked: ticked; accessible-enabled: !gone;
+            accessible-action-default => { TourDesk.tick(index); }
+            Rectangle {
+                x: 10px; y: (parent.height - self.height) / 2; width: min(19px, line - 5px); height: self.width; border-radius: 5px; border-width: 1.5px;
+                border-color: ticked ? Theme.accent : Theme.line; background: ticked ? Theme.accent : transparent;
+                if ticked: Glyph { width: 12px; height: 12px; commands: "M 3 8.5 L 6.5 12 L 13 4.5"; tint: Theme.action-ink; stroke-width: 1.8px; }
+            }
+            Text { x: 41px; width: parent.width - 130px * scale; height: parent.height; vertical-alignment: center; text: name; overflow: elide; color: Theme.ink; font-size: (tight ? 13px : 15px) * scale; accessible-role: none; }
+            Text { x: parent.width - self.width - 11px; height: parent.height; vertical-alignment: center; text: gone ? "Deleted" : TourDesk.sizes[index].to-fixed(1) + " GB"; color: Theme.muted; font-size: 13px * scale; accessible-role: none; }
+            touch := TouchArea {
+                enabled: !gone; mouse-cursor: pointer; clicked => { keys.focus(); TourDesk.tick(index); }
+                changed has-hover => { if self.has-hover { pointed = index; } else if pointed == index { pointed = -1; } }
+            }
+            keys := FocusScope {
+                width: 0px; height: 0px; enabled: !gone;
+                changed has-focus => { if self.has-focus { TourDesk.group = index; } else if TourDesk.group == index { TourDesk.group = -1; } }
+                key-pressed(event) => { if event.text == Key.Space || event.text == Key.Return { TourDesk.tick(index); return accept; } return reject; }
+            }
+        }
+    }
+    go := Button {
+        x: tight ? parent.width - self.width : 0px; y: tight ? 0px : groups.y + groups.height + 16px; width: max(tight ? 62px : 84px, self.min-width); height: tight ? top - 2px : max(34px, 28px * scale);
+        text: "Clean"; tip: ""; primary: true; enabled: TourDesk.chosen > 0; border-width: self.enabled ? 1px : 1px;
+        clicked => { TourDesk.group = -1; TourDesk.clean(); TourDesk.refocus += 1; }
+    }
+    if !tight: Text {
+        x: go.width + 14px; y: go.y; height: go.height; vertical-alignment: center; color: Theme.muted; font-size: 13px * scale; accessible-live-region: polite;
+        text: TourDesk.cleaned[0] && TourDesk.cleaned[1] && TourDesk.cleaned[2] ? "All clean" : TourDesk.freed > 0 ? TourDesk.freed.to-fixed(1) + " GB freed" : TourDesk.chosen > 0 ? TourDesk.chosen.to-fixed(1) + " GB chosen" : "Nothing chosen";
+    }
+}
+
+export component ArchivePage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <bool> touched;
+    property <bool> packing;
+    property <bool> packed;
+    property <length> head: (tight ? 28px : 44px) * max(1, scale * 0.9);
+    property <length> line: (tight ? 25px : 40px) * max(1, scale * 0.9);
+    init => { TourDesk.inside = still; }
+    Timer { interval: 1700ms; running: !touched && !still && !TourDesk.inside; triggered => { TourDesk.inside = true; } }
+    Timer { interval: 600ms; running: packing; triggered => { packing = false; packed = true; TourDesk.inside = false; } }
+    function open() { touched = true; TourDesk.inside = true; TourDesk.done(); }
+    function pack() { touched = true; if still { packed = true; TourDesk.inside = false; } else { packing = true; } }
+    if !TourDesk.inside: closed := Rectangle {
+        property <length> art: min(88px, root.height - 50px * scale);
+        property <bool> big: !packed || still;
+        property <bool> settled: big;
+        Timer { interval: 1ms; running: !settled; triggered => { settled = true; } }
+        width: min(parent.width, max(210px, 170px * scale)); height: min(parent.height, art + 62px * scale); border-radius: 14px;
+        background: touch.has-hover ? Theme.hover : transparent; border-width: keys.has-focus ? 1px : 0px; border-color: Theme.accent;
+        init => { if touched { keys.focus(); } }
+        accessible-role: button; accessible-label: "Open Summer trip.zip"; accessible-action-default => { open(); }
+        Image {
+            property <length> size: settled ? art : art * 0.7;
+            animate size { duration: still ? 0ms : 420ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.5); }
+            x: (parent.width - self.width) / 2; y: 12px + art - self.height; width: size; height: size; source: @image-url("../assets/icons/archive.svg");
+        }
+        Text { y: art + 20px; width: parent.width; horizontal-alignment: center; text: "Summer trip.zip"; color: Theme.ink; font-size: 15px * scale; font-weight: 600; accessible-role: none; }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { open(); } }
+        keys := FocusScope { width: 0px; height: 0px; changed has-focus => { if self.has-focus { touched = true; } } key-pressed(event) => { if event.text == Key.Space || event.text == Key.Return { open(); return accept; } return reject; } }
+    }
+    if TourDesk.inside: Rectangle {
+        width: parent.width; height: parent.height;
+        panel := Panel {
+            property <length> room: root.height - (tight ? 0px : again.height + 14px);
+            property <int> lines: min(5, floor((room - head - 10px) / line));
+            y: tight ? 0px : max(0px, (room - self.height) / 2); width: parent.width; height: head + lines * line + 10px;
+            accessible-role: list; accessible-label: "Inside Summer trip.zip";
+            EntryIcon { x: 15px; y: (head - self.height) / 2; width: 20px; category: "archive"; }
+            Text { x: 46px; y: 0px; height: head; vertical-alignment: center; text: "Summer trip.zip"; color: Theme.ink; font-size: 14px * scale; font-weight: 600; }
+            Rectangle { y: head - 1px; width: parent.width; height: 1px; background: Theme.divider; }
+            for file[index] in [ { icon: "", name: "Tickets", note: "2 files" }, { icon: "image", name: "Lake sunset.jpg", note: "4.1 MB" }, { icon: "image", name: "Beach.jpg", note: "3.8 MB" }, { icon: "media", name: "Boat trip.mp4", note: "86 MB" }, { icon: "pdf", name: "Hotel.pdf", note: "320 KB" } ]: Rectangle {
+                // Files spill out of the archive one after another, and go back into it together.
+                property <bool> here: still;
+                Timer { interval: 1ms + index * 50ms; running: !here && !packing; triggered => { here = true; } }
+                x: 5px; width: parent.width - 10px; height: line; visible: index < lines;
+                y: packing ? head * 0.4 : head + 5px + index * line - (here ? 0px : 20px); opacity: packing || !here ? 0 : 1;
+                animate y { duration: still ? 0ms : packing ? 420ms : 320ms; easing: ease-in-out; }
+                animate opacity { duration: still ? 0ms : packing ? 460ms : 260ms; }
+                FileLine { width: parent.width; height: parent.height; icon: file.icon; folder: file.icon == ""; name: file.name; note: file.note; }
+            }
+        }
+        again := Button {
+            x: tight ? parent.width - self.width - 5px : 0px; y: tight ? 3px : panel.y + panel.height + 14px; width: self.min-width; height: tight ? head - 6px : max(32px, 26px * scale);
+            text: "Pack it again"; tip: ""; compact: tight; inset: tight ? 9px : 14px; enabled: !packing;
+            init => { if touched { self.focus-button(); } }
+            clicked => { pack(); }
+        }
+    }
+}
+
+component Pane inherits Panel {
+    in property <int> side;
+    in property <string> title;
+    in property <[TourFile]> files;
+    in property <bool> target;
+    in property <length> head;
+    in property <length> line;
+    in-out property <int> at;
+    property <int> last: files.length - 1;
+    callback touched();
+    callback take(int);
+    callback carry(length, length);
+    callback drop();
+    callback move(int);
+    border-color: target || keys.has-focus ? Theme.accent : Theme.rim; background: target ? Theme.selection : Theme.surface;
+    animate background, border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 130ms; }
+    accessible-role: list; accessible-label: title + ", example folder";
+    keys := FocusScope {
+        changed has-focus => { if self.has-focus { TourDesk.pane = side; touched(); } else if TourDesk.pane == side { TourDesk.pane = -1; } }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow { at = max(0, min(last, at + 1)); return accept; }
+            if event.text == Key.UpArrow { at = max(0, at - 1); return accept; }
+            if event.text == Key.Return { touched(); if files.length > 0 { root.move(min(at, last)); at = max(0, min(at, files.length - 1)); } return accept; }
+            return reject;
+        }
+    }
+    Image { x: 13px; y: (head - self.height) / 2; width: 19px; height: 19px; source: side == 0 ? @image-url("../assets/icons/download.svg") : @image-url("../assets/icons/pictures.svg"); }
+    Text { x: 41px; y: 0px; width: parent.width - 48px; height: head; vertical-alignment: center; overflow: elide; text: title; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; }
+    Rectangle { y: head - 1px; width: parent.width; height: 1px; background: Theme.divider; }
+    for file[index] in files: FileLine {
+        x: 5px; y: head + 5px + index * line; width: parent.width - 10px; height: line; visible: self.y + self.height < parent.height;
+        icon: file.icon; name: file.name; hot: touch.has-hover; chosen: file.name == TourDesk.fresh || (keys.has-focus && index == min(at, last)); opacity: TourDesk.held == file.name ? 0.35 : 1;
+        accessible-description: "Press Enter to move it"; accessible-action-default => { touched(); root.move(index); }
+        touch := TouchArea {
+            property <bool> taken;
+            mouse-cursor: self.pressed ? grabbing : grab;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { taken = false; at = index; touched(); keys.focus(); }
+                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { if taken { taken = false; root.drop(); } }
+            }
+            moved => {
+                if self.pressed && !taken && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px) { taken = true; root.take(index); }
+                if taken { root.carry(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            }
+        }
+    }
+}
+
+export component FoldersPage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <length> gap: tight ? 7px : 12px;
+    property <length> foot: (tight ? 24px : 32px) * max(1, scale * 0.85);
+    property <length> head: (tight ? 27px : 44px) * max(1, scale * 0.9);
+    property <length> line: (tight ? 24px : 41px) * max(1, scale * 0.9);
+    property <length> half: (root.width - gap) / 2;
+    property <length> tall: root.height - foot - gap;
+    property <bool> touched;
+    property <bool> flying;
+    // Where the dragged file is, and where it came from.
+    property <length> at-x;
+    property <length> at-y;
+    property <int> from;
+    property <int> place;
+    property <bool> dragging: TourDesk.held != "";
+    property <bool> over: dragging && at-y > 0px && at-y < tall && (from == 0 ? at-x > half + gap && at-x < root.width : at-x > 0px && at-x < half);
+    init => { if still { TourDesk.move-file(0, 0); } }
+    Timer { interval: 1500ms; running: !touched && !still && !flying; triggered => { flying = true; } }
+    Timer { interval: 700ms; running: flying; triggered => { if !touched { touched = true; TourDesk.move-file(0, 0); } flying = false; } }
+    function begin(side: int, index: int, name: string) { from = side; place = index; TourDesk.held = name; }
+    function land() { if dragging { if over { TourDesk.move-file(from, place); TourDesk.done(); } TourDesk.held = ""; } }
+    for title[side] in ["Downloads", "Summer trip"]: Pane {
+        x: side * (half + gap); y: 0px; width: half; height: tall; head: root.head; line: root.line;
+        side: side; title: title; files: side == 0 ? TourDesk.left : TourDesk.right; target: over && from != side;
+        touched => { root.touched = true; }
+        take(index) => { begin(side, index, side == 0 ? TourDesk.left[index].name : TourDesk.right[index].name); }
+        carry(x, y) => { at-x = x - root.absolute-position.x; at-y = y - root.absolute-position.y; }
+        drop => { land(); }
+        move(index) => { TourDesk.move-file(side, index); TourDesk.done(); }
+    }
+    back := Button { y: tall + gap; x: 0px; width: self.min-width; height: foot; text: "Undo"; tip: ""; compact: tight; inset: 14px; enabled: TourDesk.can-undo; clicked => { root.touched = true; TourDesk.undo(); TourDesk.refocus += 1; } }
+    Text { x: back.width + 13px; y: back.y; width: parent.width - self.x; height: foot; vertical-alignment: center; overflow: elide; text: TourDesk.notice; color: Theme.muted; font-size: 13px * scale; accessible-live-region: polite; }
+    if dragging || flying: Rectangle {
+        property <bool> gone;
+        Timer { interval: 1ms; running: flying && !gone; triggered => { gone = true; } }
+        x: dragging ? at-x + 8px : gone ? half + gap + 6px : 5px; y: dragging ? at-y + 8px : gone ? head + 5px + line : head + 5px; width: min(190px * scale, half); height: line;
+        animate x, y { duration: dragging || !gone ? 0ms : 620ms; easing: cubic-bezier(0.4, 0.1, 0.2, 1); }
+        border-radius: 9px; border-width: 1px; border-color: Theme.accent; background: Theme.chrome; drop-shadow-blur: 18px; drop-shadow-offset-y: 7px; drop-shadow-color: Theme.shadow; accessible-role: none;
+        FileLine { width: parent.width; height: parent.height; name: dragging ? TourDesk.held : TourDesk.left[0].name; icon: dragging ? (from == 0 ? TourDesk.left[place].icon : TourDesk.right[place].icon) : TourDesk.left[0].icon; accessible-role: none; }
+    }
+}
+
+component Tag inherits Late {
+    in property <string> text;
+    in property <color> tone;
+    Rectangle {
+        x: parent.width - self.width - 10px; width: words.preferred-width + 20px; height: min(parent.height - 6px, words.preferred-height + 7px); border-radius: self.height / 2;
+        background: Theme.high-contrast ? transparent : tone;
+        words := Text { horizontal-alignment: center; vertical-alignment: center; text: root.text; color: Theme.high-contrast ? Theme.ink : white; font-size: 12px * Theme.text-scale; }
+    }
+}
+
+// Three files under each other.
+component Trio inherits Rectangle {
+    in property <int> index;
+    in property <length> room;
+    property <length> step: min(52px * Theme.text-scale, room / 3);
+    y: (room - 3 * step) / 2 + index * step; height: step - (step < 30px ? 3px : 7px);
+    border-radius: 9px; border-width: 1px; border-color: Theme.rim; background: Theme.canvas;
+}
+
+export component MorePage inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> tight: root.height < 250px;
+    property <int> scene: TourDesk.scene;
+    property <[string]> words: [
+        "Connect an Android phone by USB and copy photos to your PC.",
+        "Mark files from different folders and find them in one place.",
+        "Find true copies by their content. One is always kept.",
+        "Search the text of PDFs, slides and documents, once you choose a folder.",
+        "See every new name first, and undo them together.",
+        "See which folders take up the most space.",
+    ];
+    // Two words go under each other when they do not fit beside each other.
+    property <bool> slim: root.width < 500px * scale;
+    property <length> tile: tight ? 32px : 44px + (slim ? 32px : 24px) * scale;
+    stage := Panel {
+        y: 0px; width: parent.width; height: parent.height - tile - (tight ? 6px : 12px);
+        property <length> room: self.height - about.height - (tight ? 10px : 30px);
+        property <length> wide: min(430px * max(1, scale * 0.9), self.width - 28px);
+        about := Text { x: 12px; y: parent.height - self.height - (tight ? 5px : 13px); width: parent.width - 24px; height: self.preferred-height; horizontal-alignment: center; wrap: word-wrap; text: words[scene]; color: Theme.ink; font-size: (tight ? 12px : 14px) * scale; accessible-live-region: polite; }
+        show := Rectangle {
+            x: (parent.width - self.width) / 2; y: tight ? 5px : 16px; width: stage.wide; height: stage.room; accessible-role: none;
+            if scene == 0: Rectangle {
+                property <length> art: min(84px, parent.height);
+                Image { x: 8px; width: parent.art; height: parent.art; source: @image-url("../assets/icons/phone.svg"); }
+                Image { x: parent.width - parent.art - 8px; width: parent.art; height: parent.art; source: @image-url("../assets/icons/computer.svg"); }
+                property <length> start: 8px + art; property <length> way: self.width - 2 * start;
+                for dot in 13: Rectangle { x: parent.start + parent.way * (dot + 0.5) / 13 - 3px; width: 6px; height: 2px; border-radius: 1px; background: Theme.line; }
+                for photo in 3: Image {
+                    property <float> at: still ? (photo + 0.7) / 3.4 : mod(animation-tick() / 1ms + photo * 800, 2400) / 2400;
+                    width: 30px; height: 30px; x: parent.start - 15px + parent.way * at; source: @image-url("../assets/icons/pictures.svg"); opacity: at < 0.15 ? at / 0.15 : at > 0.85 ? (1 - at) / 0.15 : 1;
+                }
+            }
+            if scene == 1: Rectangle {
+                for file[index] in [ { icon: "pdf", name: "Brief.pdf", tag: "To print", tone: #2368c4 }, { icon: "image", name: "Lake sunset.jpg", tag: "Holiday", tone: #1f8a4c }, { icon: "pdf", name: "Hotel.pdf", tag: "To print", tone: #2368c4 } ]: Trio {
+                    index: index; room: stage.room; FileLine { width: parent.width; height: parent.height; icon: file.icon; name: file.name; }
+                    Tag { text: file.tag; tone: file.tone; wait: 350ms + index * 220ms; }
+                }
+            }
+            if scene == 2: Rectangle {
+                for name[index] in ["Lake sunset.jpg", "Lake sunset (1).jpg", "Copy of lake.jpg"]: Trio {
+                    property <bool> later: still;
+                    Timer { interval: 700ms; running: !later; triggered => { later = true; } }
+                    index: index; room: stage.room; opacity: index > 0 && later ? 0.5 : 1; animate opacity { duration: 400ms; }
+                    FileLine { width: parent.width; height: parent.height; icon: "image"; name: name; note: index == 0 ? "" : "Same content"; }
+                    if index == 0: Late { x: parent.width - self.width - 12px; width: kept.preferred-width; height: parent.height; wait: 550ms; kept := Text { height: parent.height; vertical-alignment: center; text: "Kept"; color: Theme.accent; font-size: 12px * scale; font-weight: 700; } }
+                }
+            }
+            if scene == 3: Rectangle {
+                property <float> size: tight ? 11 : 13 * min(1.25, scale);
+                y: max(0px, (parent.height - self.height) / 2); height: min(parent.height, 108px * max(1, size / 13)); border-radius: 9px; background: white; clip: true;
+                drop-shadow-blur: 16px; drop-shadow-offset-y: 5px; drop-shadow-color: Theme.shadow;
+                VerticalLayout {
+                    padding: tight ? 7px : 14px; padding-left: 20px; spacing: tight ? 1px : 5px; alignment: center;
+                    Text { text: "Hotel.pdf"; color: #23232c; font-size: size * 1px; font-weight: 700; }
+                    if !tight: Text { text: "Breakfast is from seven until half past ten."; color: #23232c; font-size: size * 1px; overflow: elide; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Text { text: "The "; color: #23232c; font-size: size * 1px; }
+                        Rectangle {
+                            horizontal-stretch: 0; width: mark.preferred-width;
+                            property <bool> inked: still;
+                            Timer { interval: 350ms; running: !parent.inked; triggered => { inked = true; } }
+                            Rectangle { x: 0px; width: parent.inked ? parent.width : 0px; height: parent.height; border-radius: 3px; background: #d9f77a; animate width { duration: still ? 0ms : 600ms; easing: ease-out; } }
+                            mark := Text { text: "boat leaves at nine"; color: #23232c; font-size: size * 1px; }
+                        }
+                        Text { text: " from the harbour."; color: #23232c; font-size: size * 1px; }
+                    }
+                }
+            }
+            if scene == 4: Rectangle {
+                for number[index] in ["1", "2", "3"]: Trio {
+                    index: index; room: stage.room; FileLine { width: parent.width; height: parent.height; icon: "image"; name: "IMG_204" + number + ".jpg"; }
+                    Glyph { x: parent.width * 0.52; y: (parent.height - self.height) / 2; commands: "M 2 8 H 14 M 10 4 L 14 8 L 10 12"; tint: Theme.muted; }
+                    Late { x: parent.width * 0.64; width: parent.width * 0.34; height: parent.height; wait: 350ms + index * 220ms; Text { x: 0px; height: parent.height; vertical-alignment: center; text: "Lake " + number + ".jpg"; color: Theme.ink; font-size: 13px * scale; font-weight: 600; } }
+                }
+            }
+            if scene == 5: Rectangle {
+                property <bool> grown: still;
+                Timer { interval: 1ms; running: !parent.grown; triggered => { grown = true; } }
+                for folder[index] in [ { name: "Videos", part: 1.0, size: "86 GB" }, { name: "Pictures", part: 0.48, size: "41 GB" }, { name: "Downloads", part: 0.27, size: "23 GB" }, { name: "Documents", part: 0.09, size: "8 GB" } ]: Rectangle {
+                    property <length> step: min(32px * scale, stage.room / 4);
+                    property <length> lead: 84px * scale;
+                    y: (stage.room - 4 * step) / 2 + index * step; height: step;
+                    Text { x: 0px; height: parent.height; vertical-alignment: center; text: folder.name; color: Theme.ink; font-size: 13px * scale; }
+                    Rectangle { x: parent.lead; width: grown ? (parent.width - 2 * parent.lead + 24px * scale) * folder.part : 0px; height: min(13px, step - 4px); border-radius: 4px; background: index == 0 ? Theme.accent : Theme.mark-end; animate width { delay: index * 80ms; duration: still ? 0ms : 600ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); } }
+                    Text { x: parent.width - self.width; height: parent.height; vertical-alignment: center; text: folder.size; color: Theme.muted; font-size: 12px * scale; }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        y: parent.height - tile; width: parent.width; height: tile; spacing: tight ? 5px : 8px;
+        for entry[index] in [
+            { name: "Phones", art: @image-url("../assets/icons/phone.svg") },
+            { name: "Tags", art: @image-url("../assets/icons/tag.svg") },
+            { name: "Identical files", art: @image-url("../assets/icons/gallery.svg") },
+            { name: "Inside files", art: @image-url("../assets/icons/document.svg") },
+            { name: "Rename many", art: @image-url("../assets/icons/documents.svg") },
+            { name: "Folder sizes", art: @image-url("../assets/icons/drive.svg") },
+        ]: Button {
+            property <bool> on: scene == index;
+            horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; fill-width: true;
+            text: entry.name; accessible-name: entry.name; tip: tight ? entry.name : ""; hide-caption: true; filter: true; active: on; border-radius: 10px;
+            background: on ? Theme.selection : self.hovered ? Theme.hover : Theme.surface; border-color: on || self.keyboard-focus ? Theme.accent : self.hovered ? Theme.line : Theme.rim;
+            clicked => { TourDesk.scene = index; TourDesk.done(); }
+            Image { x: (parent.width - self.width) / 2; y: tight ? (parent.height - self.height) / 2 : 10px; width: tight ? 20px : 26px; height: self.width; source: entry.art; colorize: index == 1 ? Theme.tag(5) : transparent; }
+            if !tight: Text { x: 2px; y: 41px; width: parent.width - 4px; height: parent.height - 45px; horizontal-alignment: center; vertical-alignment: center; text: entry.name; wrap: slim ? word-wrap : no-wrap; overflow: elide; color: Theme.high-contrast && on ? Theme.selection-ink : Theme.ink; font-size: 11.5px * scale; font-weight: on ? 600 : 500; accessible-role: none; }
+        }
+    }
+}

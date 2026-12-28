@@ -1,0 +1,623 @@
+//! Drives the tour with real keys and clicks in a window that is never shown.
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use slint::{
+    platform::{
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    },
+    ComponentHandle, LogicalPosition, PhysicalSize, SharedString,
+};
+
+use super::*;
+use crate::{options, SettingsDesk, Theme};
+
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    started: Instant,
+}
+
+// Without a proxy for events: Slint keeps one for the whole process, and another test has it.
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
+struct Room {
+    ui: SearchBar,
+    window: Rc<MinimalSoftwareWindow>,
+    folder: tempfile::TempDir,
+}
+
+impl Room {
+    fn new(width: u32, height: u32) -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless { window: window.clone(), started: Instant::now() })).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let ui = SearchBar::new().unwrap();
+        options::start(&ui, Some(folder.path().join("appearance.toml")), "dark");
+        options::wire(&ui);
+        crate::query_help::wire(&ui);
+        ui.show().unwrap();
+        window.set_size(PhysicalSize::new(width, height));
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let room = Self { ui, window, folder };
+        room.turn();
+        room
+    }
+
+    /// The first test of a window that is still, so that every page shows its finished example.
+    fn calm(width: u32, height: u32) -> Self {
+        let room = Self::new(width, height);
+        room.ui.global::<Theme>().set_windows_reduce_motion(true);
+        room.turn();
+        room
+    }
+
+    fn desk(&self) -> TourDesk<'_> {
+        self.ui.global::<TourDesk>()
+    }
+
+    fn draw(&self) -> Vec<slint::Rgb8Pixel> {
+        let size = self.window.size();
+        let mut buffer = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        self.window.request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, size.width as usize);
+        });
+        buffer
+    }
+
+    fn turn(&self) {
+        // What appears in one turn can take the keyboard or start a timer in the next.
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            self.draw();
+        }
+    }
+
+    fn rest(&self, time: Duration) {
+        let started = Instant::now();
+        while started.elapsed() < time {
+            std::thread::sleep(Duration::from_millis(10));
+            self.turn();
+        }
+    }
+
+    #[track_caller]
+    fn wait(&self, what: &str, done: impl Fn(&TourDesk) -> bool) {
+        let started = Instant::now();
+        while !done(&self.desk()) {
+            assert!(started.elapsed() < Duration::from_secs(8), "Waited too long for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            self.turn();
+        }
+    }
+
+    fn press(&self, held: &[Key], key: impl Into<SharedString>) {
+        let key = key.into();
+        for held in held {
+            self.window.dispatch_event(WindowEvent::KeyPressed { text: (*held).into() });
+        }
+        self.window.dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        self.window.dispatch_event(WindowEvent::KeyReleased { text: key });
+        for held in held.iter().rev() {
+            self.window.dispatch_event(WindowEvent::KeyReleased { text: (*held).into() });
+        }
+        self.turn();
+    }
+
+    fn write(&self, text: &str) {
+        text.chars().for_each(|letter| self.press(&[], letter));
+    }
+
+    fn point(&self, x: f32, y: f32) {
+        self.window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
+        self.turn();
+    }
+
+    fn down(&self, x: f32, y: f32) {
+        self.point(x, y);
+        self.window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(x, y), button: PointerEventButton::Left });
+        self.turn();
+    }
+
+    fn up(&self, x: f32, y: f32) {
+        self.point(x, y);
+        self.window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(x, y), button: PointerEventButton::Left });
+        self.turn();
+    }
+
+    /// Saves a picture when TOUR_SHOTS names a folder.
+    fn shot(&self, name: &str) {
+        self.turn();
+        let pixels = self.draw();
+        let Some(folder) = std::env::var_os("TOUR_SHOTS").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes: Vec<u8> = pixels.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+        let size = self.window.size();
+        image::save_buffer(folder.join(format!("{name}.png")), &bytes, size.width, size.height, image::ColorType::Rgb8).unwrap();
+    }
+}
+
+#[test]
+fn pages_turn_with_keys_and_stop_at_both_ends() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.turn();
+    room.press(&[], Key::LeftArrow);
+    assert_eq!(room.desk().get_page(), 0);
+    for page in 1..=5 {
+        room.press(&[], Key::RightArrow);
+        assert_eq!(room.desk().get_page(), page);
+    }
+    room.press(&[], Key::RightArrow);
+    assert_eq!((room.desk().get_page(), room.desk().get_open()), (5, true));
+    for page in (0..5).rev() {
+        room.press(&[], Key::LeftArrow);
+        assert_eq!(room.desk().get_page(), page);
+    }
+    room.press(&[], Key::Escape);
+    assert!(!room.desk().get_open());
+}
+
+#[test]
+fn the_keyboard_never_leaves_the_tour() {
+    let room = Room::calm(420, 480);
+    show(&room.ui, false);
+    room.turn();
+    for page in 0..6 {
+        room.desk().invoke_turn_to(page);
+        room.turn();
+        for held in [&[][..], &[Key::Shift]] {
+            for _ in 0..16 {
+                room.press(held, Key::Tab);
+                room.window.dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+                assert_eq!(room.ui.get_query_text(), "", "page {page}");
+            }
+        }
+        room.ui.invoke_focus_search();
+        room.press(&[], "x");
+        room.ui.invoke_focus_list();
+        room.press(&[], "x");
+        assert_eq!(room.ui.get_query_text(), "", "page {page}");
+        assert!(room.desk().get_open() && room.desk().get_page() == page && !room.ui.get_browsing());
+        // The keys still belong to the tour.
+        room.desk().invoke_turn_to(3);
+        room.turn();
+        room.press(&[], Key::RightArrow);
+        assert_eq!(room.desk().get_page(), 4);
+    }
+    room.press(&[], Key::Escape);
+    assert!(!room.desk().get_open());
+    assert!(room.ui.get_query_focused(), "Closing the tour gives the keyboard back");
+    room.press(&[], "x");
+    assert_eq!(room.ui.get_query_text(), "x", "Closing the tour gives the keyboard back");
+}
+
+#[test]
+fn the_opening_ends_by_itself_or_at_a_key() {
+    let room = Room::new(1180, 760);
+    let started = Instant::now();
+    show(&room.ui, true);
+    room.turn();
+    assert!(room.desk().get_opening());
+    room.wait("the end of the opening", |desk| !desk.get_opening());
+    assert!(started.elapsed() > Duration::from_millis(900));
+    room.desk().set_open(false);
+    room.turn();
+
+    show(&room.ui, true);
+    room.turn();
+    room.press(&[], Key::RightArrow);
+    assert_eq!((room.desk().get_opening(), room.desk().get_page()), (false, 0));
+    room.desk().set_open(false);
+    room.turn();
+
+    show(&room.ui, false);
+    assert!(!room.desk().get_opening());
+    room.desk().set_open(false);
+    room.ui.global::<Theme>().set_windows_reduce_motion(true);
+    show(&room.ui, true);
+    assert!(!room.desk().get_opening(), "Reduced motion leaves the opening out");
+}
+
+#[test]
+fn a_closed_tour_moves_nothing() {
+    let room = Room::new(1180, 760);
+    show(&room.ui, false);
+    room.rest(Duration::from_millis(300));
+    room.press(&[], Key::Escape);
+    room.rest(Duration::from_secs(1));
+    for _ in 0..20 {
+        room.turn();
+        assert!(!room.window.has_active_animations());
+    }
+}
+
+fn names(text: &str) -> Vec<String> {
+    find(text).hits.into_iter().map(|hit| hit.name.into()).collect()
+}
+
+fn on_page(desk: &TourDesk) -> Vec<String> {
+    desk.get_hits().iter().map(|hit| hit.name.into()).collect()
+}
+
+fn filters(desk: &TourDesk) -> Vec<String> {
+    desk.get_filters().iter().map(Into::into).collect()
+}
+
+fn all<T: 'static>(model: ModelRc<T>) -> Vec<T> {
+    model.iter().collect()
+}
+
+#[test]
+fn the_example_search_understands_typos_and_words() {
+    assert_eq!(names("budgt"), ["Budget 2026.xlsx", "Budget draft.docx"]);
+    assert_eq!(names("sunst"), ["Lake sunset.jpg", "Sunset harbour.mp4", "Old sunset.jpg"]);
+    assert_eq!(names("BUDGET"), names("budget"));
+    assert_eq!(find("sunset photos from last week").filters, ["Images", "Modified last week"]);
+    assert_eq!(names("sunst photos from last week"), ["Lake sunset.jpg"]);
+    assert_eq!(names("invoice pdfs"), ["Invoice March.pdf", "Invoice April.pdf"]);
+    assert_eq!(names("last week").len(), 4);
+    assert!(names("zzzz").is_empty());
+    assert_eq!(names("").len(), 9);
+    assert_eq!(find("budgt").hits[0].found, "Budget");
+    assert_eq!(find("harb").hits[0].found, "harb");
+}
+
+#[test]
+fn odd_text_does_no_harm() {
+    for text in ["", "   ", "é", "🏖🏖🏖🏖", "İstanbul", "sunset\u{301}", "\0\t", &"a".repeat(5000), &"sunset ".repeat(900)] {
+        for hit in find(text).hits {
+            assert_eq!(format!("{}{}{}", hit.before, hit.found, hit.after), hit.name.as_str(), "{text:.20}");
+        }
+    }
+}
+
+#[test]
+fn typing_filters_and_removing_them_work() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.turn();
+    assert_eq!(room.desk().get_query(), "sunst photos from last week", "Without motion the finished example is there");
+    assert!(!room.desk().get_tried().row_data(0).unwrap());
+    room.write("sunset photos");
+    let desk = room.desk();
+    assert_eq!(desk.get_query(), "sunset photos", "Typing starts afresh");
+    assert_eq!((filters(&desk), on_page(&desk).len()), (vec!["Images".to_owned()], 2));
+    assert!(desk.get_tried().row_data(0).unwrap());
+    desk.invoke_remove_filter(0);
+    assert_eq!(desk.get_query(), "sunset");
+    assert!(filters(&desk).is_empty() && on_page(&desk).len() == 3);
+    room.write("zz");
+    assert!(on_page(&room.desk()).is_empty());
+    room.shot("find-nothing");
+}
+
+#[test]
+fn arrows_belong_to_the_text_that_is_typed() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.turn();
+    room.write("ab");
+    room.press(&[], Key::LeftArrow);
+    room.write("x");
+    assert_eq!((room.desk().get_query().as_str(), room.desk().get_page()), ("axb", 0));
+    for _ in 0..3 {
+        room.press(&[], Key::RightArrow);
+        room.press(&[], Key::Backspace);
+    }
+    assert_eq!(room.desk().get_query(), "");
+    room.press(&[], Key::RightArrow);
+    assert_eq!(room.desk().get_page(), 1);
+}
+
+#[test]
+fn the_first_example_plays_once_and_stops_at_a_touch() {
+    let room = Room::new(1180, 760);
+    show(&room.ui, false);
+    room.turn();
+    assert_eq!(room.desk().get_query(), "");
+    room.wait("the example to play", |desk| desk.get_query() == "sunst photos from last week");
+    assert_eq!(on_page(&room.desk()), ["Lake sunset.jpg"]);
+    assert!(!room.desk().get_tried().row_data(0).unwrap(), "Watching is not trying");
+
+    room.desk().invoke_turn_to(1);
+    room.turn();
+    room.desk().invoke_turn_to(0);
+    room.turn();
+    room.wait("the first letters", |desk| desk.get_query().len() > 1);
+    room.press(&[], "b");
+    room.rest(Duration::from_millis(1500));
+    assert_eq!(room.desk().get_query(), "b");
+}
+
+#[test]
+fn space_and_arrows_look_at_files() {
+    let room = Room::new(1180, 760);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(1);
+    room.turn();
+    assert!(!room.desk().get_looking());
+    room.press(&[], " ");
+    assert!(room.desk().get_looking() && room.desk().get_tried().row_data(1).unwrap());
+    for file in [1, 2, 3, 3] {
+        room.press(&[], Key::DownArrow);
+        assert_eq!((room.desk().get_file(), room.desk().get_looking()), (file, true));
+    }
+    room.press(&[], Key::UpArrow);
+    room.press(&[], " ");
+    assert_eq!((room.desk().get_file(), room.desk().get_looking()), (2, false));
+    room.rest(Duration::from_millis(1700));
+    assert!(!room.desk().get_looking(), "The example does not play after a touch");
+}
+
+#[test]
+fn a_new_size_or_theme_keeps_the_example() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.turn();
+    room.write("budgt");
+    room.window.set_size(PhysicalSize::new(420, 480));
+    room.turn();
+    room.ui.global::<SettingsDesk>().invoke_choose_theme(1);
+    room.turn();
+    let desk = room.desk();
+    assert_eq!((desk.get_page(), desk.get_query().as_str(), on_page(&desk).len()), (0, "budgt", 2));
+    assert!(desk.get_tried().row_data(0).unwrap());
+    room.write("x");
+    assert_eq!(desk.get_query(), "budgtx", "The keyboard is still in the box");
+}
+
+#[test]
+fn cleaning_frees_only_what_is_ticked() {
+    let room = Room::new(1180, 760);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(2);
+    room.rest(Duration::from_secs(2));
+    let desk = room.desk();
+    let near = |free: f32| (desk.get_free() - free).abs() < 0.001;
+    assert_eq!((all(desk.get_ticked()), all(desk.get_cleaned())), (vec![true, true, false], vec![false; 3]), "It never plays by itself");
+    assert!(near(42.) && (desk.get_chosen() - 5.).abs() < 0.001);
+    desk.invoke_clean();
+    desk.invoke_clean();
+    assert!(near(47.), "{}", desk.get_free());
+    assert_eq!(all(desk.get_cleaned()), [true, true, false]);
+    assert!(desk.get_tried().row_data(2).unwrap());
+    desk.invoke_tick(0);
+    assert_eq!(desk.get_chosen(), 0., "What is gone cannot be chosen again");
+    desk.invoke_tick(2);
+    desk.invoke_clean();
+    assert!(near(47.6) && all(desk.get_cleaned()) == [true; 3]);
+    // The empty drive is not negative and the tour goes on.
+    room.turn();
+    room.press(&[], Key::RightArrow);
+    room.press(&[], Key::LeftArrow);
+    assert_eq!((room.desk().get_page(), room.desk().get_free(), all(room.desk().get_cleaned())), (2, 42., vec![false; 3]));
+}
+
+#[test]
+fn the_keyboard_ticks_and_cleans() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(2);
+    room.turn();
+    let mut presses = 0;
+    while all(room.desk().get_ticked()) != [true, true, true] {
+        room.press(&[], Key::Tab);
+        presses += 1;
+        assert!(presses < 20, "The third group cannot be reached");
+        let before = all(room.desk().get_ticked());
+        if room.desk().get_group() == 2 {
+            room.press(&[], " ");
+            assert_ne!(all(room.desk().get_ticked()), before);
+        }
+    }
+    room.press(&[], Key::Tab);
+    room.press(&[], Key::Return);
+    assert_eq!(all(room.desk().get_cleaned()), [true; 3]);
+    room.press(&[], Key::RightArrow);
+    assert_eq!(room.desk().get_page(), 3, "The keyboard is not lost with the button");
+}
+
+#[test]
+fn the_archive_opens_and_packs_again() {
+    let room = Room::new(420, 480);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(3);
+    room.turn();
+    assert!(!room.desk().get_inside());
+    for _ in 0..2 {
+        // Before Next in the order of Tab.
+        room.press(&[Key::Shift], Key::Tab);
+        room.press(&[Key::Shift], Key::Tab);
+        room.press(&[], Key::Return);
+        assert!(room.desk().get_inside() && room.desk().get_tried().row_data(3).unwrap());
+        room.press(&[], Key::Return);
+        room.wait("the archive to close", |desk| !desk.get_inside());
+        room.rest(Duration::from_millis(1900));
+        assert!(!room.desk().get_inside(), "It stays closed after a touch");
+        room.desk().invoke_turn_to(2);
+        room.turn();
+        room.desk().invoke_turn_to(3);
+        room.turn();
+    }
+}
+
+#[test]
+fn an_example_does_not_play_under_the_keyboard() {
+    let room = Room::new(420, 480);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(3);
+    room.turn();
+    room.press(&[Key::Shift], Key::Tab);
+    room.press(&[Key::Shift], Key::Tab);
+    room.rest(Duration::from_millis(1900));
+    assert!(!room.desk().get_inside());
+    room.press(&[], Key::Return);
+    assert!(room.desk().get_inside());
+}
+
+fn sides(desk: &TourDesk) -> [Vec<String>; 2] {
+    [desk.get_left(), desk.get_right()].map(|side| side.iter().map(|file| file.name.into()).collect())
+}
+
+#[test]
+fn a_file_moves_with_keys_and_comes_back() {
+    let room = Room::calm(1180, 760);
+    room.desk().set_undo_key("Ctrl+Z".into());
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(4);
+    room.turn();
+    // Without motion the finished example shows the first file on the other side.
+    assert_eq!(sides(&room.desk()), [vec!["Boat trip.mp4", "Hotel.pdf"], vec!["Beach.jpg", "Lake sunset.jpg"]]);
+    assert!(!room.desk().get_tried().row_data(4).unwrap());
+    room.press(&[Key::Control], "z");
+    let start = [vec!["Lake sunset.jpg", "Boat trip.mp4", "Hotel.pdf"], vec!["Beach.jpg"]];
+    assert_eq!(sides(&room.desk()), start);
+    assert_eq!(room.desk().get_notice(), "Move undone");
+    room.press(&[Key::Control], "z");
+    assert_eq!(sides(&room.desk()), start, "There is one step");
+
+    let mut presses = 0;
+    while room.desk().get_pane() != 0 {
+        room.press(&[], Key::Tab);
+        presses += 1;
+        assert!(presses < 20, "The files cannot be reached");
+    }
+    room.press(&[], Key::DownArrow);
+    room.press(&[], Key::Return);
+    assert_eq!(sides(&room.desk()), [vec!["Lake sunset.jpg", "Hotel.pdf"], vec!["Beach.jpg", "Boat trip.mp4"]]);
+    assert_eq!(room.desk().get_notice(), "Boat trip.mp4 moved");
+    assert!(room.desk().get_tried().row_data(4).unwrap());
+    // The keyboard stays in the pane, also when it is empty.
+    for _ in 0..4 {
+        room.press(&[], Key::Return);
+    }
+    assert_eq!(sides(&room.desk())[0].len(), 0);
+    room.press(&[], Key::RightArrow);
+    assert_eq!(room.desk().get_page(), 5);
+}
+
+#[test]
+fn a_file_is_dragged_across() {
+    // In a still window nothing moves by itself in between.
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(4);
+    room.turn();
+    room.desk().invoke_undo();
+    room.turn();
+    // The first pane is in the left half of the stage.
+    let grab = || {
+        let mut y = 220.;
+        while room.desk().get_held().is_empty() {
+            assert!(y < 560., "No file can be taken");
+            room.down(540., y);
+            room.point(560., y + 4.);
+            if room.desk().get_held().is_empty() {
+                room.up(560., y + 4.);
+            }
+            y += 8.;
+        }
+    };
+    let count = || sides(&room.desk()).map(|side| side.len());
+    grab();
+    room.shot("drag");
+    let name = room.desk().get_held();
+    room.up(400., 640.);
+    assert_eq!((count(), room.desk().get_held().as_str()), ([3, 1], ""), "Dropped nowhere");
+    grab();
+    room.press(&[], Key::Escape);
+    assert_eq!(room.desk().get_held(), "");
+    assert!(room.desk().get_open(), "Escape lets go of the file first");
+    room.up(900., 300.);
+    assert_eq!(count(), [3, 1]);
+    grab();
+    room.point(900., 300.);
+    room.up(900., 300.);
+    assert_eq!(count(), [2, 2]);
+    assert!(sides(&room.desk())[1].contains(&name.to_string()) && room.desk().get_tried().row_data(4).unwrap());
+}
+
+#[test]
+fn every_scene_can_be_chosen() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, false);
+    room.desk().invoke_turn_to(5);
+    room.turn();
+    let mut seen = std::collections::BTreeSet::new();
+    // From Next over Back to the last of the six.
+    room.press(&[Key::Shift], Key::Tab);
+    for _ in 0..6 {
+        room.press(&[Key::Shift], Key::Tab);
+        room.press(&[], " ");
+        assert_eq!((room.desk().get_open(), room.desk().get_page()), (true, 5));
+        seen.insert(room.desk().get_scene());
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn the_tour_touches_nothing_real() {
+    let room = Room::calm(1180, 760);
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = || {
+        let calls = calls.clone();
+        move || calls.set(calls.get() + 1)
+    };
+    let (search, file, result, clean, move_to) = (count(), count(), count(), count(), count());
+    room.ui.on_search_requested(move |_, _| search());
+    room.ui.on_file_command(move |_| file());
+    room.ui.on_result_command(move |_| result());
+    room.ui.global::<SettingsDesk>().on_clean_up(clean);
+    room.ui.on_enter_address(move |_| move_to());
+    show(&room.ui, false);
+    room.turn();
+    room.write("sunset photos");
+    let desk = room.desk();
+    desk.invoke_turn_to(1);
+    room.turn();
+    room.press(&[], " ");
+    desk.invoke_turn_to(2);
+    desk.invoke_clean();
+    desk.invoke_turn_to(3);
+    desk.set_inside(true);
+    desk.invoke_turn_to(4);
+    desk.invoke_move_file(0, 0);
+    desk.invoke_undo();
+    desk.invoke_turn_to(5);
+    desk.set_scene(3);
+    room.turn();
+    room.press(&[], Key::Escape);
+    room.rest(Duration::from_millis(200));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(std::fs::read_dir(room.folder.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn every_page_draws_in_every_size() {
+    let room = Room::calm(1180, 760);
+    room.desk().set_undo_key("Ctrl+Z".into());
+    for (theme, look) in [(2, "dark"), (1, "light")] {
+        room.ui.global::<SettingsDesk>().invoke_choose_theme(theme);
+        for (width, height, size) in [(1180, 760, 0), (420, 360, 0), (420, 480, 0), (1180, 760, 3)] {
+            room.window.set_size(PhysicalSize::new(width, height));
+            room.ui.global::<SettingsDesk>().invoke_choose_text_size(size);
+            show(&room.ui, false);
+            for page in 0..6 {
+                room.desk().invoke_turn_to(page);
+                room.shot(&format!("{look}-{width}x{height}-{size}-page{}", page + 1));
+            }
+        }
+    }
+}
