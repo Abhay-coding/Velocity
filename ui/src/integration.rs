@@ -279,6 +279,8 @@ pub fn listen(
                 Show::Folder(path) => show_folder(&ui, &scope, path),
                 Show::Archive(path) => super::archives::open(path, None),
                 Show::Browse(folder) => {
+                    // Before the window asks for the keyboard, or the tour would take it along.
+                    super::tour::close(&ui);
                     super::show_window(ui.clone_strong());
                     browse(&ui, folder);
                 }

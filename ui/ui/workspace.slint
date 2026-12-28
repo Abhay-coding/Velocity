@@ -1,3 +1,4 @@
+import { TourDesk } from "tour-parts.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, EntryIcon, Glyph, Theme, VelocityWindow } from "theme.slint";
 import { PreviewContent, PreviewView, PreviewDivider, PreviewHost, Slider } from "preview.slint";
@@ -872,6 +873,8 @@ export component WorkspaceShell inherits Rectangle {
     property <int> command-origin;
     changed commands-open => {
         if browsing && !commands-open {
+            // A command can open the tour, which takes the keyboard.
+            if TourDesk.open { TourDesk.refocus += 1; return; }
             if command-origin == 1 && editing-address { address.focus(); }
             else if command-origin == 2 { if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
             else { focus-list(); }

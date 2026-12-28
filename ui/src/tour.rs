@@ -108,7 +108,7 @@ fn find(text: &str) -> Found {
     let text: String = text.chars().take(200).collect();
     let (filters, mut words) = read(&text);
     let mut hits = matching(&filters, &words);
-    while hits.is_empty() && words.len() > 1 && words.last().is_some_and(|word| unfinished(word)) {
+    while hits.is_empty() && words.last().is_some_and(|word| unfinished(word)) {
         words.pop();
         hits = matching(&filters, &words);
     }
@@ -336,9 +336,15 @@ pub(crate) fn first_start(toured: bool, welcomed: bool, can_ask: bool) -> First 
     }
 }
 
-/// Makes room for a folder that was opened from outside. The question waits for the next start.
+/// Makes room for something that was opened from outside. A question without an answer waits for the next start.
 pub(crate) fn close(ui: &SearchBar) {
     ui.global::<TourDesk>().set_open(false);
+    let question = ui.global::<WelcomeDesk>();
+    question.set_open(false);
+    question.set_done(false);
+    question.set_from_tour(false);
+    question.set_carried(false);
+    question.set_held(false);
 }
 
 /// With the question about opening folders at the end, the tour is the first thing somebody sees, so it has an opening.

@@ -1720,6 +1720,7 @@ fn main() -> VelocityResult<()> {
                 if ui.global::<FileDesk>().invoke_may_quit() {
                     let _ = slint::quit_event_loop();
                 } else {
+                    tour::close(&ui);
                     show_window(ui);
                 }
             });
@@ -1729,6 +1730,7 @@ fn main() -> VelocityResult<()> {
             let _ = weak.upgrade_in_event_loop(|ui| downloads::show(ui.get_dark()));
         } else if event.id == settings_id {
             let _ = weak.upgrade_in_event_loop(|ui| {
+                tour::close(&ui);
                 show_window(ui.clone_strong());
                 ui.global::<SettingsDesk>().invoke_show();
             });

@@ -573,7 +573,13 @@ export component SearchBar inherits VelocityWindow {
     public function pane-scroll(slot: int) -> float { return shell.pane-scroll(slot); }
     public function restore-scroll(offset: float) { shell.restore-scroll(offset); }
     public function restore-pane-scroll(slot: int, offset: float) { shell.restore-pane-scroll(slot, offset); }
-    public function focus-list() { if TourDesk.open { TourDesk.refocus += 1; } else { shell.focus-list(); } }
+    // The tour and the question keep the keyboard while they are open.
+    function sheet-keeps-focus() -> bool {
+        if TourDesk.open { TourDesk.refocus += 1; return true; }
+        if WelcomeDesk.open { WelcomeDesk.refocus += 1; return true; }
+        return false;
+    }
+    public function focus-list() { if !sheet-keeps-focus() { shell.focus-list(); } }
     public function show-address(value: string) { shell.show-address(value); }
     public function show-workspaces() { shell.show-workspaces(); }
     public function close-address() { shell.close-address(); }
@@ -599,6 +605,7 @@ export component SearchBar inherits VelocityWindow {
     property <bool> command-from-results;
     changed search-commands-open => {
         if !root.browsing && !search-commands-open {
+            if sheet-keeps-focus() { return; }
             if command-from-results && has-selection { result-keys.focus(); }
             else { input.focus-input(); }
         }
@@ -871,7 +878,7 @@ export component SearchBar inherits VelocityWindow {
     callback escape-pressed();
 
     public function focus-search() {
-        if TourDesk.open { TourDesk.refocus += 1; return; }
+        if sheet-keeps-focus() { return; }
         let returning = root.browsing;
         root.browsing = false;
         preview-open = false;

@@ -14,6 +14,10 @@ export global WelcomeDesk {
     in-out property <bool> from-tour;
     // The folder was dropped into Velocity. This is only a picture and changes nothing.
     in-out property <bool> carried;
+    // The folder is in the hand.
+    in-out property <bool> held;
+    // The window wants the keyboard somewhere else, and the question keeps it.
+    in-out property <int> refocus;
     callback answer(bool);
 }
 
@@ -39,7 +43,7 @@ component Handover inherits Rectangle {
     property <float> turn: still ? 0 : mod((animation-tick() - begin) / 1ms, 3200) / 3200;
     // Rests at both ends.
     property <float> way: inside || held ? 0 : turn < 0.18 ? 0 : turn > 0.62 ? 1 : (1 - cos((turn - 0.18) / 0.44 * 180deg)) / 2;
-    property <bool> held;
+    property <bool> held <=> WelcomeDesk.held;
     property <length> grip-x;
     property <length> grip-y;
     // 12px beyond the window still counts.
@@ -81,8 +85,9 @@ component Handover inherits Rectangle {
                 grip-x = self.mouse-x - folder-x;
                 grip-y = self.mouse-y - folder-y;
                 held = true;
-            } else if held && (event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left)) {
-                if event.kind == PointerEventKind.up && near { WelcomeDesk.carried = true; }
+            } else if held && (event.kind == PointerEventKind.cancel || event.kind == PointerEventKind.up) {
+                // Another button lets go without an answer.
+                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && near { WelcomeDesk.carried = true; }
                 held = false;
                 begin = animation-tick();
             }
@@ -118,14 +123,16 @@ export component WelcomeSheet inherits Rectangle {
     property <bool> done: WelcomeDesk.done;
     changed done => { if done { finish.focus-button(); } }
     function leave() { if WelcomeDesk.done { WelcomeDesk.open = false; } else { WelcomeDesk.answer(false); } WelcomeDesk.from-tour = false; WelcomeDesk.carried = false; closed(); }
+    property <int> refocus: WelcomeDesk.refocus;
+    changed refocus => { keys.focus(); }
     Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
     Timer { interval: 480ms; running: folding && shown; triggered => { folding = false; } }
     background: shown || folding ? Theme.scrim : transparent;
     animate background { duration: pace; easing: ease-out; }
     TouchArea { scroll-event => { return accept; } }
-    FocusScope {
+    keys := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Escape { leave(); }
+            if event.text == Key.Escape { if WelcomeDesk.held { WelcomeDesk.held = false; } else { leave(); } }
             if event.text == Key.DownArrow { scroll.content-y = max(min(0px, scroll.height - scroll.content-height), scroll.content-y - 40px); }
             if event.text == Key.UpArrow { scroll.content-y = min(0px, scroll.content-y + 40px); }
             return accept;
@@ -183,7 +190,8 @@ export component WelcomeSheet inherits Rectangle {
                         if !done: Button { text: "Not now"; tip: ""; quiet: true; min-height: 34px; clicked => { leave(); } }
                         finish := Button {
                             text: done ? "Start browsing" : "Yes, use Velocity"; primary: true; min-height: 34px; inset: 16px;
-                            init => { self.focus-button(); }
+                            // Enter may still be on its way from the last page of the tour. It must not say yes.
+                            init => { if WelcomeDesk.from-tour { keys.focus(); } else { self.focus-button(); } }
                             clicked => { if done { leave(); } else { WelcomeDesk.answer(true); } }
                         }
                     }

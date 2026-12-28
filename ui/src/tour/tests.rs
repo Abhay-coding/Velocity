@@ -284,7 +284,7 @@ fn the_example_search_understands_typos_and_words() {
 
 #[test]
 fn unfinished_words_do_not_empty_the_example() {
-    for whole in ["budgt", "sunst photos from last week", "invoice pdfs"] {
+    for whole in ["budgt", "sunst photos from last week", "photos from last week", "invoice pdfs"] {
         // From the third letter on, as short beginnings can be anything.
         for end in 3..=whole.len() {
             assert!(!names(&whole[..end]).is_empty(), "{}", &whole[..end]);
@@ -744,6 +744,16 @@ fn a_folder_from_outside_closes_the_tour() {
     room.turn();
     assert!(!room.desk().get_open() && !room.ui.global::<WelcomeDesk>().get_open());
     assert!(!options::welcomed() && options::toured(), "The next start asks and does not repeat the tour");
+    // The question makes room as well, answered or not.
+    let question = room.ui.global::<WelcomeDesk>();
+    for done in [false, true] {
+        question.set_done(done);
+        question.set_open(true);
+        room.turn();
+        close(&room.ui);
+        room.turn();
+        assert!(!question.get_open() && !question.get_done() && !options::welcomed());
+    }
 }
 
 #[test]
@@ -867,4 +877,112 @@ fn settings_and_the_command_list_open_the_tour() {
     assert!(room.desk().get_open() && !room.desk().get_asks() && !room.desk().get_opening());
     room.press(&[], Key::Escape);
     assert!(!room.desk().get_open() && !options::welcomed() && !room.ui.global::<WelcomeDesk>().get_open());
+}
+
+#[test]
+fn the_command_list_hands_the_keyboard_to_the_tour() {
+    use crate::{commands, CommandState};
+    for browsing in [false, true] {
+        alone(|| {
+            let room = Room::calm(1180, 760);
+            commands::wire(&room.ui, commands::Commands::new(None), |_| Default::default(), |ui, target| {
+                assert!(matches!(target, commands::Target::Action(commands::Action::Tour)));
+                ui.global::<SettingsDesk>().invoke_tour();
+            });
+            if browsing {
+                room.ui.invoke_begin_browsing();
+            }
+            room.turn();
+            room.ui.global::<CommandState>().invoke_show(0);
+            room.turn();
+            room.write("show the tour");
+            room.press(&[], Key::Return);
+            assert!(room.desk().get_open(), "The command opens the tour");
+            room.press(&[], "x");
+            assert_eq!((room.desk().get_query().as_str(), room.ui.get_query_text().as_str()), ("x", ""), "browsing {browsing}");
+            room.press(&[], Key::Escape);
+            assert!(!room.desk().get_open());
+        });
+    }
+}
+
+#[test]
+fn enter_pressed_too_often_does_not_say_yes() {
+    let room = Room::calm(1180, 760);
+    let answers = Rc::new(std::cell::Cell::new(0));
+    // The real answer would change the settings of Windows.
+    room.ui.global::<WelcomeDesk>().on_answer({
+        let answers = answers.clone();
+        move |_| answers.set(answers.get() + 1)
+    });
+    show(&room.ui, true);
+    room.desk().invoke_turn_to(3);
+    room.turn();
+    for _ in 0..8 {
+        room.press(&[], Key::Return);
+        room.press(&[], " ");
+    }
+    assert!(!room.desk().get_open() && room.ui.global::<WelcomeDesk>().get_open());
+    assert_eq!(answers.get(), 0);
+}
+
+#[test]
+fn the_question_keeps_the_keyboard() {
+    let room = Room::calm(1180, 760);
+    let question = room.ui.global::<WelcomeDesk>();
+    question.set_open(true);
+    room.turn();
+    // The window comes to the front, or a list arrives.
+    room.ui.invoke_focus_search();
+    room.press(&[], "x");
+    room.ui.invoke_focus_list();
+    room.press(&[], "x");
+    assert_eq!(room.ui.get_query_text(), "");
+    room.press(&[], Key::Escape);
+    assert!(!question.get_open() && options::welcomed());
+    room.press(&[], "x");
+    assert_eq!(room.ui.get_query_text(), "x");
+}
+
+#[test]
+fn an_interrupted_drag_lets_go() {
+    let right = |room: &Room, x, y| {
+        let position = LogicalPosition::new(x, y);
+        room.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Right });
+        room.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Right });
+        room.turn();
+    };
+    alone(|| {
+        let room = Room::calm(1180, 760);
+        let question = room.ui.global::<WelcomeDesk>();
+        question.set_open(true);
+        room.turn();
+        room.down(512., 235.);
+        room.point(690., 210.);
+        room.press(&[], Key::Escape);
+        assert!(question.get_open() && !options::welcomed(), "The first Escape only lets go of the folder");
+        room.up(690., 210.);
+        assert!(!question.get_carried());
+        room.down(512., 235.);
+        room.point(690., 210.);
+        right(&room, 690., 210.);
+        room.up(690., 210.);
+        assert!(!question.get_carried(), "Another button lets go");
+        room.press(&[], Key::Escape);
+        assert!(!question.get_open() && options::welcomed());
+    });
+    alone(|| {
+        let room = Room::calm(1180, 760);
+        show(&room.ui, false);
+        room.desk().invoke_turn_to(4);
+        room.turn();
+        let before = all(room.desk().get_left()).len();
+        // The first file on the left, to the folder on the right.
+        room.down(620., 265.);
+        room.point(900., 300.);
+        assert_ne!(room.desk().get_held(), "", "The file is taken");
+        right(&room, 900., 300.);
+        room.up(900., 300.);
+        assert_eq!((room.desk().get_held().as_str(), all(room.desk().get_left()).len()), ("", before));
+    });
 }

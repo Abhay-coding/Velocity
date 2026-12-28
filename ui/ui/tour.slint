@@ -187,7 +187,7 @@ export component TourSheet inherits Rectangle {
                     width: parent.width - (card.wide ? 6px : 10px); alignment: start; spacing: card.wide ? 12px : 4px;
                     Text {
                         text: pages[page].title; color: Theme.ink; font-size: (card.wide ? 30px : 19px) * card.scale; font-weight: 700; letter-spacing: -0.3px;
-                        wrap: word-wrap; accessible-role: text; accessible-label: pages[page].title + ", page " + (page + 1) + " of 6"; accessible-live-region: polite;
+                        wrap: word-wrap; accessible-role: text; accessible-label: pages[page].title + ". " + pages[page].text + " Page " + (page + 1) + " of 6"; accessible-live-region: polite;
                     }
                     Text { text: pages[page].text; color: Theme.muted; font-size: (card.wide ? 15px : 13px) * card.scale; wrap: word-wrap; }
                     HorizontalLayout {
