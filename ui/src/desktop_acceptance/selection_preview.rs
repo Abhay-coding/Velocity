@@ -413,23 +413,18 @@ async fn wait_for_sample(
         ui,
         &format!("first painted {format} from {trigger}"),
         move |_| {
-            TRIAL
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .samples
-                .iter()
-                .any(|sample| (sample.0, sample.1) == (format, trigger))
+            TRIAL.lock().unwrap().as_ref().is_some_and(|trial| {
+                trial.samples.iter().any(|sample| (sample.0, sample.1) == (format, trigger))
+            })
         },
     )
     .await?;
     let mut state = TRIAL.lock().unwrap();
-    let samples = &mut state.as_mut().unwrap().samples;
+    let samples = &mut state.as_mut().ok_or_else(|| failure("Preview timing trial ended"))?.samples;
     let index = samples
         .iter()
         .position(|sample| (sample.0, sample.1) == (format, trigger))
-        .unwrap();
+        .ok_or_else(|| failure("Expected preview timing sample was unavailable"))?;
     Ok(samples.remove(index).2)
 }
 
