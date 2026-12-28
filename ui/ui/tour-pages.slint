@@ -534,7 +534,7 @@ export component MorePage inherits Rectangle {
             text: entry.name; accessible-name: entry.name; tip: tight ? entry.name : ""; hide-caption: true; filter: true; active: on; border-radius: 10px;
             background: on ? Theme.selection : self.hovered ? Theme.hover : Theme.surface; border-color: on || self.keyboard-focus ? Theme.accent : self.hovered ? Theme.line : Theme.rim;
             clicked => { TourDesk.scene = index; TourDesk.done(); }
-            Image { x: (parent.width - self.width) / 2; y: tight ? (parent.height - self.height) / 2 : 10px; width: tight ? 20px : 26px; height: self.width; source: entry.art; colorize: index == 1 ? Theme.tag(5) : transparent; }
+            Image { x: (parent.width - self.width) / 2; y: tight ? (parent.height - self.height) / 2 : 10px; width: tight ? 20px : 26px; height: self.width; source: entry.art; colorize: index == 1 ? Theme.tag(1) : transparent; }
             if !tight: Text { x: 2px; y: 41px; width: parent.width - 4px; height: parent.height - 45px; horizontal-alignment: center; vertical-alignment: center; text: entry.name; wrap: slim ? word-wrap : no-wrap; overflow: elide; color: Theme.high-contrast && on ? Theme.selection-ink : Theme.ink; font-size: 11.5px * scale; font-weight: on ? 600 : 500; accessible-role: none; }
         }
     }

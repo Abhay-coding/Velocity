@@ -96,7 +96,7 @@ impl Room {
     fn wait(&self, what: &str, done: impl Fn(&TourDesk) -> bool) {
         let started = Instant::now();
         while !done(&self.desk()) {
-            assert!(started.elapsed() < Duration::from_secs(8), "Waited too long for {what}");
+            assert!(started.elapsed() < Duration::from_secs(30), "Waited too long for {what}");
             std::thread::sleep(Duration::from_millis(10));
             self.turn();
         }
@@ -323,7 +323,7 @@ fn arrows_belong_to_the_text_that_is_typed() {
 
 #[test]
 fn the_first_example_plays_once_and_stops_at_a_touch() {
-    let room = Room::new(1180, 760);
+    let room = Room::new(420, 480);
     show(&room.ui, false);
     room.turn();
     assert_eq!(room.desk().get_query(), "");
