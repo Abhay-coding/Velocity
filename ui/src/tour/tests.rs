@@ -14,7 +14,7 @@ use slint::{
 };
 
 use super::*;
-use crate::{options, SettingsDesk, Theme};
+use crate::{options, SettingsDesk, Theme, WelcomeDesk};
 
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
@@ -39,9 +39,17 @@ struct Room {
 
 impl Room {
     fn new(width: u32, height: u32) -> Self {
+        Self::with(width, height, "")
+    }
+
+    /// Starts with these saved settings.
+    fn with(width: u32, height: u32, saved: &str) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless { window: window.clone(), started: Instant::now() })).unwrap();
         let folder = tempfile::tempdir().unwrap();
+        if !saved.is_empty() {
+            std::fs::write(folder.path().join("appearance.toml"), saved).unwrap();
+        }
         let ui = SearchBar::new().unwrap();
         options::start(&ui, Some(folder.path().join("appearance.toml")), "dark");
         options::wire(&ui);
@@ -601,7 +609,9 @@ fn the_tour_touches_nothing_real() {
     room.press(&[], Key::Escape);
     room.rest(Duration::from_millis(200));
     assert_eq!(calls.get(), 0);
-    assert_eq!(std::fs::read_dir(room.folder.path()).unwrap().count(), 0);
+    // Only that the tour was seen is remembered.
+    let kept: Vec<_> = std::fs::read_dir(room.folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(kept.iter().all(|name| name.to_string_lossy().starts_with("appearance.toml")), "{kept:?}");
 }
 
 #[test]
@@ -620,4 +630,201 @@ fn every_page_draws_in_every_size() {
             }
         }
     }
+}
+
+/// Slint takes one window for each thread.
+fn alone(test: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        if let Err(problem) = scope.spawn(test).join() {
+            std::panic::resume_unwind(problem);
+        }
+    });
+}
+
+#[test]
+fn the_first_start_decides_once() {
+    assert_eq!(first_start(false, false, true), First::Tour { asks: true });
+    // Folders already open in Velocity.
+    assert_eq!(first_start(false, false, false), First::Tour { asks: false });
+    // Velocity was closed in the middle of the tour.
+    assert_eq!(first_start(true, false, true), First::Question);
+    assert_eq!(first_start(true, false, false), First::Nothing);
+    for toured in [false, true] {
+        for can_ask in [false, true] {
+            assert_eq!(first_start(toured, true, can_ask), First::Nothing);
+        }
+    }
+}
+
+#[test]
+fn leaving_the_tour_leads_to_the_right_place() {
+    // On the first page Enter is Next, so Skip is pressed with the pointer. On the last page Enter is Done.
+    for (way, asks) in [("skip", true), ("done", true), ("escape", true), ("skip", false), ("done", false), ("escape", false)] {
+        alone(|| {
+        let room = Room::calm(1180, 760);
+        let question = room.ui.global::<WelcomeDesk>();
+        assert!(!options::toured());
+        show(&room.ui, asks);
+        assert!(options::toured() && !options::welcomed(), "Closing Velocity now does not bring the tour again");
+        room.turn();
+        match way {
+            "skip" => {
+                // The card is 940 x 560 in the middle, and Skip is in its corner.
+                room.down(1025., 125.);
+                room.up(1025., 125.);
+            }
+            "done" => {
+                room.desk().invoke_turn_to(5);
+                room.turn();
+                room.press(&[], Key::Return);
+            }
+            _ => room.press(&[], Key::Escape),
+        }
+        assert!(!room.desk().get_open(), "{way} {asks}");
+        assert_eq!(question.get_open(), asks && way != "escape", "{way} {asks}");
+        assert_eq!(options::welcomed(), asks && way == "escape", "{way} {asks}");
+        if question.get_open() {
+            room.press(&[], "x");
+            assert_eq!(room.ui.get_query_text(), "", "The question has the keyboard");
+            room.press(&[], Key::Escape);
+            assert!(!question.get_open() && options::welcomed());
+        }
+        room.press(&[], "x");
+        assert_eq!(room.ui.get_query_text(), "x", "{way} {asks}: the search box has the keyboard again");
+        });
+    }
+}
+
+#[test]
+fn a_folder_from_outside_closes_the_tour() {
+    let room = Room::calm(1180, 760);
+    show(&room.ui, true);
+    room.turn();
+    close(&room.ui);
+    room.turn();
+    assert!(!room.desk().get_open() && !room.ui.global::<WelcomeDesk>().get_open());
+    assert!(!options::welcomed() && options::toured(), "The next start asks and does not repeat the tour");
+}
+
+#[test]
+fn carrying_the_folder_changes_no_setting() {
+    // In a still window the folder rests in the left picture.
+    let room = Room::calm(1180, 760);
+    let question = room.ui.global::<WelcomeDesk>();
+    let folders = room.ui.global::<SettingsDesk>().get_folders();
+    question.set_open(true);
+    room.turn();
+    room.shot("card-still");
+    let carry = |x: f32, y: f32| {
+        room.down(512., 235.);
+        room.point(560., 235.);
+        room.up(x, y);
+    };
+    carry(440., 210.);
+    assert!(!question.get_carried(), "Dropped beside the window it goes back");
+    carry(608., 210.);
+    assert!(!question.get_carried(), "13px before the window is too far");
+    room.down(400., 300.);
+    room.up(690., 210.);
+    assert!(!question.get_carried(), "Without the folder nothing arrives");
+    carry(690., 210.);
+    assert!(question.get_carried(), "Dropped on the window of Velocity it is inside");
+    room.shot("card-carried");
+    assert!(!question.get_done() && !options::welcomed());
+    assert_eq!(room.ui.global::<SettingsDesk>().get_folders(), folders);
+    room.press(&[], Key::Escape);
+    assert!(!question.get_open() && options::welcomed(), "Escape still means not now");
+    assert!(!question.get_carried() && !question.get_from_tour());
+}
+
+#[test]
+fn the_question_keeps_its_buttons_in_a_small_window() {
+    // The place of "Not now".
+    for (width, height, size, x, y) in [(420, 360, 0, 214., 315.), (420, 360, 3, 153., 316.), (560, 480, 0, 334., 358.)] {
+        alone(|| {
+            let room = Room::calm(width, height);
+            room.ui.global::<SettingsDesk>().invoke_choose_text_size(size);
+            let question = room.ui.global::<WelcomeDesk>();
+            question.set_open(true);
+            room.turn();
+            room.shot(&format!("card-{width}-{height}-{size}"));
+            room.down(x, y);
+            room.up(x, y);
+            assert!(!question.get_open() && options::welcomed(), "{width} x {height}, text {size}: Not now is out of reach");
+        });
+    }
+}
+
+#[test]
+fn after_the_tour_the_card_folds_down() {
+    let room = Room::new(1180, 760);
+    // The card of the tour covers this place, and the smaller card does not.
+    let covered = || {
+        let size = room.window.size();
+        let pixel = room.draw()[(400 * size.width + 135) as usize];
+        pixel.r as u32 + pixel.g as u32 + pixel.b as u32
+    };
+    show(&room.ui, true);
+    room.turn();
+    room.press(&[], Key::RightArrow);
+    room.rest(Duration::from_millis(700));
+    let tour = covered();
+    room.desk().invoke_leave(false);
+    room.draw();
+    let first = covered();
+    room.rest(Duration::from_millis(900));
+    let after = covered();
+    assert!(tour > after + 20 && first > after + 20, "tour {tour}, first {first}, after {after}");
+    room.press(&[], Key::Escape);
+    room.rest(Duration::from_millis(600));
+    assert!(!room.window.has_active_animations());
+}
+
+#[test]
+fn current_users_get_one_line_on_home() {
+    alone(|| {
+        let room = Room::with(1180, 760, "welcomed = true");
+        assert!(room.desk().get_offered() && !room.desk().get_open());
+        room.ui.set_native_backend(true);
+        room.shot("home-line");
+        room.desk().invoke_offer(false);
+        room.turn();
+        room.shot("home");
+        assert!(!room.desk().get_offered() && !room.desk().get_open() && options::toured());
+        let path = room.folder.path().join("appearance.toml");
+        room.wait("the saved choice", |_| std::fs::read_to_string(&path).is_ok_and(|text| text.contains("toured = true")));
+    });
+    alone(|| {
+        let room = Room::with(1180, 760, "welcomed = true");
+        room.desk().invoke_offer(true);
+        room.turn();
+        assert!(room.desk().get_open() && !room.desk().get_asks() && !room.desk().get_offered() && options::toured());
+    });
+    for (width, height, shown) in [(1180, 760, true), (420, 360, false), (1180, 560, false)] {
+        alone(|| {
+            let room = Room::with(width, height, "welcomed = true");
+            room.ui.set_native_backend(true);
+            // Without the blinking cursor of the search box.
+            room.window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+            room.rest(Duration::from_millis(300));
+            let offered = room.draw();
+            assert!(room.desk().get_offered());
+            room.desk().set_offered(false);
+            room.turn();
+            assert_eq!(offered != room.draw(), shown, "{width} x {height}");
+        });
+    }
+    for saved in ["", "welcomed = true\ntoured = true"] {
+        alone(|| assert!(!Room::with(1180, 760, saved).desk().get_offered(), "New people get the tour itself"));
+    }
+}
+
+#[test]
+fn settings_and_the_command_list_open_the_tour() {
+    let room = Room::calm(1180, 760);
+    room.ui.global::<SettingsDesk>().invoke_tour();
+    room.turn();
+    assert!(room.desk().get_open() && !room.desk().get_asks() && !room.desk().get_opening());
+    room.press(&[], Key::Escape);
+    assert!(!room.desk().get_open() && !options::welcomed() && !room.ui.global::<WelcomeDesk>().get_open());
 }

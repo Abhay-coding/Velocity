@@ -319,6 +319,7 @@ impl Browser {
 
     /// Shows a folder that Windows asked for, or This PC. A tab that has it already comes to the front.
     pub(crate) fn browse(&self, ui: &WorkspaceWindow, folder: Option<PathBuf>) {
+        crate::tour::close(ui);
         let location = folder.map_or(Location::Computer, Location::folder);
         let open = self.state.lock().unwrap().tabs.iter().find(|tab| !tab.split && tab.active().view().location == location).map(|tab| tab.id);
         match open {
@@ -1153,6 +1154,7 @@ impl Browser {
                 Action::ExplorerMenu => ui.global::<crate::ExplorerMenu>().invoke_show(),
                 Action::Settings => ui.global::<crate::SettingsDesk>().invoke_show(),
                 Action::CleanUp => ui.global::<crate::SettingsDesk>().invoke_clean_up(),
+                Action::Tour => ui.global::<crate::SettingsDesk>().invoke_tour(),
                 Action::NewTextFile => self.new_text_file(ui),
                 Action::Properties => self.show_properties(ui),
                 Action::OpenWith => self.open_with(ui, self.real_files()),

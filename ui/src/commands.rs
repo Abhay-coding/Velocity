@@ -67,6 +67,7 @@ pub(crate) enum Action {
     ExplorerMenu,
     Settings,
     CleanUp,
+    Tour,
     Properties,
     OpenWith,
     NewTextFile,
@@ -78,7 +79,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 60] = [
+    pub(crate) const ALL: [Self; 61] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -131,6 +132,7 @@ impl Action {
         Self::ExplorerMenu,
         Self::Settings,
         Self::CleanUp,
+        Self::Tour,
         Self::Properties,
         Self::OpenWith,
         Self::NewTextFile,
@@ -195,6 +197,7 @@ impl Action {
             Self::ExplorerMenu => "File Explorer menu",
             Self::Settings => "Settings",
             Self::CleanUp => "Clean up this PC",
+            Self::Tour => "Show the tour",
             Self::Properties => "Properties",
             Self::OpenWith => "Open with another app",
             Self::NewTextFile => "New text file",
@@ -214,6 +217,7 @@ impl Action {
     /// A shorter name for the toolbar.
     pub(crate) fn caption(self) -> &'static str {
         match self {
+            Self::Tour => "Tour",
             Self::Terminal => "Terminal",
             Self::PowerShell => "PowerShell",
             Self::Notepad => "Notepad",
@@ -265,6 +269,7 @@ impl Action {
             Self::Places => "places",
             Self::Toolbar | Self::ExplorerMenu | Self::Settings => "options",
             Self::CleanUp => "clean",
+            Self::Tour => "tour",
             Self::Terminal | Self::PowerShell => "terminal",
             Self::Notepad | Self::CopyName | Self::NewTextFile => "text",
             Self::FindTab | Self::SearchTab | Self::Discovery => "search",
@@ -574,7 +579,7 @@ impl Context {
             Action::Tags => self.workspace && self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp | Action::Tour => true,
             Action::Properties => self.files || self.local_folder,
             Action::OpenWith => self.files && !self.folder && (!self.workspace || self.editable_file),
             Action::RunAsAdmin => self.files && !self.folder && (!self.workspace || self.editable_file),
@@ -1164,6 +1169,10 @@ pub(crate) fn wire_search(
                 }
                 Target::Action(Action::CleanUp) => {
                     ui.global::<crate::SettingsDesk>().invoke_clean_up();
+                    return;
+                }
+                Target::Action(Action::Tour) => {
+                    ui.global::<crate::SettingsDesk>().invoke_tour();
                     return;
                 }
                 Target::Action(Action::Settings) => {

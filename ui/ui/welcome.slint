@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
 import { Group, SwitchRow } from "rows.slint";
@@ -9,6 +10,10 @@ export global WelcomeDesk {
     in-out property <string> problem;
     // Also start with Windows.
     in-out property <bool> ready;
+    // The card folds down from the size of the tour.
+    in-out property <bool> from-tour;
+    // The folder was dropped into Velocity. This is only a picture and changes nothing.
+    in-out property <bool> carried;
     callback answer(bool);
 }
 
@@ -25,28 +30,68 @@ component MiniFrame inherits Rectangle {
     Rectangle { x: 38px; y: 21px; width: 1px; height: parent.height - 22px; background: Theme.divider; }
 }
 
-// A folder glides from one window into the other.
+// A folder glides from one window into the other, until somebody carries it there.
 component Handover inherits Rectangle {
     in property <bool> done;
     property <bool> still: Theme.reduce-motion || Theme.high-contrast;
-    property <float> turn: still || done ? 1 : mod(animation-tick() / 1ms, 3200) / 3200;
+    property <bool> inside: done || WelcomeDesk.carried;
+    property <duration> begin;
+    property <float> turn: still ? 0 : mod((animation-tick() - begin) / 1ms, 3200) / 3200;
     // Rests at both ends.
-    property <float> way: turn < 0.18 ? 0 : turn > 0.62 ? 1 : (1 - cos((turn - 0.18) / 0.44 * 180deg)) / 2;
-    height: 128px;
+    property <float> way: inside || held ? 0 : turn < 0.18 ? 0 : turn > 0.62 ? 1 : (1 - cos((turn - 0.18) / 0.44 * 180deg)) / 2;
+    property <bool> held;
+    property <length> grip-x;
+    property <length> grip-y;
+    // 12px beyond the window still counts.
+    property <bool> near: held && hand.mouse-x > new-x - 12px && hand.mouse-x < new-x + 140px && hand.mouse-y > 19px && hand.mouse-y < 131px;
+    property <length> new-x: root.width / 2 + 34px;
+    property <length> folder-x: held ? clamp(hand.mouse-x - grip-x, 0px, root.width - 52px) : root.width / 2 - 104px + 196px * way;
+    property <length> folder-y: held ? clamp(hand.mouse-y - grip-y, 0px, root.height - 52px) : 63px - 27px * way * (1 - way) * 4;
     accessible-role: none;
-    old := MiniFrame { x: parent.width / 2 - self.width - 34px; y: 26px; opacity: 1 - 0.55 * way; }
+    MiniFrame { x: root.width / 2 - self.width - 34px; y: 37px; opacity: inside ? 0.45 : 1 - 0.55 * way; }
     new := MiniFrame {
-        lit: way > 0.6; x: parent.width / 2 + 34px; y: 20px;
-        Rectangle { x: 104px; y: 5px; width: 16px; height: 11px; border-radius: 3px; background: Theme.accent; opacity: 0.9; }
+        property <float> grown: near ? 1.04 : 1;
+        animate grown { duration: still ? 0ms : 140ms; easing: ease-out; }
+        lit: inside || near || way > 0.6;
+        width: 128px * grown; height: 88px * grown;
+        x: new-x - 64px * (grown - 1); y: 31px - 44px * (grown - 1);
+        Rectangle { x: parent.width - 24px; y: 5px; width: 16px; height: 11px; border-radius: 3px; background: Theme.accent; opacity: 0.9; }
+        // What was in the folder spreads out.
+        for art[index] in [@image-url("../assets/icons/pictures.svg"), @image-url("../assets/icons/pdf.svg"), @image-url("../assets/icons/sheet.svg"), @image-url("../assets/icons/folder.svg"), @image-url("../assets/icons/videos.svg"), @image-url("../assets/icons/document.svg")]: Image {
+            width: 20px; height: 20px; source: art; opacity: inside ? 1 : 0;
+            x: inside ? 45px + mod(index, 3) * 27px : 72px; y: inside ? 29px + floor(index / 3) * 27px : 43px;
+            animate x, y, opacity { delay: still || !inside ? 0ms : index * 45ms; duration: still || !inside ? 0ms : 260ms; easing: cubic-bezier(0.2, 0.9, 0.2, 1); }
+        }
     }
-    Rectangle {
-        width: 52px; height: 52px;
-        x: old.x + 58px + (new.x - old.x) * way; y: 52px - 34px * way * (1 - way) * 4 * 0.8;
-        Image { width: 44px; height: 44px; source: @image-url("../assets/icons/folder.svg"); }
+    Image {
+        x: folder-x + 4px; y: folder-y + 4px; width: 44px; height: 44px; source: @image-url("../assets/icons/folder.svg"); opacity: inside ? 0 : 1;
+        animate opacity { duration: still ? 0ms : 140ms; }
     }
     if done: Rectangle {
-        x: new.x + new.width - 16px; y: new.y + new.height - 16px; width: 28px; height: 28px; border-radius: 14px; background: Theme.accent;
+        x: new-x + 112px; y: 103px; width: 28px; height: 28px; border-radius: 14px; background: Theme.accent;
         Glyph { x: 6px; y: 6px; commands: "M 3 8.5 L 6.5 12 L 13 4.5"; tint: Theme.action-ink; }
+    }
+    hand := TouchArea {
+        property <bool> on-folder: !inside && self.mouse-x > folder-x - 6px && self.mouse-x < folder-x + 58px && self.mouse-y > folder-y - 6px && self.mouse-y < folder-y + 58px;
+        enabled: !inside;
+        mouse-cursor: held ? MouseCursor.grabbing : self.has-hover && on-folder ? MouseCursor.grab : MouseCursor.default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && on-folder {
+                // The folder stays where it was taken, also in the middle of its way.
+                grip-x = self.mouse-x - folder-x;
+                grip-y = self.mouse-y - folder-y;
+                held = true;
+            } else if held && (event.kind == PointerEventKind.cancel || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left)) {
+                if event.kind == PointerEventKind.up && near { WelcomeDesk.carried = true; }
+                held = false;
+                begin = animation-tick();
+            }
+        }
+    }
+    Text {
+        x: 12px; y: 143px; width: parent.width - 24px; horizontal-alignment: center; overflow: elide;
+        text: done ? "" : WelcomeDesk.carried ? "Just like that. Press Yes to make it real." : "Try it: drag the folder into Velocity";
+        color: WelcomeDesk.carried ? Theme.ink : Theme.muted; font-size: 12px * Theme.text-scale; accessible-live-region: polite;
     }
 }
 
@@ -67,43 +112,71 @@ export component WelcomeSheet inherits Rectangle {
     callback closed();
     property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
     property <duration> pace: Theme.reduce-motion ? 0ms : 260ms;
+    // After the tour its wide card becomes this one.
+    property <bool> folding: WelcomeDesk.from-tour && !Theme.reduce-motion && !Theme.high-contrast;
+    property <bool> wide: folding && !shown;
     property <bool> done: WelcomeDesk.done;
     changed done => { if done { finish.focus-button(); } }
-    function leave() { if WelcomeDesk.done { WelcomeDesk.open = false; } else { WelcomeDesk.answer(false); } closed(); }
+    function leave() { if WelcomeDesk.done { WelcomeDesk.open = false; } else { WelcomeDesk.answer(false); } WelcomeDesk.from-tour = false; WelcomeDesk.carried = false; closed(); }
     Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
-    background: shown ? Theme.scrim : transparent;
+    Timer { interval: 480ms; running: folding && shown; triggered => { folding = false; } }
+    background: shown || folding ? Theme.scrim : transparent;
     animate background { duration: pace; easing: ease-out; }
     TouchArea { scroll-event => { return accept; } }
     FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape { leave(); }
+            if event.text == Key.DownArrow { scroll.content-y = max(min(0px, scroll.height - scroll.content-height), scroll.content-y - 40px); }
+            if event.text == Key.UpArrow { scroll.content-y = min(0px, scroll.content-y + 40px); }
             return accept;
         }
         card := Rectangle {
-            width: min(parent.width - 24px, 496px * max(1, Theme.text-scale * 0.94)); height: min(parent.height - 20px, body.preferred-height);
-            y: (parent.height - self.height) / 2 + (shown ? 0px : 18px); opacity: shown ? 1 : 0;
-            animate y, opacity { duration: pace; easing: ease-out; }
+            property <length> room: parent.height - 20px;
+            property <length> final-width: min(parent.width - 24px, 496px * max(1, Theme.text-scale * 0.94));
+            property <length> head: done ? 150px : 150px + 22px * Theme.text-scale;
+            property <length> rest: words.preferred-height + ends.preferred-height;
+            // The picture needs room that the question and the buttons can spare.
+            property <bool> pictured: head + rest <= room;
+            property <length> top: pictured ? head : 10px;
+            property <length> final-height: min(room, top + rest);
+            width: wide ? min(parent.width - 24px, 940px) : final-width;
+            height: wide ? min(room, 560px * max(1, Theme.text-scale * 0.86)) : final-height;
+            animate width, height { duration: folding ? 420ms : 0ms; easing: cubic-bezier(0.3, 0.8, 0.2, 1); }
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (shown || folding ? 0px : 18px); opacity: shown || folding ? 1 : 0;
+            animate y, opacity { duration: folding ? 0ms : pace; easing: ease-out; }
             background: Theme.chrome; border-radius: 16px; border-width: 1px; border-color: Theme.line; clip: true;
             accessible-role: groupbox; accessible-label: "Make Velocity your file explorer";
-            body := VerticalLayout {
-                Rectangle {
-                    height: 150px;
+            Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height; opacity: wide ? 0 : 1;
+                animate opacity { delay: folding ? 150ms : 0ms; duration: folding ? 280ms : 0ms; easing: ease-out; }
+                if card.pictured: Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: card.top;
                     background: Theme.high-contrast ? Theme.canvas : @linear-gradient(160deg, Theme.selection 0%, Theme.chrome 88%);
-                    Handover { y: 11px; done: root.done; }
+                    Handover { width: parent.width; height: parent.height; done: root.done; }
                 }
-                VerticalLayout {
-                    padding: 24px; padding-top: 8px; padding-bottom: 18px; spacing: 15px;
-                    VerticalLayout {
-                        spacing: 5px;
-                        Text { text: done ? "Folders now open in Velocity" : "Make Velocity your file explorer?"; color: Theme.ink; font-size: 21px * Theme.text-scale; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; accessible-live-region: polite; }
-                        Text { text: done ? "Try it: press Windows+E, or open a folder on the desktop." : "One place for your files, with search that answers while you type."; color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
+                scroll := ScrollView {
+                    x: (parent.width - self.width) / 2; y: card.top; width: card.final-width; height: max(0px, card.final-height - card.top - ends.height);
+                    content-width: self.width; content-height: max(self.height, words.preferred-height);
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: words.preferred-height > self.height + 1px ? as-needed : always-off;
+                    words := VerticalLayout {
+                        width: card.final-width; padding: 24px; padding-top: 8px; padding-bottom: 0px; spacing: 15px; alignment: start;
+                        VerticalLayout {
+                            spacing: 5px;
+                            Text { text: done ? "Folders now open in Velocity" : "Make Velocity your file explorer?"; color: Theme.ink; font-size: 21px * Theme.text-scale; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; accessible-live-region: polite; }
+                            Text { text: done ? "Try it: press Windows+E, or open a folder on the desktop." : "One place for your files, with search that answers while you type."; color: Theme.muted; font-size: 13px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
+                        }
+                        if !done: Point { icon: FileIcon.path("open"); title: "Folders and drives open here"; note: "From the desktop, from other apps and with Windows+E"; }
+                        if !done: Point { icon: FileIcon.path("undo"); title: "Change it back at any time"; note: "One switch in Settings, under Windows. File Explorer stays on your PC"; }
+                        if !done: Group {
+                            title: "";
+                            SwitchRow { icon: "M 8 1.5 V 8 M 4.2 3.8 A 6 6 0 1 0 11.8 3.8"; title: "Also start with Windows"; note: "Then folders open at once. Velocity waits near the clock"; last: true; on: WelcomeDesk.ready; turn(on) => { WelcomeDesk.ready = on; } }
+                        }
                     }
-                    if !done: Point { icon: FileIcon.path("open"); title: "Folders and drives open here"; note: "From the desktop, from other apps and with Windows+E"; }
-                    if !done: Point { icon: FileIcon.path("undo"); title: "Change it back at any time"; note: "One switch in Settings, under Windows. File Explorer stays on your PC"; }
-                    if !done: Group {
-                        title: "";
-                        SwitchRow { icon: "M 8 1.5 V 8 M 4.2 3.8 A 6 6 0 1 0 11.8 3.8"; title: "Also start with Windows"; note: "Then folders open at once. Velocity waits near the clock"; last: true; on: WelcomeDesk.ready; turn(on) => { WelcomeDesk.ready = on; } }
-                    }
+                }
+                ends := VerticalLayout {
+                    x: scroll.x; y: scroll.y + scroll.height; width: card.final-width; height: self.preferred-height;
+                    padding: 24px; padding-top: 15px; padding-bottom: 18px; spacing: 15px;
                     if WelcomeDesk.problem != "": Text { text: WelcomeDesk.problem; color: Theme.danger; font-size: 12px * Theme.text-scale; wrap: word-wrap; accessible-live-region: assertive; }
                     HorizontalLayout {
                         spacing: 9px; alignment: end;

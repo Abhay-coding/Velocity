@@ -1,7 +1,7 @@
 //! A short tour of what Velocity offers. Its examples are made up, and nothing in it touches a real file.
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::{SearchBar, Theme, TourDesk, TourFile, TourHit, TourSquare};
+use crate::{options, SearchBar, SettingsDesk, Theme, TourDesk, TourFile, TourHit, TourSquare, WelcomeDesk};
 
 struct Example {
     name: &'static str,
@@ -175,6 +175,38 @@ fn weigh(desk: &TourDesk) {
 
 pub(crate) fn wire(ui: &SearchBar) {
     let desk = ui.global::<TourDesk>();
+    let weak = ui.as_weak();
+    desk.on_leave(move |all| {
+        let Some(ui) = weak.upgrade() else { return };
+        let desk = ui.global::<TourDesk>();
+        desk.set_open(false);
+        if !desk.get_asks() {
+            return;
+        }
+        if all {
+            // Escape is a "Not now" for the question too.
+            options::set_welcomed();
+        } else {
+            let question = ui.global::<WelcomeDesk>();
+            question.set_from_tour(true);
+            question.set_open(true);
+        }
+    });
+    let weak = ui.as_weak();
+    desk.on_offer(move |yes| {
+        let Some(ui) = weak.upgrade() else { return };
+        if yes {
+            show(&ui, false);
+        } else {
+            options::set_toured();
+        }
+    });
+    let weak = ui.as_weak();
+    ui.global::<SettingsDesk>().on_tour(move || {
+        if let Some(ui) = weak.upgrade() {
+            show(&ui, false);
+        }
+    });
     macro_rules! handle {
         ($name:ident, |$desk:ident $(, $argument:ident)*| $body:expr) => {
             let weak = ui.as_weak();
@@ -188,7 +220,6 @@ pub(crate) fn wire(ui: &SearchBar) {
     }
     handle!(on_turn_to, |desk, page| if (0..6).contains(&page) { turn_to(&desk, page) });
     handle!(on_done, |desk| desk.get_tried().set_row_data(desk.get_page() as usize, true));
-    handle!(on_leave, |desk, _all| desk.set_open(false));
     handle!(on_search, |desk| search(&desk));
     handle!(on_remove_filter, |desk, index| {
         desk.set_query(without_filter(&desk.get_query(), index as usize).into());
@@ -275,6 +306,29 @@ fn turn_to(desk: &TourDesk, page: i32) {
     desk.set_scene(0);
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum First {
+    Tour { asks: bool },
+    Question,
+    Nothing,
+}
+
+/// What a start that shows the window opens. `can_ask` is false while folders already open in Velocity.
+pub(crate) fn first_start(toured: bool, welcomed: bool, can_ask: bool) -> First {
+    match (toured, welcomed, can_ask) {
+        (_, true, _) => First::Nothing,
+        (false, false, asks) => First::Tour { asks },
+        // Velocity was closed in the middle of the tour.
+        (true, false, true) => First::Question,
+        (true, false, false) => First::Nothing,
+    }
+}
+
+/// Makes room for a folder that was opened from outside. The question waits for the next start.
+pub(crate) fn close(ui: &SearchBar) {
+    ui.global::<TourDesk>().set_open(false);
+}
+
 /// With the question about opening folders at the end, the tour is the first thing somebody sees, so it has an opening.
 pub(crate) fn show(ui: &SearchBar, asks: bool) {
     let (desk, theme) = (ui.global::<TourDesk>(), ui.global::<Theme>());
@@ -284,6 +338,7 @@ pub(crate) fn show(ui: &SearchBar, asks: bool) {
     desk.set_asks(asks);
     desk.set_opening(asks && !theme.get_reduce_motion() && !theme.get_high_contrast());
     desk.set_open(true);
+    options::set_toured();
 }
 
 #[cfg(test)]

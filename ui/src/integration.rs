@@ -255,6 +255,7 @@ async fn send(request: Request) -> Result<Startup> {
 
 type Scope = Rc<RefCell<Option<PathBuf>>>;
 pub fn show_folder(ui: &SearchBar, scope: &Scope, folder: PathBuf) {
+    super::tour::close(ui);
     super::project_search::set_scope(ui, scope, Some(folder));
     ui.set_visual_filters("".into());
     ui.invoke_restore_search("".into(), 0);

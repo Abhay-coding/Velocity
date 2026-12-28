@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Weak};
 
-use crate::{commands, explorer_menu::registry::Key, folder_setup, glass, workspace, SearchBar, SettingsDesk, Theme};
+use crate::{commands, explorer_menu::registry::Key, folder_setup, glass, workspace, SearchBar, SettingsDesk, Theme, TourDesk};
 
 /// The argument for a start that waits near the clock.
 pub(crate) const BACKGROUND: &str = "--background";
@@ -52,11 +52,13 @@ struct Saved {
     ask_before_deleting: bool,
     /// The question about opening folders was answered.
     welcomed: bool,
+    /// The tour was opened, or its line on Home was closed.
+    toured: bool,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false }
     }
 }
 
@@ -135,6 +137,8 @@ impl Desk {
             sheet.set_text_size(saved.text_size as i32);
             sheet.set_swipe(saved.swipe);
             sheet.set_ask_delete(saved.ask_before_deleting);
+            // Who already uses Velocity gets a line on Home and no window.
+            ui.global::<TourDesk>().set_offered(saved.welcomed && !saved.toured);
             if let Some(problem) = problem {
                 sheet.set_problem(problem.into());
             }
@@ -216,6 +220,16 @@ pub(crate) fn welcomed() -> bool {
 pub(crate) fn set_welcomed() {
     if let Some(desk) = desk() {
         desk.change(|saved| saved.welcomed = true);
+    }
+}
+
+pub(crate) fn toured() -> bool {
+    desk().is_none_or(|desk| desk.saved.borrow().toured)
+}
+
+pub(crate) fn set_toured() {
+    if let Some(desk) = desk().filter(|desk| !desk.saved.borrow().toured) {
+        desk.change(|saved| saved.toured = true);
     }
 }
 
@@ -444,7 +458,10 @@ mod tests {
         // Settings from before the newer switches keep their defaults.
         std::fs::write(&path, "theme = \"dark\"\nwindows_accent = false").unwrap();
         let older = read(&path);
-        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed);
+        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed && !older.toured);
+        std::fs::write(&path, "welcomed = true").unwrap();
+        let answered = read(&path);
+        assert!(answered.welcomed && !answered.toured);
         std::fs::write(&path, "theme = [").unwrap();
         assert!(read(&path).theme.is_none());
         assert_eq!([Look::named("system"), Look::named("light"), Look::named("dark")], [Look::System, Look::Light, Look::Dark]);

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use slint::ComponentHandle;
 
-use crate::{explorer_menu::registry::{self, Key}, options, SearchBar, SettingsDesk, WelcomeDesk};
+use crate::{explorer_menu::registry::{self, Key}, options, tour::{self, First}, SearchBar, SettingsDesk, WelcomeDesk};
 
 /// Followed by the folder. Without one, This PC opens.
 pub(crate) const BROWSE: &str = "--browse";
@@ -219,10 +219,13 @@ pub(crate) fn wire(ui: &SearchBar) {
     });
 }
 
-/// Asks once, on a start that shows the window.
+/// The tour and the question come once, on a start that shows the window.
 pub(crate) fn welcome(ui: &SearchBar) {
-    if !options::welcomed() && Door::here().is_ok_and(|door| door.state() != State::On) {
-        ui.global::<WelcomeDesk>().set_open(true);
+    let can_ask = Door::here().is_ok_and(|door| door.state() != State::On);
+    match tour::first_start(options::toured(), options::welcomed(), can_ask) {
+        First::Tour { asks } => tour::show(ui, asks),
+        First::Question => ui.global::<WelcomeDesk>().set_open(true),
+        First::Nothing => {}
     }
 }
 

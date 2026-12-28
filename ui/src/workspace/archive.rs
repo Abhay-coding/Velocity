@@ -403,6 +403,7 @@ impl Browser {
             let (weak, this) = (ui.as_weak(), self.clone());
             crate::archives::open_with(move |path, member| {
                 if let Some(ui) = weak.upgrade() {
+                    crate::tour::close(&ui);
                     crate::show_window(ui.clone_strong());
                     this.open_archive(&ui, path, member);
                 }

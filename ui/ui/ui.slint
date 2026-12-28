@@ -1757,7 +1757,8 @@ export component SearchBar inherits VelocityWindow {
                         // Tall windows fill the space under the cards with two panels.
                         property <bool> roomy-home: table.available-height >= 540px * Theme.text-scale && table.available-width >= 760px * Theme.text-scale;
                         // Padding, heading, quick searches and gaps around the cards and panels.
-                        property <length> home-chrome: 48px + 126px * Theme.text-scale;
+                        property <length> home-chrome: 48px + 126px * Theme.text-scale + (offers ? 34px * Theme.text-scale + 12px : 0px);
+                        property <bool> offers: roomy-home && TourDesk.offered && table.available-height >= 590px * Theme.text-scale;
                         property <length> panel-height: min(440px * Theme.text-scale, table.available-height - folders.grid-height - home-chrome);
                         width: min(parent.width, 1720px * Theme.text-scale); x: (parent.width - self.width) / 2; height: parent.height;
                         padding: table.available-width > 600px && table.available-height > 360px ? 24px : 10px;
@@ -1774,6 +1775,11 @@ export component SearchBar inherits VelocityWindow {
                                 text: "Type a name above, or start with a kind of file."; color: Theme.muted;
                                 font-size: 14px * Theme.text-scale; overflow: elide;
                             }
+                        }
+                        if offers: HorizontalLayout {
+                            height: 34px * Theme.text-scale; spacing: 4px; alignment: start;
+                            Button { text: "See what Velocity can do"; tip: ""; glyph: FileIcon.path("tour"); inset: 12px; clicked => { TourDesk.offer(true); } }
+                            Button { accessible-name: "Hide this"; tip: "Hide this"; quiet: true; min-width: self.height; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { TourDesk.offer(false); input.focus-input(); } }
                         }
                         if !roomy-home: Text {
                             text: root.sidebar-space > 0px ? "Search by type" : "Quick access"; color: Theme.ink;
@@ -2670,7 +2676,8 @@ export component SearchBar inherits VelocityWindow {
     }
     if TourDesk.open: TourSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
-        closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+        // The question that follows takes the keyboard itself.
+        closed => { if WelcomeDesk.open { return; } if browsing { root.focus-list(); } else { input.focus-input(); } }
     }
     if WelcomeDesk.open: WelcomeSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
