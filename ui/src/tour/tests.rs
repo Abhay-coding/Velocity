@@ -850,7 +850,7 @@ fn current_users_get_one_line_on_home() {
         room.turn();
         assert!(room.desk().get_open() && !room.desk().get_asks() && !room.desk().get_offered() && options::toured());
     });
-    for (width, height, shown) in [(1180, 760, true), (420, 360, false), (1180, 560, false)] {
+    for (width, height, shown) in [(1180, 760, true), (1120, 700, true), (420, 360, false), (1180, 560, false)] {
         alone(|| {
             let room = Room::with(width, height, "welcomed = true");
             room.ui.set_native_backend(true);
@@ -861,7 +861,14 @@ fn current_users_get_one_line_on_home() {
             assert!(room.desk().get_offered());
             room.desk().set_offered(false);
             room.turn();
-            assert_eq!(offered != room.draw(), shown, "{width} x {height}");
+            let plain = room.draw();
+            assert_eq!(offered != plain, shown, "{width} x {height}");
+            // The line sits beside the heading. Everything else on Home stays where it was.
+            let changed: Vec<_> = (0..height as usize).filter(|row| {
+                let row = row * width as usize..(row + 1) * width as usize;
+                offered[row.clone()] != plain[row]
+            }).collect();
+            assert!(changed.last().unwrap_or(&0) - changed.first().unwrap_or(&0) < 60, "{width} x {height}: {changed:?}");
         });
     }
     for saved in ["", "welcomed = true\ntoured = true"] {

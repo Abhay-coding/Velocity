@@ -50,7 +50,7 @@ These choices are stored in `appearance.toml` beside the executable. Starting Ve
 
 The first time Velocity starts without a folder or an archive to open, a short tour shows what it can do: finding files, looking into them, cleaning up, archives, two folders side by side, and more. Each of its six pages has an example to try. The files in it are only examples, so nothing on your PC changes. **Skip** or <kbd>Esc</kbd> ends it at any time. The left and right arrow keys turn the pages, except while you type on the first one.
 
-Open it again with **Settings → Windows → Tour**, or press <kbd>Ctrl</kbd> + <kbd>K</kbd> and choose **Show the tour**. If you used Velocity before the tour existed, Home shows a line for it in a window that is large enough, until you open the tour or close the line.
+Open it again with **Settings → Windows → Tour**, or press <kbd>Ctrl</kbd> + <kbd>K</kbd> and choose **Show the tour**. If you used Velocity before the tour existed, Home shows **See what Velocity can do** beside its heading until you open the tour or hide it. A very small window leaves it out.
 
 ## Make Velocity your file explorer
 

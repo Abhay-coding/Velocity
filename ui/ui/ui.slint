@@ -1764,29 +1764,35 @@ export component SearchBar inherits VelocityWindow {
                         // Tall windows fill the space under the cards with two panels.
                         property <bool> roomy-home: table.available-height >= 540px * Theme.text-scale && table.available-width >= 760px * Theme.text-scale;
                         // Padding, heading, quick searches and gaps around the cards and panels.
-                        property <length> home-chrome: 48px + 126px * Theme.text-scale + (offers ? 34px * Theme.text-scale + 12px : 0px);
-                        property <bool> offers: roomy-home && TourDesk.offered && table.available-height >= 590px * Theme.text-scale;
+                        property <length> home-chrome: 48px + 126px * Theme.text-scale;
                         property <length> panel-height: min(440px * Theme.text-scale, table.available-height - folders.grid-height - home-chrome);
                         width: min(parent.width, 1720px * Theme.text-scale); x: (parent.width - self.width) / 2; height: parent.height;
                         padding: table.available-width > 600px && table.available-height > 360px ? 24px : 10px;
                         spacing: table.available-height > 360px ? 12px : 6px;
                         alignment: roomy-home ? LayoutAlignment.center : LayoutAlignment.start;
-                        if roomy-home: VerticalLayout {
-                            height: 60px * Theme.text-scale; spacing: 2px;
-                            Text {
-                                text: "What are you looking for?"; color: Theme.ink;
-                                font-size: 26px * Theme.text-scale; font-weight: 700; letter-spacing: -0.3px;
-                                accessible-role: text;
+                        if roomy-home: HorizontalLayout {
+                            height: 60px * Theme.text-scale; spacing: 12px;
+                            VerticalLayout {
+                                spacing: 2px; horizontal-stretch: 1;
+                                Text {
+                                    text: "What are you looking for?"; color: Theme.ink; overflow: elide;
+                                    font-size: 26px * Theme.text-scale; font-weight: 700; letter-spacing: -0.3px;
+                                    accessible-role: text;
+                                }
+                                Text {
+                                    text: "Type a name above, or start with a kind of file."; color: Theme.muted;
+                                    font-size: 14px * Theme.text-scale; overflow: elide;
+                                }
                             }
-                            Text {
-                                text: "Type a name above, or start with a kind of file."; color: Theme.muted;
-                                font-size: 14px * Theme.text-scale; overflow: elide;
+                            // Beside the heading, so nothing below moves when it goes.
+                            if TourDesk.offered: VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    height: 34px * Theme.text-scale; spacing: 4px;
+                                    Button { text: "See what Velocity can do"; tip: ""; glyph: FileIcon.path("tour"); inset: 12px; clicked => { TourDesk.offer(true); } }
+                                    Button { accessible-name: "Hide this"; tip: "Hide this"; quiet: true; min-width: self.height; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { TourDesk.offer(false); input.focus-input(); } }
+                                }
                             }
-                        }
-                        if offers: HorizontalLayout {
-                            height: 34px * Theme.text-scale; spacing: 4px; alignment: start;
-                            Button { text: "See what Velocity can do"; tip: ""; glyph: FileIcon.path("tour"); inset: 12px; clicked => { TourDesk.offer(true); } }
-                            Button { accessible-name: "Hide this"; tip: "Hide this"; quiet: true; min-width: self.height; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { TourDesk.offer(false); input.focus-input(); } }
                         }
                         if !roomy-home: Text {
                             text: root.sidebar-space > 0px ? "Search by type" : "Quick access"; color: Theme.ink;
