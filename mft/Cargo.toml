@@ -20,8 +20,10 @@ windows = { version = "0.58", features = [
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 byteorder = { workspace = true }
 tokio = { workspace = true }
 globset = { workspace = true }
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }

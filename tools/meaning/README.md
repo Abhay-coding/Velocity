@@ -1,6 +1,6 @@
 # The meaning table
 
-`ui/assets/meaning.bin` holds 128 numbers for each of 27,558 English word parts. **By meaning** search averages them, so the app needs no language model, no graphics card and no network.
+`ui/assets/meaning.bin` holds 128 numbers for each of 27,558 English word parts. **By meaning** search averages them, so the app needs no language model, no graphics card and no network. The executable stores a losslessly compressed copy and expands it on first use. If you intentionally regenerate the learned vectors, update the checksum in the table round-trip test.
 
 The table was made once on a developer’s PC:
 

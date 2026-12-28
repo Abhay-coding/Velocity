@@ -36,7 +36,7 @@ windows = { version = "0.58", features = [
     "Win32_Storage",
     "Win32_System_IO",
 ] }
-tokio = { version = "1.38", features = ["full"] }
+tokio = { version = "1.38", features = ["fs", "io-util", "macros", "net", "parking_lot", "process", "rt-multi-thread", "sync", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"

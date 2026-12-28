@@ -3,7 +3,7 @@
 //! Every common English word part has 128 numbers in a table inside the app. A
 //! text is the average of its words, and two texts are close when their averages
 //! point the same way. That takes a table lookup and a few additions, so any
-//! processor can do it. Windows loads only the pages of the table that are used.
+//! processor can do it. The embedded table is unpacked once, when it is first used.
 //! `tools/meaning/README.md` explains how the table was made.
 
 use std::{
@@ -15,10 +15,11 @@ use std::{
 
 use super::segment::{checksum, words};
 
-static TABLE: &[u8] = include_bytes!("../../assets/meaning.bin");
+static PACKED_TABLE: &[u8] = include_bytes!("../../assets/meaning.bin");
+const MAX_TABLE_BYTES: usize = 8 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"VMEANPT1";
 const SIZE: usize = 128;
-/// Two numbers from -7 to 7 share a byte.
+/// Two numbers from -7 to 7 share a byte in saved passage vectors.
 const ROW: usize = SIZE / 2;
 const SCALE: f32 = 32.;
 /// Short passages at the start of a file, then wider ones for the rest.
@@ -37,12 +38,34 @@ struct Table {
     rows: &'static [u8],
 }
 
+fn table_data() -> &'static [u8] {
+    static DATA: OnceLock<Box<[u8]>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let (length, compressed) = PACKED_TABLE.split_first_chunk::<4>().expect("meaning table length");
+        let length = u32::from_le_bytes(*length) as usize;
+        assert!((20..=MAX_TABLE_BYTES).contains(&length), "embedded meaning table size");
+        let mut data = vec![0; length].into_boxed_slice();
+        let mut stream = flate2::read::ZlibDecoder::new(compressed);
+        stream.read_exact(&mut data).expect("embedded meaning table");
+        assert_eq!(stream.read(&mut [0]).expect("meaning table checksum"), 0);
+        data
+    })
+}
+
+#[test]
+fn packed_meaning_table_preserves_every_original_byte() {
+    let data = table_data();
+    assert_eq!(data.len(), 3_792_938);
+    assert_eq!(checksum(data), 0x759c_1bc2_0e1d_8d2a);
+}
+
 fn table() -> &'static Table {
     static OPEN: OnceLock<Table> = OnceLock::new();
     OPEN.get_or_init(|| {
-        let number = |at: usize| u32::from_le_bytes(TABLE[at..at + 4].try_into().unwrap()) as usize;
+        let data = table_data();
+        let number = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
         let (count, length) = (number(8), number(16));
-        let (names, rest) = TABLE[20..].split_at(length);
+        let (names, rest) = data[20..].split_at(length);
         let (steps, rows) = rest.split_at(count * 2);
         let mut starts = Vec::with_capacity(count + 1);
         starts.push(0);

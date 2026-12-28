@@ -9,6 +9,8 @@ param(
     [ValidateRange(1, 100)][int]$ColdStarts = 5,
     [ValidateRange(5, 600)][int]$IdleSeconds = 30,
     [switch]$SoftwareRenderer,
+    [string]$Query,
+    [ValidateRange(1, 100)][int]$QuerySamples = 10,
     [string]$WorkFolder = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target')
 )
 
@@ -235,6 +237,41 @@ try {
         user_objects = [VelocityProbe]::GetGuiResources($process.Handle, 1)
         peak_working_set_bytes = $process.PeakWorkingSet64
     }
+    $search = $null
+    if ($Query) {
+        $counts = [System.Collections.Generic.List[int]]::new()
+        $durations = for ($sample = 0; $sample -le $QuerySamples; $sample++) {
+            $launch = [Diagnostics.ProcessStartInfo]::new($binary)
+            $launch.WorkingDirectory = $stage
+            $launch.UseShellExecute = $false
+            $launch.CreateNoWindow = $true
+            $launch.RedirectStandardOutput = $true
+            $launch.RedirectStandardError = $true
+            foreach ($argument in 'search', '--json', $Query) { $launch.ArgumentList.Add($argument) }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $queryProcess = [Diagnostics.Process]::Start($launch)
+            try {
+                $reply = $queryProcess.StandardOutput.ReadToEndAsync()
+                $diagnostics = $queryProcess.StandardError.ReadToEndAsync()
+                if (!$queryProcess.WaitForExit(20000)) {
+                    $queryProcess.Kill()
+                    $queryProcess.WaitForExit()
+                    throw 'The query did not return within 20 seconds.'
+                }
+                if ($queryProcess.ExitCode) { throw $diagnostics.Result }
+                $page = $reply.Result | ConvertFrom-Json
+                $counts.Add($page.results.Count)
+                if ($sample) { $watch.Elapsed.TotalMilliseconds }
+            } finally {
+                $queryProcess.Dispose()
+            }
+        }
+        $search = [ordered]@{
+            query = $Query
+            round_trip_ms = Get-Summary $durations
+            returned_counts = @($counts | Sort-Object -Unique)
+        }
+    }
     $null = Stop-Velocity $run
     $run = $null
 
@@ -262,6 +299,7 @@ try {
         }
         start_of_a_new_copy = [ordered]@{ window_visible_ms = Get-Summary $cold }
         idle = $idle
+        search = $search
         quit_ms = Get-Summary ($warm | ForEach-Object { $_.quit })
     }
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($output))

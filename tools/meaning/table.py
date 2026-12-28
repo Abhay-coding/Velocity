@@ -4,6 +4,7 @@
 """
 import struct
 import sys
+import zlib
 
 import numpy as np
 import torch
@@ -87,5 +88,6 @@ peak = np.abs(table).max(1)
 scale = np.clip(np.round(peak / peak.max() * 65535), 1, 65535).astype("<u2")
 rows = np.round(table / peak.clip(1e-9)[:, None] * 127).astype(np.int8)
 text = "\n".join(names[i] for i in keep).encode()
+raw = b"VMEAN001" + struct.pack("<III", len(keep), SIZE, len(text)) + text + scale[keep].tobytes() + rows[keep].tobytes()
 with open(output, "wb") as file:
-    file.write(b"VMEAN001" + struct.pack("<III", len(keep), SIZE, len(text)) + text + scale[keep].tobytes() + rows[keep].tobytes())
+    file.write(struct.pack("<I", len(raw)) + zlib.compress(raw, 6))
