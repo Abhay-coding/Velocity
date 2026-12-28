@@ -1,6 +1,5 @@
-//! Writes TAR files, compressed with Zstandard by the library that Windows brings.
+//! Writes TAR files compressed with Zstandard.
 use std::{
-    cell::RefCell,
     io::{self, BufWriter, Read, Write},
     path::PathBuf,
     rc::Rc,
@@ -14,7 +13,7 @@ use super::{ahead::{Ahead, Opened}, cores, volumes::Volumes, Effort, Expected, F
 use crate::{
     archives::{
         engines::spare_memory,
-        system_reader::{Packer, Stream},
+        disc::Disc,
         unpack::Switches,
     },
     file_jobs::Problem,
@@ -110,39 +109,31 @@ pub(super) fn write(plan: &Plan, recipe: &Recipe, switches: &Switches, output: &
         Effort::Balanced => (9, cores().min(3)),
         Effort::Smallest => (16, cores().min(8).min((spare_memory() / 2 / (100 << 20)) as usize).max(2)),
     };
-    let fault = Rc::new(RefCell::new(None));
-    let packer = Packer::new(output, level, threads, fault.clone())?;
+    let mut packer = zstd::stream::write::Encoder::new(output, level)?;
+    if threads > 1 {
+        packer.multithread(threads as u32)?;
+    }
     let mut output = Counted { inner: BufWriter::with_capacity(256 * 1024, packer), length: 0, crc: Default::default() };
     let mut expected = Expected::default();
-    let result = (|| -> io::Result<()> {
-        let filled = |source: &&Source| !source.folder && source.size > 0;
-        let ahead = Ahead::new(plan.sources.iter().filter(filled).map(|source| (source.path(), source.size)).collect());
-        let mut number = 0;
-        for source in &plan.sources {
-            if switches.halted() {
-                return Err(io::Error::other("Canceled"));
-            }
-            let opened = filled(&source).then(|| {
-                number += 1;
-                ahead.take(number - 1)
-            });
-            if add(&mut output, source, opened, switches, problems)? {
-                expected.entries += 1;
-                expected.files += u64::from(!source.folder);
-            }
+    let filled = |source: &&Source| !source.folder && source.size > 0;
+    let ahead = Ahead::new(plan.sources.iter().filter(filled).map(|source| (source.path(), source.size)).collect());
+    let mut number = 0;
+    for source in &plan.sources {
+        if switches.halted() {
+            return Err(io::Error::other("Canceled").into());
         }
-        output.write_all(&[0; 2 * BLOCK])?;
-        output.flush()
-    })();
-    if let Some(error) = fault.take() {
-        return Err(anyhow::Error::from(error));
+        let opened = filled(&source).then(|| {
+            number += 1;
+            ahead.take(number - 1)
+        });
+        if add(&mut output, source, opened, switches, problems)? {
+            expected.entries += 1;
+            expected.files += u64::from(!source.folder);
+        }
     }
-    result?;
+    output.write_all(&[0; 2 * BLOCK])?;
     expected.whole = Some((output.length, output.crc.finalize()));
     output.inner.into_inner().map_err(|error| error.into_error())?.finish()?;
-    if let Some(error) = fault.take() {
-        return Err(anyhow::Error::from(error));
-    }
     Ok(expected)
 }
 
@@ -205,7 +196,7 @@ impl<W: Write> Write for Unread<'_, W> {
 
 /// Length and checksum of the unpacked TAR.
 pub(super) fn whole(parts: &[PathBuf], switches: &Switches) -> Result<(u64, u32)> {
-    let mut stream = Stream::raw(parts)?;
+    let mut stream = zstd::stream::read::Decoder::new(Disc::open(parts, switches)?)?;
     let mut buffer = vec![0; 256 * 1024];
     let (mut length, mut crc) = (0, crc32fast::Hasher::new());
     loop {

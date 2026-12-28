@@ -1,13 +1,11 @@
 //! Windows brings a reader for many archive formats. It is loaded only when one of them is opened.
 use std::{
-    cell::RefCell,
     ffi::{c_char, c_void, CStr},
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr::{null, null_mut, NonNull},
-    rc::Rc,
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -160,7 +158,7 @@ impl Drop for Reader {
 }
 
 impl Reader {
-    fn open(parts: &[PathBuf], format: Option<Format>) -> Result<Self> {
+    fn open(parts: &[PathBuf], format: Format) -> Result<Self> {
         // Nobody can change the parts while these are open.
         let files = parts.iter().map(|part| file_jobs::source_file(part)).collect::<Result<Vec<_>>>()?;
         let api = Api::load()?;
@@ -172,9 +170,8 @@ impl Reader {
         unsafe {
             stream.check((stream.api.filters)(raw))?;
             match format {
-                None => stream.check((stream.api.raw)(raw))?,
-                Some(Format::Iso) => stream.check((stream.api.iso)(raw))?,
-                Some(Format::Cabinet) => stream.check((stream.api.cabinet)(raw))?,
+                Format::Iso => stream.check((stream.api.iso)(raw))?,
+                Format::Cabinet => stream.check((stream.api.cabinet)(raw))?,
                 _ => {
                     stream.check((stream.api.tar)(raw))?;
                     stream.check((stream.api.raw)(raw))?;
@@ -248,14 +245,7 @@ pub(super) struct Entry {
 
 impl Stream {
     pub(super) fn open(parts: &[PathBuf], format: Format) -> Result<Self> {
-        Reader::open(parts, Some(format)).map(Self)
-    }
-
-    /// Only takes the compression away, whatever is inside.
-    pub(super) fn raw(parts: &[PathBuf]) -> Result<Self> {
-        let mut reader = Reader::open(parts, None)?;
-        reader.next_row()?.context("The archive is empty")?;
-        Ok(Self(reader))
+        Reader::open(parts, format).map(Self)
     }
 
     fn format(&self) -> i32 {
@@ -323,134 +313,5 @@ impl Stream {
 impl Read for Stream {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         self.0.read(output)
-    }
-}
-
-type WriteFn = unsafe extern "C" fn(Ptr, Ptr, *const c_void, usize) -> isize;
-
-struct Target<'a> {
-    output: &'a mut dyn Write,
-    /// What went wrong with the output. The library only says that something did.
-    fault: Rc<RefCell<Option<io::Error>>>,
-}
-
-unsafe extern "C" fn pass_on(_: Ptr, target: Ptr, data: *const c_void, length: usize) -> isize {
-    // The packer owns the target and outlives every call.
-    let target = unsafe { &mut *target.cast::<Target>() };
-    let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
-    match target.output.write_all(data) {
-        Ok(()) => length as isize,
-        Err(error) => {
-            target.fault.borrow_mut().get_or_insert(error);
-            -1
-        }
-    }
-}
-
-/// Compresses anything with Zstandard. It gets data only, because names are not safe with this library.
-pub(super) struct Packer<'a> {
-    writer: Ptr,
-    free: ReaderFn,
-    close: ReaderFn,
-    fail: ReaderFn,
-    data: unsafe extern "C" fn(Ptr, *const c_void, usize) -> isize,
-    error: unsafe extern "C" fn(Ptr) -> *const c_char,
-    _target: Box<Target<'a>>,
-    _dll: Dll,
-}
-
-impl Drop for Packer<'_> {
-    fn drop(&mut self) {
-        unsafe {
-            (self.fail)(self.writer);
-            (self.free)(self.writer);
-        }
-    }
-}
-
-impl<'a> Packer<'a> {
-    pub(super) fn new(output: &'a mut dyn Write, level: u32, threads: usize, fault: Rc<RefCell<Option<io::Error>>>) -> Result<Self> {
-        let dll = Dll::load()?;
-        macro_rules! symbol {
-            ($name:ident as $kind:ty) => {
-                // Bound to the declaration in the C header of libarchive.
-                unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, $kind>(dll.find(concat!(stringify!($name), "\0"))?) }
-            };
-        }
-        let create = symbol!(archive_write_new as unsafe extern "C" fn() -> Ptr);
-        let format = symbol!(archive_write_set_format_raw as ReaderFn);
-        let filter = symbol!(archive_write_add_filter_zstd as ReaderFn);
-        let option = symbol!(archive_write_set_filter_option as unsafe extern "C" fn(Ptr, *const c_char, *const c_char, *const c_char) -> i32);
-        let last_block = symbol!(archive_write_set_bytes_in_last_block as unsafe extern "C" fn(Ptr, i32) -> i32);
-        let open = symbol!(archive_write_open as unsafe extern "C" fn(Ptr, Ptr, Option<ReaderFn>, WriteFn, Option<ReaderFn>) -> i32);
-        let header = symbol!(archive_write_header as unsafe extern "C" fn(Ptr, Ptr) -> i32);
-        let new_entry = symbol!(archive_entry_new as unsafe extern "C" fn() -> Ptr);
-        let free_entry = symbol!(archive_entry_free as unsafe extern "C" fn(Ptr));
-        let set_kind = symbol!(archive_entry_set_filetype as unsafe extern "C" fn(Ptr, u32));
-        let mut target = Box::new(Target { output, fault });
-        let place = std::ptr::from_mut(&mut *target).cast();
-        let packer = Self {
-            free: symbol!(archive_write_free as ReaderFn),
-            close: symbol!(archive_write_close as ReaderFn),
-            fail: symbol!(archive_write_fail as ReaderFn),
-            data: symbol!(archive_write_data as unsafe extern "C" fn(Ptr, *const c_void, usize) -> isize),
-            error: symbol!(archive_error_string as unsafe extern "C" fn(Ptr) -> *const c_char),
-            writer: unsafe { create() },
-            _target: target,
-            _dll: dll,
-        };
-        anyhow::ensure!(!packer.writer.is_null(), "Windows could not start the packer");
-        unsafe {
-            packer.check(format(packer.writer))?;
-            packer.check(filter(packer.writer)).context("This version of Windows cannot make TAR.ZST files. Choose ZIP or 7z")?;
-            for (name, value) in [(c"compression-level", level.to_string()), (c"threads", threads.to_string())] {
-                let value = std::ffi::CString::new(value)?;
-                // Older versions use one thread and know no such option.
-                let done = packer.check(option(packer.writer, null(), name.as_ptr(), value.as_ptr()));
-                if name == c"compression-level" {
-                    done?;
-                }
-            }
-            packer.check(last_block(packer.writer, 1))?;
-            packer.check(open(packer.writer, place, None, pass_on, None))?;
-            let entry = new_entry();
-            anyhow::ensure!(!entry.is_null(), "Windows could not start the packer");
-            set_kind(entry, 0o100000);
-            let started = packer.check(header(packer.writer, entry));
-            free_entry(entry);
-            started?;
-        }
-        Ok(packer)
-    }
-
-    fn check(&self, status: i32) -> Result<()> {
-        // A warning leaves everything usable.
-        if status >= -20 {
-            return Ok(());
-        }
-        let text = unsafe { (self.error)(self.writer) };
-        if text.is_null() {
-            bail!("The packer stopped");
-        }
-        bail!("{}", unsafe { CStr::from_ptr(text) }.to_string_lossy())
-    }
-
-    pub(super) fn finish(self) -> Result<()> {
-        self.check(unsafe { (self.close)(self.writer) })
-    }
-}
-
-impl Write for Packer<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let size = unsafe { (self.data)(self.writer, bytes.as_ptr().cast(), bytes.len()) };
-        if size < 0 {
-            self.check(size as i32).map_err(io::Error::other)?;
-            return Err(io::Error::other("The packer stopped"));
-        }
-        Ok(size as usize)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
