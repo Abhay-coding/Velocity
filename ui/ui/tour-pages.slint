@@ -189,12 +189,14 @@ export component LookPage inherits Rectangle {
 export component CleanPage inherits Rectangle {
     property <float> scale: Theme.text-scale;
     property <bool> still: Theme.reduce-motion || Theme.high-contrast;
-    property <bool> tight: root.height < 250px;
+    // What the squares may take when the three groups have 28px each. They get smaller first.
+    property <length> spare: root.height - 132px * scale - max(34px, 28px * scale) - 46px;
+    property <bool> tight: root.height < 250px || spare < 41px;
     property <float> shown: TourDesk.free;
     animate shown { duration: still ? 0ms : 1000ms; easing: ease-out; }
     property <length> top: (tight ? 24px : 48px) * scale;
     property <length> foot: tight ? 0px : max(34px, 28px * scale) + 16px;
-    property <length> square: tight ? 4px : 15px;
+    property <length> square: tight ? 4px : min(15px, (spare - 16px) / 5);
     property <length> gap: tight ? 2px : 4px;
     property <length> field: 5 * square + 4 * gap;
     property <length> line: min((tight ? 30px : 43px) * scale, (root.height - top - field - foot - (tight ? 12px : 30px)) / 3);

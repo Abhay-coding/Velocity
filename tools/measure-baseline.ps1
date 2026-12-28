@@ -178,7 +178,7 @@ try {
             if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
             [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
             # The question of a first start would cover the window.
-            [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`n")
+            [IO.File]::WriteAllText((Join-Path $stage 'appearance.toml'), "welcomed = true`ntoured = true`n")
             $env:VELOCITY_BASELINE = $fixture
             $env:VELOCITY_BASELINE_WORK = Join-Path $stage 'work'
             $env:VELOCITY_BASELINE_ROUNDS = "$Rounds"

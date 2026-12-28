@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme, WelcomeDesk};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme, TourDesk, WelcomeDesk};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -654,6 +654,74 @@ impl Tour<'_> {
         on_ui(self.ui, |_| crate::properties::window().unwrap().invoke_dismiss()).await
     }
 
+    /// Every page of the tour with its example, in each look and size.
+    async fn tour(&self) -> VelocityResult<()> {
+        on_ui(self.ui, |ui| ui.global::<SettingsDesk>().invoke_tour()).await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<TourDesk>().get_open()).await?, "The tour does not open")?;
+        for page in 0..6 {
+            sleep(Duration::from_millis(400)).await;
+            ensure(on_ui(self.ui, |ui| ui.global::<TourDesk>().get_page()).await? == page, "The keys do not turn the page")?;
+            // The examples play by themselves until somebody touches them.
+            sleep(Duration::from_millis(2600)).await;
+            self.shot(&format!("tour-{}", page + 1)).await?;
+            on_ui(self.ui, |ui| press(&ui, slint::platform::Key::RightArrow)).await?;
+        }
+        // Each example again, this time by hand.
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<TourDesk>();
+            desk.invoke_turn_to(2);
+            for group in 0..3 {
+                if !desk.get_ticked().row_data(group).unwrap_or_default() {
+                    desk.invoke_tick(group as i32);
+                }
+            }
+            desk.invoke_clean();
+        })
+        .await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<TourDesk>().get_freed() > 5.).await?, "Clean frees nothing")?;
+        self.shot("tour-cleaned").await?;
+        let sides = |ui: SearchBar| (ui.global::<TourDesk>().get_left().row_count(), ui.global::<TourDesk>().get_right().row_count());
+        on_ui(self.ui, |ui| ui.global::<TourDesk>().invoke_turn_to(4)).await?;
+        let before = on_ui(self.ui, sides).await?;
+        on_ui(self.ui, |ui| ui.global::<TourDesk>().invoke_move_file(0, 0)).await?;
+        ensure(on_ui(self.ui, sides).await? == (before.0 - 1, before.1 + 1), "The file does not move")?;
+        on_ui(self.ui, |ui| ui.global::<TourDesk>().invoke_undo()).await?;
+        ensure(on_ui(self.ui, sides).await? == before, "Undo does not bring the file back")?;
+        for scene in 0..6 {
+            on_ui(self.ui, move |ui| {
+                ui.global::<TourDesk>().invoke_turn_to(5);
+                ui.global::<TourDesk>().set_scene(scene);
+            })
+            .await?;
+            sleep(Duration::from_millis(1200)).await;
+            self.shot(&format!("tour-more-{}", scene + 1)).await?;
+        }
+        for (name, theme, size, width, height) in [("light", 1, 0, 1180., 760.), ("narrow", 2, 0, 560., 480.), ("large", 2, 3, 1180., 760.)] {
+            on_ui(self.ui, move |ui| {
+                let sheet = ui.global::<SettingsDesk>();
+                sheet.invoke_choose_theme(theme);
+                sheet.invoke_choose_text_size(size);
+                ui.window().set_size(LogicalSize::new(width, height));
+            })
+            .await?;
+            for page in 0..6 {
+                on_ui(self.ui, move |ui| ui.global::<TourDesk>().invoke_turn_to(page)).await?;
+                sleep(Duration::from_millis(1800)).await;
+                self.shot(&format!("tour-{}-{name}", page + 1)).await?;
+            }
+        }
+        on_ui(self.ui, |ui| {
+            let sheet = ui.global::<SettingsDesk>();
+            sheet.invoke_choose_theme(2);
+            sheet.invoke_choose_text_size(0);
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+            press(&ui, slint::platform::Key::Escape);
+        })
+        .await?;
+        sleep(Duration::from_millis(60)).await;
+        ensure(on_ui(self.ui, |ui| !ui.global::<TourDesk>().get_open() && !ui.global::<WelcomeDesk>().get_open()).await?, "Escape does not close the tour")
+    }
+
     /// The question on the first start. The answer changes nothing in a test.
     async fn welcome(&self) -> VelocityResult<()> {
         on_ui(self.ui, |ui| {
@@ -666,6 +734,16 @@ impl Tour<'_> {
         self.shot("welcome-light").await?;
         on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(560., 480.))).await?;
         self.shot("welcome-narrow").await?;
+        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(420., 360.))).await?;
+        self.shot("welcome-smallest").await?;
+        on_ui(self.ui, |ui| {
+            ui.window().set_size(LogicalSize::new(1180., 760.));
+            ui.global::<WelcomeDesk>().set_carried(true);
+        })
+        .await?;
+        sleep(Duration::from_millis(600)).await;
+        self.shot("welcome-carried").await?;
+        ensure(!on_ui(self.ui, |ui| ui.global::<WelcomeDesk>().get_done()).await?, "The picture answers the question")?;
         on_ui(self.ui, |ui| {
             ui.global::<SettingsDesk>().invoke_choose_theme(2);
             ui.window().set_size(LogicalSize::new(1180., 760.));
@@ -1936,6 +2014,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(hints);
     stage!(icons);
     stage!(toolbar);
+    stage!(tour);
     stage!(welcome);
     stage!(clean_up);
     stage!(panes);

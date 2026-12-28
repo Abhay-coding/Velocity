@@ -283,6 +283,46 @@ fn the_example_search_understands_typos_and_words() {
 }
 
 #[test]
+fn unfinished_words_do_not_empty_the_example() {
+    for whole in ["budgt", "sunst photos from last week", "invoice pdfs"] {
+        // From the third letter on, as short beginnings can be anything.
+        for end in 3..=whole.len() {
+            assert!(!names(&whole[..end]).is_empty(), "{}", &whole[..end]);
+        }
+    }
+    assert!(names("sunset zz").is_empty());
+}
+
+#[test]
+fn every_group_of_leftovers_has_room() {
+    for (width, height, size) in [(560, 480, 0), (560, 480, 3), (420, 480, 0), (420, 360, 0), (760, 420, 0), (1180, 760, 3)] {
+        alone(|| {
+            let room = Room::calm(width, height);
+            room.ui.global::<SettingsDesk>().invoke_choose_text_size(size);
+            show(&room.ui, false);
+            room.desk().invoke_turn_to(2);
+            room.turn();
+            // Along a line through the groups, 4px apart.
+            let mut heights = [0; 3];
+            let x = if width >= 784 { width as f32 / 2. + 60. } else { width as f32 / 2. };
+            // Below the steps at the top, which would turn the page.
+            for y in (if height > 500 { 120 } else { 60 }..height).step_by(4) {
+                let before = all(room.desk().get_ticked());
+                let position = LogicalPosition::new(x, y as f32);
+                room.window.dispatch_event(WindowEvent::PointerMoved { position });
+                room.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                room.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                let after = all(room.desk().get_ticked());
+                for group in 0..3 {
+                    heights[group] += 4 * usize::from(before[group] != after[group]);
+                }
+            }
+            assert!(heights.iter().all(|height| *height >= if size == 3 { 24 } else { 16 }), "{width} x {height}, text {size}: {heights:?}");
+        });
+    }
+}
+
+#[test]
 fn odd_text_does_no_harm() {
     for text in ["", "   ", "é", "🏖🏖🏖🏖", "İstanbul", "sunset\u{301}", "\0\t", &"a".repeat(5000), &"sunset ".repeat(900)] {
         for hit in find(text).hits {

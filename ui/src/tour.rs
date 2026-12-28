@@ -98,9 +98,24 @@ fn place_of(word: &[char], name: &[char], typo: bool) -> Option<(usize, usize)> 
     None
 }
 
+/// The beginning of a word that means a filter, as it is while somebody types.
+fn unfinished(word: &str) -> bool {
+    KINDS.iter().flat_map(|filter| filter.words).chain(&["from", "last", "week"]).any(|known| known.starts_with(word))
+}
+
+/// While the last word is not finished, the files for the words before it stay.
 fn find(text: &str) -> Found {
     let text: String = text.chars().take(200).collect();
-    let (filters, words) = read(&text);
+    let (filters, mut words) = read(&text);
+    let mut hits = matching(&filters, &words);
+    while hits.is_empty() && words.len() > 1 && words.last().is_some_and(|word| unfinished(word)) {
+        words.pop();
+        hits = matching(&filters, &words);
+    }
+    Found { hits, filters: filters.iter().map(|(filter, _)| filter.label).collect() }
+}
+
+fn matching(filters: &[(&Filter, Vec<usize>)], words: &[String]) -> Vec<TourHit> {
     let words: Vec<Vec<char>> = words.iter().map(|word| word.chars().collect()).collect();
     let search = |typo: bool| -> Vec<TourHit> {
         FILES
@@ -122,11 +137,8 @@ fn find(text: &str) -> Found {
             })
             .collect()
     };
-    let mut hits = search(false);
-    if hits.is_empty() {
-        hits = search(true);
-    }
-    Found { hits, filters: filters.iter().map(|(filter, _)| filter.label).collect() }
+    let hits = search(false);
+    if hits.is_empty() { search(true) } else { hits }
 }
 
 fn without_filter(text: &str, index: usize) -> String {
