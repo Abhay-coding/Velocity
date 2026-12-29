@@ -118,6 +118,11 @@ try {
         $launch.RedirectStandardError = $true
         $launch.EnvironmentVariables['VELOCITY_CONTROLS_ACCEPTANCE'] = $stage
         $launch.EnvironmentVariables['VELOCITY_FIXTURE_SID'] = $identity.User.Value
+        # The stand-in for the Recycle Bin is in the temporary folder and has to be on the same drive as the files.
+        $temporary = Join-Path $stage 'temp'
+        $null = [IO.Directory]::CreateDirectory($temporary)
+        $launch.EnvironmentVariables['TEMP'] = $temporary
+        $launch.EnvironmentVariables['TMP'] = $temporary
         if ($PhysicalHotkey) { $launch.EnvironmentVariables['VELOCITY_CONTROLS_PHYSICAL_HOTKEY'] = '1' }
         if ($Accessibility) {
             $launch.EnvironmentVariables['VELOCITY_ACCESSIBILITY_ACCEPTANCE'] = '1'

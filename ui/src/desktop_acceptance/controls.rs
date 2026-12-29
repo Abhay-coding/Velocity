@@ -52,6 +52,8 @@ mod workspace_browsing;
 mod command_palette;
 #[path = "folder_views.rs"]
 pub(super) mod folder_views;
+#[path = "recycle_shot.rs"]
+mod recycle_shot;
 #[path = "archive_browsing.rs"]
 mod archive_browsing;
 #[path = "file_operations.rs"]
@@ -186,7 +188,8 @@ pub(crate) fn start_controls(
                 ui_wait(&search, "a ready indexed folder for workspace views", |ui| {
                     ui.get_coverage().contains("Folder index") && ui.get_coverage().contains("ready")
                 }).await?;
-                folder_views::verify(&search, &workspace, &stage).await
+                folder_views::verify(&search, &workspace, &stage).await?;
+                recycle_shot::verify(&search, &workspace, &stage).await
             }.await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result
