@@ -1,0 +1,214 @@
+import { Button, EntryIcon, Glyph, Hint, Theme } from "theme.slint";
+import { FileDesk } from "files.slint";
+import { FileIcon } from "file-menu.slint";
+import { ShelfRow } from "shelf.slint";
+
+component Slab inherits Path {
+    in property <float> top-left;
+    in property <float> top-right;
+    in property <float> bottom-right;
+    in property <float> bottom-left;
+    viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+    accessible-role: none;
+    MoveTo { x: top-left; y: 0; }
+    LineTo { x: top-right; y: 0; }
+    LineTo { x: bottom-right; y: root.height / 1px; }
+    LineTo { x: bottom-left; y: root.height / 1px; }
+    Close {}
+}
+
+// The inside of the drawer seen from above. The back is narrower than the front.
+component Cavity inherits Rectangle {
+    in property <bool> lit;
+    property <float> wide: self.width / 1px;
+    property <bool> plain: Theme.high-contrast;
+    clip: true;
+    Slab {
+        width: 100%; height: 100%; top-left: 37; top-right: wide - 37; bottom-right: wide - 15; bottom-left: 15;
+        fill: lit ? Theme.selection : plain ? Theme.canvas : Theme.dark ? #00000070 : #1a1a3012;
+        animate fill { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
+    }
+    Slab { width: 100%; height: 100%; top-left: 30; top-right: 37; bottom-right: 15; bottom-left: 8; fill: plain ? Theme.line : Theme.dark ? #000000c8 : #1a1a3038; }
+    Slab { width: 100%; height: 100%; top-left: wide - 37; top-right: wide - 30; bottom-right: wide - 8; bottom-left: wide - 15; fill: plain ? Theme.line : Theme.dark ? #000000c8 : #1a1a3038; }
+    // The cabinet shades the back.
+    if !plain: Rectangle {
+        x: 30px; y: 0px; width: parent.width - 60px; height: 16px;
+        background: Theme.dark ? @linear-gradient(180deg, #000000b0, #00000000) : @linear-gradient(180deg, #1a1a3030, #1a1a3000);
+    }
+    Path {
+        width: 100%; height: 100%; viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+        stroke: lit ? Theme.accent : Theme.line; stroke-width: 1px; fill: transparent;
+        MoveTo { x: 8; y: root.height / 1px; }
+        LineTo { x: 30; y: 0.5; }
+        LineTo { x: wide - 30; y: 0.5; }
+        LineTo { x: wide - 8; y: root.height / 1px; }
+    }
+}
+
+// A file standing in the drawer. The front hides its lower half.
+component Card inherits Rectangle {
+    in property <ShelfRow> item;
+    // The floor below it is highlighted.
+    in property <bool> lit;
+    callback remove();
+    callback reveal();
+    property <float> scale: Theme.text-scale;
+    property <bool> here;
+    property <float> risen: here || Theme.reduce-motion ? 1 : 0;
+    Timer { interval: 1ms; running: !here; triggered => { here = true; } }
+    animate risen { duration: Theme.reduce-motion ? 0ms : 220ms; easing: ease-out; }
+    opacity: risen;
+    accessible-role: list-item; accessible-label: item.name + (item.unresolved ? ", missing" : "");
+    accessible-description: item.location;
+    Text {
+        y: 0px; width: parent.width; height: 16px * scale; text: item.label; font-size: 11px * scale;
+        color: lit && Theme.high-contrast ? Theme.selection-ink : item.unresolved ? Theme.muted : Theme.ink; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    Rectangle {
+        property <length> lift: touch.has-hover || keys.has-focus ? 5px : 0px;
+        animate lift { duration: Theme.reduce-motion ? 0ms : 120ms; easing: ease-out; }
+        width: 60px * scale; height: self.width; x: (parent.width - self.width) / 2;
+        y: 22px * scale - lift + (1 - risen) * 42px * scale;
+        border-radius: 7px; border-width: keys.has-focus ? 2px : 1px; border-color: keys.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
+        drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+        if item.picture.width > 0: Image {
+            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+            source: item.picture; image-fit: contain; vertical-alignment: top; opacity: item.unresolved ? 0.45 : 1;
+        }
+        if item.picture.width == 0: EntryIcon {
+            width: 34px * scale; height: self.width; x: (parent.width - self.width) / 2; y: 7px * scale;
+            folder: item.folder; category: item.category; opacity: item.unresolved ? 0.45 : 1;
+        }
+        if item.unresolved: Rectangle {
+            y: 17px * scale; width: missing.preferred-width + 10px; height: missing.preferred-height + 2px;
+            border-radius: 4px; background: Theme.chrome;
+            missing := Text { text: "Missing"; color: Theme.danger; font-size: 10px * scale; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        keys := FocusScope {
+            width: 0px; height: 0px;
+            accessible-role: button; accessible-label: "Show " + item.name + " in its folder";
+            accessible-action-default => { if !item.unresolved { reveal(); } }
+            key-pressed(event) => {
+                if event.text == Key.Delete { remove(); return accept; }
+                if (event.text == Key.Return || event.text == Key.Space) && !item.unresolved { reveal(); return accept; }
+                return reject;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: item.unresolved ? default : pointer;
+            clicked => { if !item.unresolved { reveal(); } }
+            changed has-hover => {
+                if self.has-hover {
+                    Hint.x = self.absolute-position.x; Hint.y = self.absolute-position.y - 28px * scale;
+                    Hint.width = self.width; Hint.height = 0px; Hint.key = ""; Hint.text = item.location;
+                } else if Hint.text == item.location { Hint.text = ""; }
+            }
+        }
+        Rectangle {
+            x: parent.width - self.width + 8px; y: -4px; width: 20px; height: 20px; border-radius: 10px;
+            background: cross.has-hover ? Theme.hover : Theme.chrome; border-width: 1px; border-color: cross.has-hover ? Theme.accent : Theme.line;
+            accessible-role: button; accessible-label: "Remove " + item.name + " from Shelf";
+            accessible-action-default => { remove(); }
+            Glyph { x: 4px; y: 4px; width: 12px; height: 12px; commands: FileIcon.path("close"); tint: Theme.ink; }
+            cross := TouchArea { mouse-cursor: pointer; clicked => { remove(); } }
+        }
+    }
+}
+
+// The Shelf. It rises when a drag can use it, and stays open while it is in use.
+export component Drawer inherits Rectangle {
+    in property <bool> destination;
+    in property <bool> can-add;
+    property <int> count: FileDesk.shelf-rows.length;
+    property <bool> invited: FileDesk.dropping && FileDesk.shelf-invites;
+    property <bool> shown: FileDesk.shelf-open || invited;
+    property <bool> over: FileDesk.dropping && FileDesk.drop-kind == 5 && FileDesk.drop-ok;
+    // An empty drawer shows only its handle during a drag.
+    property <bool> slim;
+    property <float> scale: Theme.text-scale;
+    property <length> inside: (count == 0 ? 46px : 64px) * scale;
+    property <length> front: (slim ? 24px : 48px) * scale;
+    animate inside, front { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
+    // How far it is out. The height follows at once, or it would trail behind the parts that move by themselves.
+    property <float> reveal: shown ? 1 : 0;
+    animate reveal { duration: Theme.reduce-motion ? 0ms : shown ? 180ms : 120ms; easing: ease-out; }
+    height: (inside + front) * reveal;
+    visible: self.height > 0px;
+    clip: true;
+    accessible-role: groupbox; accessible-label: "Shelf";
+    // What it looks like does not change while it slides away.
+    function shape() { if shown { slim = count == 0 && !FileDesk.shelf-open; } }
+    changed shown => { shape(); }
+    changed count => { shape(); if count > cards { strip.content-x = min(0px, strip.width - strip.content-width); } cards = count; }
+    property <int> cards;
+    property <bool> open: FileDesk.shelf-open;
+    changed open => { shape(); }
+
+    wheel := TouchArea {
+        y: 0px; width: parent.width; height: root.inside;
+        scroll-event(event) => {
+            let step = abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : event.delta-y;
+            strip.content-x = clamp(strip.content-x + step, min(0px, strip.width - strip.content-width), 0px);
+            return accept;
+        }
+        Cavity { width: 100%; height: 100%; lit: root.over; }
+        Text {
+            x: 45px; width: parent.width - 90px; height: parent.height; opacity: count == 0 ? 1 : 0;
+            animate opacity { duration: Theme.reduce-motion ? 0ms : 120ms; }
+            text: FileDesk.dropping ? "Drop files here to gather them from several folders" : "Drag files here, or use Add selection. The originals stay where they are.";
+            color: root.over ? Theme.selection-ink : Theme.muted; font-size: 12px * scale; font-weight: 500;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        strip := Flickable {
+            x: 38px; y: 0px; width: parent.width - 76px; height: parent.height;
+            content-width: max(self.width, count * 104px * scale); content-height: self.height;
+            for item[index] in FileDesk.shelf-rows: Card {
+                x: index * 104px * scale + 4px; y: 8px * scale; width: 96px * scale; height: 84px * scale;
+                animate x { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+                item: item; lit: root.over;
+                remove => { FileDesk.shelf-action(2, index); }
+                reveal => { FileDesk.shelf-action(6, index); }
+            }
+        }
+        if strip.content-x < -1px: Rectangle {
+            x: 38px; y: 1px; width: 24px; height: parent.height - 1px;
+            background: Theme.dark ? @linear-gradient(90deg, #000000b0, #00000000) : @linear-gradient(90deg, #1a1a3030, #1a1a3000);
+        }
+        if strip.content-x + strip.content-width > strip.width + 1px: Rectangle {
+            x: parent.width - 62px; y: 1px; width: 24px; height: parent.height - 1px;
+            background: Theme.dark ? @linear-gradient(270deg, #000000b0, #00000000) : @linear-gradient(270deg, #1a1a3030, #1a1a3000);
+        }
+    }
+    Rectangle {
+        y: root.inside; width: parent.width; height: root.front;
+        border-radius: 7px; border-width: 1px; border-color: root.over ? Theme.accent : Theme.line; background: Theme.chrome;
+        drop-shadow-blur: 8px; drop-shadow-offset-y: -1px; drop-shadow-color: Theme.shadow;
+        handle := TouchArea {
+            y: 0px; height: root.slim ? parent.height : 13px; mouse-cursor: pointer;
+            clicked => { FileDesk.shelf-open = false; }
+            Rectangle { y: root.slim ? (parent.height - 5px) / 2 : 5px; width: 52px; height: 5px; border-radius: 2.5px; background: handle.has-hover ? Theme.action-hover : Theme.accent; }
+        }
+        if !root.slim: HorizontalLayout {
+            x: 10px; y: 12px; width: parent.width - 16px; height: parent.height - 16px; spacing: 5px;
+            VerticalLayout { alignment: center; Glyph { commands: "M 2 3 H 14 V 13 H 2 Z M 2 8 H 14 M 6.4 5.5 H 9.6 M 6.4 10.5 H 9.6"; tint: Theme.accent; } }
+            Text { text: "Shelf"; color: Theme.ink; font-size: 13px * scale; font-weight: 600; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: max(20px * scale, tally.preferred-width + 10px); height: 18px * scale; border-radius: self.height / 2; background: Theme.accent;
+                    tally := Text { text: count; color: Theme.action-ink; font-size: 11px * scale; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            Text { text: FileDesk.shelf-message; color: Theme.muted; font-size: 12px * scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-live-region: polite; }
+            if root.width > 500px: Button { text: "Add selection"; compact: true; quiet: true; enabled: can-add; clicked => { FileDesk.shelf-action(1, 0); } }
+            Button { text: "Copy here"; compact: true; enabled: destination && count > 0; clicked => { FileDesk.shelf-action(3, 0); } }
+            Button { text: "Move here"; compact: true; enabled: destination && count > 0; clicked => { FileDesk.shelf-action(4, 0); } }
+            Button { text: "Take everything off the Shelf"; hide-caption: true; compact: true; quiet: true; enabled: count > 0; glyph: "M 2 4 H 10 M 2 8 H 7 M 2 12 H 7 M 10 9 L 14 13 M 14 9 L 10 13"; clicked => { FileDesk.shelf-action(7, 0); } }
+            Button { text: "Open window"; accessible-name: "Open the Shelf in its own window"; hide-caption: true; compact: true; quiet: true; glyph: FileIcon.path("open"); clicked => { FileDesk.shelf-action(5, 0); } }
+            Button { text: "Close Shelf"; hide-caption: true; compact: true; quiet: true; glyph: FileIcon.path("close"); clicked => { FileDesk.shelf-open = false; } }
+        }
+    }
+    if FileDesk.dropping: TouchArea {
+        pointer-event(event) => { if event.kind == PointerEventKind.move && root.shown { FileDesk.drop-at(5, 0, 0); } }
+    }
+}

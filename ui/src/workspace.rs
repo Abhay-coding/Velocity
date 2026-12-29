@@ -32,6 +32,7 @@ use crate::{
 mod archive;
 mod batch_dialog;
 mod cascade;
+pub(crate) use thumbnails::card_picture;
 pub(crate) mod decorations;
 mod box_select;
 mod clipboard;

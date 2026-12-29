@@ -1,7 +1,8 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Button, Theme, VelocityWindow } from "theme.slint";
 
-export struct ShelfRow { name: string, location: string, tag: int, unresolved: bool }
+// label is the name cut in the middle, so its end can be read on a card.
+export struct ShelfRow { name: string, label: string, location: string, tag: int, unresolved: bool, folder: bool, category: string, picture: image }
 
 export component ShelfWindow inherits VelocityWindow {
     title: "Velocity Shelf";

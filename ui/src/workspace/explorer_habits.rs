@@ -1526,3 +1526,305 @@ fn search_results(folder: &Path, names: &[&str]) -> Arc<Mutex<crate::SearchState
     state.total = Some(names.len());
     Arc::new(Mutex::new(state))
 }
+
+/// Saves what the window shows when DRAWER_SHOTS names a folder, and returns it.
+fn picture(desk: &Desk, name: &str) -> Vec<slint::Rgb8Pixel> {
+    slint::platform::update_timers_and_animations();
+    let mut pixels = vec![slint::Rgb8Pixel::default(); 1200 * 760];
+    desk.window.request_redraw();
+    desk.window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, 1200);
+    });
+    if let Some(folder) = std::env::var_os("DRAWER_SHOTS").map(std::path::PathBuf::from) {
+        fs::create_dir_all(&folder).unwrap();
+        let bytes: Vec<u8> = pixels.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+        image::save_buffer(folder.join(format!("{name}.png")), &bytes, 1200, 760, image::ColorType::Rgb8).unwrap();
+    }
+    pixels
+}
+
+/// Gives the first window its own screen, so another one never draws over it. The clock can be stopped,
+/// so that motion does not depend on how fast this computer draws.
+struct Apart(Headless, std::cell::Cell<bool>, Rc<std::cell::Cell<Option<Duration>>>);
+
+impl Platform for Apart {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        if self.1.replace(true) { Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer)) } else { self.0.create_window_adapter() }
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.2.get().unwrap_or_else(|| self.0.duration_since_start())
+    }
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        self.0.new_event_loop_proxy()
+    }
+}
+
+#[test]
+fn the_drawer_and_the_folder_lists_follow_a_drag() {
+    // Slint gives the event loop to one test of a process, so this one gets a process of its own.
+    const ALONE: &str = "VELOCITY_TEST_DRAWER_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "workspace::explorer_habits::the_drawer_and_the_folder_lists_follow_a_drag";
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).env(ALONE, "1").output().unwrap();
+        let told = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    use super::cascade::{Cascade, Hit};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("Home");
+    let photos = home.join("Adventures/2026/Iceland/Photos");
+    for folder in ["Adventures/2024", "Adventures/2025", "Adventures/2026/Iceland/Flights", "Adventures/2026/Iceland/Maps", "Adventures/2026/Japan", "Adventures/2026/Peru", "Cats", "Holidays", "Sweets", "Vinyl"] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    fs::create_dir(&photos).unwrap();
+    for name in ["geyser.jpg", "glacier.jpg", "waterfall.jpg"] {
+        fs::write(photos.join(name), "x").unwrap();
+    }
+    let paint = |name: &str, tone: [u8; 3]| {
+        image::RgbImage::from_fn(300, 400, |x, y| image::Rgb([tone[0], tone[1].saturating_add((y / 3) as u8), tone[2].saturating_add((x / 4) as u8)])).save(home.join(name)).unwrap();
+    };
+    paint("whale.png", [20, 60, 120]);
+    paint("aurora.png", [30, 120, 60]);
+    paint("volcano with a long name.png", [200, 40, 20]);
+    fs::write(home.join("list.txt"), "Bread").unwrap();
+    fs::write(home.join("backup.zip"), "x").unwrap();
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let tasks = Arc::default();
+    let clock = Rc::new(std::cell::Cell::new(None));
+    let begun = Instant::now();
+    let headless = Headless { window: window.clone(), started: Instant::now(), tasks: Arc::clone(&tasks) };
+    slint::platform::set_platform(Box::new(Apart(headless, Default::default(), Rc::clone(&clock)))).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ui = WorkspaceWindow::new().unwrap();
+    ui.window().set_size(PhysicalSize::new(1200, 760));
+    crate::shelf::initialize(runtime.handle().clone(), None).unwrap();
+    let native = Arc::new(velocity_native::FolderProvider::new(vec![], &[]).unwrap());
+    let browser = Browser::new(&ui, runtime.handle().clone(), native, None, Commands::new(None), (false, 4));
+    browser.wire_commands(&ui);
+    window.set_size(PhysicalSize::new(1200, 760));
+    ui.show().unwrap();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    assert!(browser.open_tab(&ui, home.clone(), true));
+    ui.invoke_begin_browsing();
+    let desk = Desk { ui, window, tasks };
+    desk.open(&home);
+    desk.ui.invoke_change_view(0, 1);
+    desk.until("the grid", |ui| !ui.get_first().loading && ui.get_first().view.mode == 1);
+    let files = desk.ui.global::<crate::FileDesk>();
+    let rest = |time: u64| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(time) {
+            std::thread::sleep(Duration::from_millis(5));
+            desk.turn();
+        }
+    };
+    rest(500);
+    picture(&desk, "0-home");
+
+    // The drag starts and the empty drawer rises.
+    files.set_drop_count(1);
+    files.set_shelf_invites(true);
+    files.set_dropping(true);
+    rest(60);
+    picture(&desk, "1-drawer-rises");
+    rest(300);
+    picture(&desk, "2-drawer-empty");
+
+    // Rest on Adventures.
+    let mut at = LogicalPosition::new(300., 260.);
+    'found: for y in (150..500).step_by(10) {
+        for x in (230..1100).step_by(20) {
+            at = LogicalPosition::new(x as f32, y as f32);
+            desk.window.dispatch_event(WindowEvent::PointerMoved { position: at });
+            if files.get_drop_kind() == 1 && desk.names()[files.get_drop_index() as usize] == "Adventures" {
+                break 'found;
+            }
+        }
+    }
+    assert_eq!(files.get_drop_kind(), 1);
+    let tile = (files.get_drop_x(), files.get_drop_top(), files.get_drop_width(), files.get_drop_height());
+    assert!(tile.2 > 60. && at.x >= tile.0 && at.x < tile.0 + tile.2, "{tile:?} {at:?}");
+    files.set_drop_ok(true);
+    files.set_cascade_slot(0);
+    files.set_cascade_index(files.get_drop_index());
+    let shared = Arc::new(Mutex::new(Cascade::default()));
+    Cascade::root(&shared, &desk.ui, at, Some(tile), Some(home.join("Adventures")), runtime.handle());
+    let panel = |depth: usize| files.get_cascade_panels().row_data(depth);
+    let listed = |depth: usize, name: &str| {
+        desk.until("the next list", |_| panel(depth).is_some_and(|panel| panel.rows.iter().any(|row| row.name == name)));
+    };
+    listed(0, "2026");
+    let first = panel(0).unwrap();
+    assert!((first.x - (tile.0 + tile.2 + 8.)).abs() < 0.5, "It opens beside the folder");
+    rest(300);
+    let drawn = picture(&desk, "3-first-list");
+    // It is drawn where it answers. The lists once were a sidebar and a header away from that.
+    let pixel = |x: f32, y: f32| { let pixel = drawn[y.round() as usize * 1200 + x.round() as usize]; [pixel.r, pixel.g, pixel.b] };
+    let (inside, middle) = (pixel(first.x + 3., first.y + 40.), first.y + 40.);
+    assert_eq!(inside, [0x19, 0x1b, 0x22]);
+    assert_eq!(pixel(first.x + first.width - 3., middle), inside);
+    assert_ne!(pixel(first.x - 3., middle), inside);
+    assert_ne!(pixel(first.x + first.width + 3., middle), inside);
+
+    // Down four levels without letting go. Every list starts at the row that opened it.
+    let over = |depth: usize, name: &str| {
+        let panel = panel(depth).unwrap();
+        let row = panel.rows.iter().position(|row| row.name == name).unwrap();
+        (LogicalPosition::new(panel.x + 60., panel.y + 4. + row as f32 * 26. + 13.), panel.y + row as f32 * 26.)
+    };
+    for (depth, name, inner) in [(0, "2026", "Iceland"), (1, "Iceland", "Photos"), (2, "Photos", "geyser.jpg")] {
+        let (at, top) = over(depth, name);
+        let Hit::Folder(target, _) = Cascade::hit(&shared, &desk.ui, at, false, runtime.handle()) else { panic!("{name}") };
+        assert_eq!(target.file_name().unwrap(), name);
+        Cascade::land(&shared, &desk.ui, Some("whale.png".into()));
+        listed(depth + 1, inner);
+        assert_eq!(panel(depth + 1).unwrap().y, top);
+        assert!(panel(depth).unwrap().rows.iter().any(|row| row.name == name && row.lit));
+        assert_eq!(files.get_cascade_panels().row_count(), depth + 2);
+    }
+    let (over_file, _) = over(3, "waterfall.jpg");
+    assert!(matches!(Cascade::hit(&shared, &desk.ui, over_file, false, runtime.handle()), Hit::Folder(target, _) if target == photos));
+    Cascade::land(&shared, &desk.ui, Some("whale.png".into()));
+    let names: Vec<_> = panel(3).unwrap().rows.iter().map(|row| row.name.to_string()).collect();
+    assert_eq!(names, ["geyser.jpg", "glacier.jpg", "waterfall.jpg", "whale.png"]);
+    assert!(panel(3).unwrap().target);
+    rest(300);
+    picture(&desk, "4-four-levels");
+    let theme = desk.ui.global::<crate::Theme>();
+    theme.set_dark(false);
+    rest(150);
+    picture(&desk, "4-light");
+    theme.set_dark(true);
+    theme.set_high_contrast(true);
+    rest(150);
+    picture(&desk, "4-contrast");
+    theme.set_high_contrast(false);
+    let below = LogicalPosition::new(over_file.x, over_file.y + 26.);
+    assert!(matches!(Cascade::hit(&shared, &desk.ui, below, true, runtime.handle()), Hit::Folder(target, _) if target == photos), "The new row takes the drop too");
+    super::cascade::leave(&desk.ui, 0);
+    assert_eq!((files.get_cascade_panels().row_count(), files.get_cascade_leaving().row_count()), (0, 4));
+    rest(50);
+    picture(&desk, "5-lists-fade");
+    desk.until("the faded lists to go", |_| files.get_cascade_leaving().row_count() == 0);
+
+    // Dropped into the drawer: the cards rise and the drawer stays.
+    files.set_drop_kind(5);
+    rest(200);
+    picture(&desk, "6-drawer-lit");
+    files.set_dropping(false);
+    files.set_shelf_invites(false);
+    files.set_drop_kind(0);
+    let kept = ["whale.png", "aurora.png", "volcano with a long name.png", "list.txt", "backup.zip", "Cats"];
+    crate::shelf::add(kept.map(|name| home.join(name)).to_vec(), None);
+    files.set_shelf_open(true);
+    let rows = || files.get_shelf_rows();
+    let started = Instant::now();
+    while rows().row_count() < 6 {
+        assert!(started.elapsed() < Duration::from_secs(8), "The cards never came");
+        slint::platform::update_timers_and_animations();
+        std::mem::take(&mut *desk.tasks.lock().unwrap()).into_iter().for_each(|task| task());
+    }
+    // Every frame of their way up, where nothing but the cards and their names moves.
+    let cards = |pixels: &[slint::Rgb8Pixel]| pixels[612 * 1200..670 * 1200].to_vec();
+    let stopped = begun.elapsed();
+    let mut frames = Vec::new();
+    for step in 0..20 {
+        clock.set(Some(stopped + Duration::from_millis(step * 20)));
+        frames.push(cards(&picture(&desk, &format!("7-cards-{step:02}"))));
+    }
+    clock.set(None);
+    assert!(frames[15..].windows(2).all(|pair| pair[0] == pair[1]), "The cards come to rest");
+    frames.dedup();
+    assert!(frames.len() > 8, "The cards rise in {} steps", frames.len());
+    desk.until("their pictures", |_| rows().iter().filter(|row| row.picture.size().width > 0).count() >= 3);
+    rest(400);
+    picture(&desk, "8-drawer-full");
+
+    // One card leaves and the others keep their pictures.
+    files.invoke_shelf_action(2, 1);
+    desk.until("one less", |_| rows().row_count() == 5);
+    assert!(rows().iter().all(|row| row.name != "aurora.png"));
+    assert!(rows().row_data(0).unwrap().picture.size().width > 0);
+    picture(&desk, "9-gap-closes");
+    rest(250);
+    files.invoke_shelf_action(7, 0);
+    assert!(!files.get_shelf_open());
+    assert_eq!(rows().row_count(), 5, "The cards leave with the drawer");
+    desk.until("the empty shelf", |_| rows().row_count() == 0);
+    rest(200);
+    picture(&desk, "10-put-away");
+    assert!(home.join("whale.png").exists(), "The files were never touched");
+
+    // Without motion the lists are there at once and nothing lingers.
+    desk.ui.global::<crate::Theme>().set_windows_reduce_motion(true);
+    files.set_dropping(true);
+    let calm = Arc::new(Mutex::new(Cascade::default()));
+    Cascade::root(&calm, &desk.ui, at, Some(tile), Some(home.join("Adventures")), runtime.handle());
+    listed(0, "2026");
+    super::cascade::leave(&desk.ui, 0);
+    assert_eq!(files.get_cascade_leaving().row_count(), 0);
+    files.set_dropping(false);
+
+    // More cards than fit. The newest is in view, and the wheel goes back to the first.
+    let more: Vec<_> = (1..=14).map(|at| home.join(format!("page {at:02}.txt"))).collect();
+    more.iter().for_each(|path| fs::write(path, "x").unwrap());
+    crate::shelf::add(more, None);
+    files.set_shelf_open(true);
+    desk.until("many cards", |_| rows().row_count() == 14);
+    rest(300);
+    let ending = picture(&desk, "11-newest-in-view");
+    let over_cards = LogicalPosition::new(600., 650.);
+    for _ in 0..20 {
+        desk.window.dispatch_event(WindowEvent::PointerScrolled { position: over_cards, delta_x: 0., delta_y: 120. });
+    }
+    rest(100);
+    assert!(cards(&picture(&desk, "12-first-in-view")) != cards(&ending), "The wheel moves the cards");
+
+    let click = |x: f32, y: f32| {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        desk.window.dispatch_event(WindowEvent::PointerMoved { position });
+        desk.window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        desk.window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        desk.turn();
+    };
+    click(360., 644.);
+    desk.until("the first card gone", |_| rows().row_count() == 13);
+    assert_eq!(rows().row_data(0).unwrap().name, "page 02.txt");
+    // The same with the keyboard: Tab reaches the card, which shows it, and Delete takes it off.
+    let accent = desk.ui.global::<crate::Theme>().get_accent().to_argb_u8();
+    let marked = |pixels: &[slint::Rgb8Pixel]| {
+        let pixel = pixels[662 * 1200 + 303];
+        [pixel.r, pixel.g, pixel.b] == [accent.red, accent.green, accent.blue]
+    };
+    let reached = (0..80).any(|_| {
+        desk.press(&[], Key::Tab);
+        marked(&picture(&desk, "13-card-focused"))
+    });
+    assert!(reached, "Tab never reached a card");
+    desk.press(&[], Key::Delete);
+    desk.until("the next card gone", |_| rows().row_count() == 12);
+    assert_eq!(rows().row_data(0).unwrap().name, "page 03.txt");
+    assert!(home.join("page 01.txt").exists() && home.join("page 02.txt").exists());
+
+    theme.set_dark(false);
+    picture(&desk, "14-light");
+    theme.set_dark(true);
+    theme.set_high_contrast(true);
+    picture(&desk, "15-contrast");
+    theme.set_high_contrast(false);
+    theme.set_windows_text_scale(1.5);
+    rest(100);
+    picture(&desk, "16-large-text");
+    theme.set_windows_text_scale(1.);
+    desk.window.set_size(PhysicalSize::new(560, 760));
+    rest(100);
+    picture(&desk, "17-narrow");
+    desk.window.set_size(PhysicalSize::new(1200, 760));
+    rest(100);
+    // The handle closes the drawer and keeps what is in it.
+    click(716., 679.);
+    assert!(!files.get_shelf_open());
+    assert_eq!(rows().row_count(), 12);
+}

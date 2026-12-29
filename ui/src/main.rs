@@ -47,6 +47,7 @@ mod integration;
 mod launcher;
 mod launcher_catalog;
 mod locations;
+mod models;
 mod options;
 mod tour;
 mod phones;

@@ -52,6 +52,8 @@ mod workspace_browsing;
 mod command_palette;
 #[path = "folder_views.rs"]
 pub(super) mod folder_views;
+#[path = "folder_drag.rs"]
+mod folder_drag;
 #[path = "recycle_shot.rs"]
 mod recycle_shot;
 #[path = "archive_browsing.rs"]
@@ -189,7 +191,8 @@ pub(crate) fn start_controls(
                     ui.get_coverage().contains("Folder index") && ui.get_coverage().contains("ready")
                 }).await?;
                 folder_views::verify(&search, &workspace, &stage).await?;
-                recycle_shot::verify(&search, &workspace, &stage).await
+                recycle_shot::verify(&search, &workspace, &stage).await?;
+                folder_drag::verify(&search, &workspace, &stage).await
             }.await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result

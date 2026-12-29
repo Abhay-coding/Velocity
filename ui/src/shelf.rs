@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, SharedPixelBuffer, VecModel};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -69,6 +70,8 @@ impl Store {
 #[derive(Clone)]
 struct Shelf {
     store: Arc<Mutex<Store>>,
+    /// Files whose picture was looked for already.
+    pictured: Arc<Mutex<HashSet<PathBuf>>>,
     runtime: Handle,
 }
 thread_local! {
@@ -118,6 +121,23 @@ pub(crate) fn remove(revision: &str, index: usize) {
         announce(&error.to_string());
     }
     shelf.refresh(&ui);
+}
+
+/// Takes every reference off the Shelf. The files stay where they are.
+pub(crate) fn clear(revision: &str) {
+    let Some((ui, shelf)) = shelf_window() else {
+        return;
+    };
+    let mut store = shelf.store.lock().unwrap();
+    if store.revision.to_string() != revision {
+        return;
+    }
+    let result = store.change(|items| items.entries.clear());
+    drop(store);
+    match result {
+        Ok(()) => shelf.empty_out(&ui),
+        Err(error) => announce(&error.to_string()),
+    }
 }
 
 fn announce(message: &str) {
@@ -208,9 +228,12 @@ pub(crate) fn settled_moves(sources: file_jobs::Reviewed) {
             return;
         }
         let result = store.change(|items| items.entries.retain(|entry| !moved(entry)));
+        let emptied = store.items.entries.is_empty();
         drop(store);
         if let Err(error) = result {
             announce(&error.to_string());
+        } else if emptied {
+            return shelf.empty_out(&ui);
         }
         shelf.refresh(&ui);
     });
@@ -240,6 +263,7 @@ pub(crate) fn initialize(runtime: Handle, path: Option<PathBuf>) -> anyhow::Resu
             read_error,
             revision: 0,
         })),
+        pictured: Arc::default(),
         runtime,
     };
     shelf.wire(&ui);
@@ -303,7 +327,59 @@ pub(crate) fn add(paths: Vec<PathBuf>, member: Option<String>) {
     });
 }
 
+/// Bytes read at most for the picture on a card.
+const PICTURE_LIMIT: u64 = 32 * 1024 * 1024;
+const PICTURE_EDGE: u32 = 128;
+
+/// A short name that still shows how the file ends.
+fn label(name: &str) -> String {
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= 16 {
+        return name.to_owned();
+    }
+    let (start, end) = (&letters[..8], &letters[letters.len() - 7..]);
+    format!("{}…{}", start.iter().collect::<String>().trim_end(), end.iter().collect::<String>().trim_start())
+}
+
 impl Shelf {
+    /// The drawer slides away with its cards still in it.
+    fn empty_out(&self, ui: &ShelfWindow) {
+        for workspace in WORKSPACES.with_borrow(Clone::clone).iter().filter_map(slint::Weak::upgrade) {
+            workspace.global::<FileDesk>().set_shelf_open(false);
+        }
+        let (weak, shelf) = (ui.as_weak(), self.clone());
+        slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+            if let Some(ui) = weak.upgrade() {
+                shelf.refresh(&ui);
+            }
+        });
+    }
+
+    /// Loads the missing pictures one after the other and stops when the Shelf changes.
+    fn picture(&self, ui: &ShelfWindow, wanted: Vec<PathBuf>, revision: u64) {
+        if wanted.is_empty() {
+            return;
+        }
+        let (weak, store, pictured) = (ui.as_weak(), self.store.clone(), self.pictured.clone());
+        self.runtime.spawn_blocking(move || {
+            for path in wanted {
+                if store.lock().unwrap().revision != revision {
+                    return;
+                }
+                let picture = crate::workspace::card_picture(&path, PICTURE_LIMIT, PICTURE_EDGE);
+                pictured.lock().unwrap().insert(path.clone());
+                let Some(picture) = picture else { continue };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let (rows, location) = (ui.get_rows(), path.display().to_string());
+                    let Some(at) = rows.iter().position(|row| row.location == location.as_str()) else { return };
+                    let mut row = rows.row_data(at).unwrap();
+                    row.picture = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(picture.as_raw(), picture.width(), picture.height()));
+                    rows.set_row_data(at, row);
+                });
+            }
+        });
+    }
+
     fn refresh(&self, ui: &ShelfWindow) {
         let (entries, revision, problem) = {
             let store = self.store.lock().unwrap();
@@ -317,20 +393,47 @@ impl Shelf {
             ui.set_message(problem.into());
         }
         let weak = ui.as_weak();
-        let store = self.store.clone();
+        let (store, shelf) = (self.store.clone(), self.clone());
         self.runtime.spawn_blocking(move || {
-            let rows = entries
-                .iter()
-                .map(|entry| ShelfRow {
-                    name: entry.title().into(),
-                    location: entry.path.display().to_string().into(),
-                    tag: entry.tag,
-                    unresolved: !entry.online(),
+            shelf.pictured.lock().unwrap().retain(|path| entries.iter().any(|entry| entry.path == *path));
+            let found = entries
+                .into_iter()
+                .map(|entry| {
+                    let online = entry.online();
+                    let folder = online && entry.member.is_none() && entry.path.is_dir();
+                    (entry, online, folder)
                 })
                 .collect::<Vec<_>>();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if store.lock().unwrap().revision == revision {
-                    let rows = ModelRc::new(VecModel::from(rows));
+                    let wanted = {
+                        let pictured = shelf.pictured.lock().unwrap();
+                        let plain = |entry: &Reference| entry.member.is_none() && !pictured.contains(&entry.path);
+                        found.iter().filter(|(entry, online, folder)| *online && !folder && plain(entry)).map(|(entry, ..)| entry.path.clone()).collect()
+                    };
+                    let shown = ui.get_rows();
+                    let next = found
+                        .into_iter()
+                        .map(|(entry, online, folder)| {
+                            let (name, location) = (entry.title(), entry.path.display().to_string());
+                            let old = shown.iter().find(|row| row.location == location.as_str() && row.name == name.as_str());
+                            ShelfRow {
+                                label: label(&name).into(),
+                                category: crate::file_icon_category(entry.member.as_ref().map_or(entry.path.as_path(), Path::new)).into(),
+                                name: name.into(),
+                                location: location.into(),
+                                tag: entry.tag,
+                                unresolved: !online,
+                                folder,
+                                picture: old.map(|row| row.picture).unwrap_or_default(),
+                            }
+                        })
+                        .collect();
+                    // Cards that stay keep their place, so only new ones rise and gaps close.
+                    let rows = crate::models::with_rows(shown, |model: &VecModel<ShelfRow>| {
+                        crate::models::sync(model, next, |old, new| old.location == new.location && old.name == new.name);
+                    });
+                    shelf.picture(&ui, wanted, revision);
                     ui.set_rows(rows.clone());
                     ui.set_revision(revision.to_string().into());
                     let windows = WORKSPACES.with_borrow(Clone::clone);
@@ -434,6 +537,13 @@ mod tests {
             member: None,
             tag: 0,
         }
+    }
+
+    #[test]
+    fn a_long_name_on_a_card_keeps_its_end() {
+        assert_eq!(label("Mars.jpg"), "Mars.jpg");
+        assert_eq!(label("Holiday budget 2026.xlsx"), "Holiday…26.xlsx");
+        assert_eq!(label("ÄÖÜ ÄÖÜ ÄÖÜ ÄÖÜ ÄÖÜ.txt"), "ÄÖÜ ÄÖÜ…ÄÖÜ.txt");
     }
 
     #[test]

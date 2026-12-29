@@ -9,23 +9,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, VecModel};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
 
 use crate::{
     file_jobs::{file_identity, Identity},
-    preview, CascadePanel, FileDesk, WorkspaceWindow,
+    preview, CascadePanel, CascadeRow, FileDesk, WorkspaceWindow,
 };
 
 const DWELL: Duration = Duration::from_millis(75);
 const MAX_DEPTH: usize = 8;
 const MAX_CHILDREN: usize = 400;
 const WIDTH: f32 = 252.;
-const HEADER: f32 = 32.;
+/// Around the rows. There is no title: a list hangs from the row that opened it.
+const PAD: f32 = 4.;
 const ROW: f32 = 26.;
 const FOOTER: f32 = 27.;
-const GAP: f32 = 5.;
-const MAX_ROWS: usize = 10;
+const GAP: f32 = 4.;
+/// Between the folder in the pane and the first list.
+const FIRST_GAP: f32 = 8.;
+const MAX_ROWS: usize = 12;
+/// How long a list takes to fade away.
+const LEAVING: Duration = Duration::from_millis(140);
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -47,6 +52,10 @@ impl Rect {
 struct Panel {
     path: PathBuf,
     rect: Rect,
+    /// Where the list starts when there is room below it, and how far down the window goes.
+    top: f32,
+    floor: f32,
+    /// The most rows that fit.
     rows: usize,
     start: usize,
     contents: Option<Result<Listing, String>>,
@@ -56,6 +65,47 @@ struct Panel {
 struct Listing {
     folder: Identity,
     children: Vec<(PathBuf, Identity)>,
+    /// Names and kinds of the files. They show what the folder holds and are no destinations.
+    files: Vec<(String, &'static str)>,
+}
+
+impl Listing {
+    fn len(&self) -> usize {
+        self.children.len() + self.files.len()
+    }
+}
+
+impl Panel {
+    fn listing(&self) -> Option<&Listing> {
+        self.contents.as_ref().and_then(|contents| contents.as_ref().ok())
+    }
+
+    fn paged(&self) -> bool {
+        self.listing().is_some_and(|listing| listing.len() > self.rows)
+    }
+
+    /// Rows on the current page.
+    fn shown(&self) -> usize {
+        self.listing().map_or(0, |listing| (listing.len() - self.start).min(self.rows))
+    }
+
+    /// Fits the list to what it holds. Pages keep the room for one more row, so their arrows never move.
+    fn settle(&mut self, landing: bool) {
+        let rows = (self.shown() + usize::from(landing || self.paged())).max(1);
+        let height = |rows: usize| PAD * 2. + rows as f32 * ROW + if self.paged() { FOOTER } else { 0. };
+        // The place already allows for the row that a file would add.
+        let most = height((self.shown() + 1).max(1));
+        self.rect.height = height(rows);
+        self.rect.y = self.top.min(self.floor - most).max(0.);
+    }
+
+    /// The row where a file with this name would be, which is always below the folders.
+    fn landing(&self, name: &str) -> Option<usize> {
+        let listing = self.listing()?;
+        let name = name.to_lowercase();
+        let at = listing.children.len() + listing.files.partition_point(|(other, _)| other.to_lowercase() < name);
+        Some(at.saturating_sub(self.start).min(self.shown()))
+    }
 }
 
 impl Drop for Panel {
@@ -82,6 +132,9 @@ pub(super) struct Cascade {
     armed: Option<Armed>,
     last_page: Option<Instant>,
     highlight: Option<(usize, usize)>,
+    /// The list below the pointer when it is not on one of its folders.
+    over: Option<usize>,
+    landing: Option<(usize, String)>,
 }
 
 pub(super) enum Hit {
@@ -92,6 +145,8 @@ pub(super) enum Hit {
 
 impl Cascade {
     pub(super) fn clear(&mut self, ui: &WorkspaceWindow) {
+        self.over = None;
+        self.landing = None;
         if !self.panels.is_empty() {
             self.panels.clear();
             self.paint(ui);
@@ -105,6 +160,7 @@ impl Cascade {
         shared: &Arc<Mutex<Self>>,
         ui: &WorkspaceWindow,
         at: LogicalPosition,
+        tile: Option<(f32, f32, f32, f32)>,
         path: Option<PathBuf>,
         runtime: &tokio::runtime::Handle,
     ) {
@@ -129,8 +185,20 @@ impl Cascade {
         }
         state.clear(ui);
         if let Some(path) = path {
-            state.arm(shared, ui, at, path, 0, runtime);
+            let tile = tile.map(|(x, y, width, height)| Rect { x, y, width, height });
+            state.arm(shared, ui, from(at, tile), path, 0, runtime);
         }
+    }
+
+    /// Shows where the dragged files would go, or nothing when they cannot.
+    pub(super) fn land(shared: &Arc<Mutex<Self>>, ui: &WorkspaceWindow, name: Option<String>) {
+        let mut state = shared.lock().unwrap();
+        let landing = state.over.zip(name).filter(|(depth, _)| *depth < state.panels.len());
+        if state.landing == landing {
+            return;
+        }
+        state.landing = landing;
+        state.paint(ui);
     }
 
     pub(super) fn hit(
@@ -141,16 +209,18 @@ impl Cascade {
         runtime: &tokio::runtime::Handle,
     ) -> Hit {
         let mut state = shared.lock().unwrap();
+        state.over = None;
         let Some(depth) = state
             .panels
             .iter()
             .rposition(|panel| panel.rect.contains(at))
         else {
             // Crossing the narrow gap between panels should never drop onto the view underneath.
-            for panel in state.panels.iter().skip(1) {
+            for (depth, panel) in state.panels.iter().enumerate() {
+                let gap = if depth == 0 { FIRST_GAP } else { GAP };
                 let bridge = Rect {
-                    x: panel.rect.x - GAP,
-                    width: panel.rect.width + GAP * 2.,
+                    x: panel.rect.x - gap,
+                    width: panel.rect.width + gap * 2.,
                     ..panel.rect
                 };
                 if bridge.contains(at) {
@@ -165,7 +235,7 @@ impl Cascade {
             _ => return Hit::Blocked,
         };
         let y = at.y - panel.rect.y;
-        if y >= HEADER + panel.rows as f32 * ROW && listing.children.len() > panel.rows {
+        if panel.paged() && y >= panel.rect.height - FOOTER {
             if !releasing
                 && state
                     .last_page
@@ -174,11 +244,7 @@ impl Cascade {
                 state.armed = None;
                 state.panels.truncate(depth + 1);
                 let panel = &mut state.panels[depth];
-                let count = panel
-                    .contents
-                    .as_ref()
-                    .and_then(|contents| contents.as_ref().ok())
-                    .map_or(0, |listing| listing.children.len());
+                let count = panel.listing().map_or(0, Listing::len);
                 panel.start = if at.x < panel.rect.x + panel.rect.width / 2. {
                     panel.start.saturating_sub(panel.rows)
                 } else {
@@ -190,18 +256,20 @@ impl Cascade {
             }
             return Hit::Blocked;
         }
-        let row = ((y - HEADER) / ROW).floor();
-        let child = if row >= 0. && (row as usize) < panel.rows {
+        let row = ((y - PAD) / ROW).floor();
+        let child = if row >= 0. && (row as usize) < panel.shown() {
             listing.children.get(panel.start + row as usize).cloned()
         } else {
             None
         };
+        let (rect, on_list) = (panel.rect, child.is_none());
         let (target, identity) = child
             .clone()
             .unwrap_or_else(|| (panel.path.clone(), listing.folder));
         if releasing {
             return Hit::Folder(target, identity);
         }
+        state.over = on_list.then_some(depth);
         let highlight = child.as_ref().map(|_| (depth, row as usize));
         let same_branch = child.as_ref().is_some_and(|(path, _)| {
             state
@@ -216,7 +284,8 @@ impl Cascade {
         }
         state.highlight = highlight;
         if let Some((child, _)) = child.filter(|_| !same_branch && depth + 1 < MAX_DEPTH) {
-            state.arm(shared, ui, at, child, depth + 1, runtime);
+            let beside = From { left: rect.x, right: rect.x + rect.width, y: rect.y + row * ROW, gap: GAP };
+            state.arm(shared, ui, beside, child, depth + 1, runtime);
         } else {
             state.armed = None;
         }
@@ -230,7 +299,7 @@ impl Cascade {
         &mut self,
         shared: &Arc<Mutex<Self>>,
         ui: &WorkspaceWindow,
-        at: LogicalPosition,
+        beside: From,
         path: PathBuf,
         depth: usize,
         runtime: &tokio::runtime::Handle,
@@ -270,16 +339,20 @@ impl Cascade {
                         return;
                     }
                     let size = ui.window().size().to_logical(ui.window().scale_factor());
-                    let parent = state.panels.last().map(|panel| panel.rect);
-                    let (rect, rows) = place(size, at, parent);
-                    state.panels.push(Panel {
+                    let leftward = matches!(&state.panels[..], [.., before, last] if last.rect.x < before.rect.x);
+                    let (rect, rows) = place(size, beside, leftward);
+                    let mut panel = Panel {
                         path: path.clone(),
                         rect,
+                        top: rect.y,
+                        floor: size.height - PAD,
                         rows,
                         start: 0,
                         contents: None,
                         cancel: listing.clone(),
-                    });
+                    };
+                    panel.settle(false);
+                    state.panels.push(panel);
                     state.paint(&ui);
                 }
                 let weak = ui.as_weak();
@@ -306,90 +379,143 @@ impl Cascade {
         });
     }
 
-    fn paint(&self, ui: &WorkspaceWindow) {
-        let panels: Vec<_> = self
-            .panels
-            .iter()
-            .enumerate()
-            .map(|(depth, panel)| {
-                let (items, status, count) = match &panel.contents {
-                    None => (Vec::new(), "Loading folders…".into(), 0),
-                    Some(Err(error)) => (Vec::new(), SharedString::from(error.as_str()), 0),
-                    Some(Ok(listing)) => {
-                        let children = &listing.children;
-                        let items = children
-                            .iter()
-                            .skip(panel.start)
-                            .take(panel.rows)
-                            .map(|(path, _)| SharedString::from(super::folder_name(path)))
-                            .collect();
-                        let label = if children.is_empty() {
-                            "Drop here".into()
-                        } else {
-                            "".into()
-                        };
-                        (items, label, children.len())
-                    }
-                };
-                CascadePanel {
+    fn paint(&mut self, ui: &WorkspaceWindow) {
+        self.landing.take_if(|(depth, _)| *depth >= self.panels.len());
+        let next: Vec<_> = self.panels.iter().map(|panel| panel.path.clone()).collect();
+        let desk = ui.global::<FileDesk>();
+        let mut kept = 0;
+        while desk.get_cascade_panels().row_data(kept).is_some_and(|old| {
+            next.get(kept).is_some_and(|path| old.key == path.to_string_lossy().as_ref())
+        }) {
+            kept += 1;
+        }
+        leave(ui, kept);
+        let drawn = crate::models::with_rows(desk.get_cascade_panels(), |model: &VecModel<CascadePanel>| {
+            for (depth, panel) in self.panels.iter_mut().enumerate() {
+                let landing = self.landing.as_ref().filter(|(level, _)| *level == depth).map(|(_, name)| name.as_str());
+                panel.settle(landing.is_some());
+                let opened = next.get(depth + 1);
+                let lit = self.highlight.filter(|(level, _)| *level == depth).map(|(_, row)| row);
+                let old = model.row_data(depth);
+                let rows = old.as_ref().map(|old| old.rows.clone()).unwrap_or_default();
+                let rows = crate::models::with_rows(rows, |rows: &VecModel<CascadeRow>| {
+                    crate::models::sync(rows, draw_rows(panel, landing, opened, lit), |old, new| {
+                        old.name == new.name && old.folder == new.folder && old.landing == new.landing
+                    });
+                });
+                let count = panel.listing().map_or(0, Listing::len);
+                let shown = CascadePanel {
                     x: panel.rect.x,
                     y: panel.rect.y,
                     width: panel.rect.width,
                     height: panel.rect.height,
+                    key: panel.path.to_string_lossy().as_ref().into(),
                     title: super::folder_name(&panel.path).into(),
-                    status,
-                    rows: ModelRc::new(VecModel::from(items)),
-                    page: if count > panel.rows {
-                        format!(
-                            "‹    {}–{} of {}    ›",
-                            panel.start + 1,
-                            (panel.start + panel.rows).min(count),
-                            count
-                        )
-                        .into()
+                    status: match &panel.contents {
+                        None => "Loading folders…".into(),
+                        Some(Err(error)) => error.as_str().into(),
+                        Some(Ok(_)) if count == 0 && landing.is_none() => "Empty · drop here".into(),
+                        Some(Ok(_)) => "".into(),
+                    },
+                    page: if panel.paged() {
+                        format!("‹    {}–{} of {count}    ›", panel.start + 1, panel.start + panel.shown()).into()
                     } else {
                         "".into()
                     },
-                    selected: self
-                        .highlight
-                        .filter(|(level, _)| *level == depth)
-                        .map_or(-1, |(_, row)| row as i32),
+                    target: landing.is_some(),
+                    rows,
+                };
+                match old {
+                    None => model.push(shown),
+                    Some(old) if old != shown => model.set_row_data(depth, shown),
+                    Some(_) => {}
                 }
-            })
-            .collect();
-        ui.global::<FileDesk>()
-            .set_cascade_panels(ModelRc::new(VecModel::from(panels)));
+            }
+        });
+        desk.set_cascade_panels(drawn);
     }
 }
 
-fn place(size: LogicalSize, at: LogicalPosition, parent: Option<Rect>) -> (Rect, usize) {
-    let width = WIDTH.min(size.width);
-    let rows = (((size.height - 64. - HEADER - FOOTER) / ROW).floor() as usize).clamp(1, MAX_ROWS);
-    let height = HEADER + rows as f32 * ROW + FOOTER;
-    let right = parent.map_or(at.x, |rect| rect.x + rect.width) + GAP;
-    let left = parent.map_or(at.x, |rect| rect.x) - GAP - width;
-    let x = if right + width <= size.width {
-        right
-    } else if left >= 0. {
-        left
-    } else {
-        parent.map_or(at.x, |rect| {
-            if rect.x < size.width / 2. {
-                rect.x + 24.
-            } else {
-                rect.x - 24.
+fn draw_rows(panel: &Panel, landing: Option<&str>, opened: Option<&PathBuf>, lit: Option<usize>) -> Vec<CascadeRow> {
+    let Some(listing) = panel.listing() else { return Vec::new() };
+    let folders = listing.children.iter().map(|(path, _)| CascadeRow {
+        name: super::folder_name(path).into(),
+        folder: true,
+        lit: opened == Some(path),
+        ..CascadeRow::default()
+    });
+    let files = listing.files.iter().map(|(name, category)| CascadeRow {
+        name: name.into(),
+        category: (*category).into(),
+        ..CascadeRow::default()
+    });
+    let mut rows: Vec<_> = folders.chain(files).skip(panel.start).take(panel.rows).collect();
+    if let Some(row) = lit.and_then(|at| rows.get_mut(at)) {
+        row.lit = true;
+    }
+    if let Some((name, at)) = landing.and_then(|name| Some((name, panel.landing(name)?))) {
+        let category = crate::file_icon_category(Path::new(name)).into();
+        rows.insert(at, CascadeRow { name: name.into(), category, landing: true, ..CascadeRow::default() });
+    }
+    rows
+}
+
+/// Lets the lists from this level on fade away. They take no part in the drag any more.
+pub(super) fn leave(ui: &WorkspaceWindow, from: usize) {
+    let desk = ui.global::<FileDesk>();
+    let panels = desk.get_cascade_panels();
+    let Some(model) = panels.as_any().downcast_ref::<VecModel<CascadePanel>>() else { return };
+    let mut gone = Vec::new();
+    while model.row_count() > from {
+        gone.push(model.remove(from));
+    }
+    if gone.is_empty() || ui.global::<crate::Theme>().get_reduce_motion() {
+        return;
+    }
+    desk.set_cascade_leaving(ModelRc::new(VecModel::from(gone)));
+    let weak = ui.as_weak();
+    let shown = desk.get_cascade_leaving();
+    slint::Timer::single_shot(LEAVING, move || {
+        if let Some(ui) = weak.upgrade() {
+            let desk = ui.global::<FileDesk>();
+            // Newer ones have their own timer.
+            if desk.get_cascade_leaving() == shown {
+                desk.set_cascade_leaving(ModelRc::default());
             }
-        })
-    };
-    (
-        Rect {
-            x: x.clamp(0., (size.width - width).max(0.)),
-            y: (at.y - 12.).clamp(0., (size.height - height).max(0.)),
-            width,
-            height,
-        },
-        rows,
-    )
+        }
+    });
+}
+
+/// What a list opens beside.
+#[derive(Clone, Copy)]
+struct From {
+    left: f32,
+    right: f32,
+    y: f32,
+    gap: f32,
+}
+
+/// The first list opens beside the tile, or at the pointer when the folder is a long row.
+fn from(at: LogicalPosition, tile: Option<Rect>) -> From {
+    match tile {
+        Some(tile) => From { left: tile.x, right: tile.x + tile.width, y: tile.y, gap: FIRST_GAP },
+        None => From { left: at.x, right: at.x, y: at.y - 12., gap: FIRST_GAP },
+    }
+}
+
+/// Lists go on in the direction they started, so none covers the one before.
+fn place(size: LogicalSize, beside: From, leftward: bool) -> (Rect, usize) {
+    let width = WIDTH.min(size.width);
+    let rows = (((size.height - 64. - PAD * 2. - FOOTER) / ROW).floor() as usize).clamp(2, MAX_ROWS + 1) - 1;
+    let right = Some(beside.right + beside.gap).filter(|x| x + width <= size.width);
+    let left = Some(beside.left - beside.gap - width).filter(|x| *x >= 0.);
+    let x = if leftward { left.or(right) } else { right.or(left) }.unwrap_or(if beside.left < size.width / 2. {
+        beside.left + 24.
+    } else {
+        beside.left - 24.
+    });
+    let rect = Rect { x: x.clamp(0., (size.width - width).max(0.)), y: beside.y.max(0.), width, height: PAD * 2. + ROW };
+    (rect, rows)
 }
 
 fn list(path: &Path, show_hidden: bool, cancel: &AtomicBool) -> Result<Listing, String> {
@@ -408,6 +534,7 @@ fn list(path: &Path, show_hidden: bool, cancel: &AtomicBool) -> Result<Listing, 
     let entries = fs::read_dir(path).map_err(|_| "Cannot read this folder".to_owned())?;
     let deadline = Instant::now() + Duration::from_millis(160);
     let mut children = Vec::new();
+    let mut files = Vec::new();
     for entry in entries.take(4096) {
         if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
             break;
@@ -416,11 +543,16 @@ fn list(path: &Path, show_hidden: bool, cancel: &AtomicBool) -> Result<Listing, 
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if !kind.is_dir() {
-            continue;
-        }
         let Ok(data) = entry.metadata() else { continue };
         let attrs = data.file_attributes();
+        if !kind.is_dir() {
+            if files.len() < MAX_CHILDREN && (show_hidden || attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let category = crate::file_icon_category(Path::new(&name));
+                files.push((name, category));
+            }
+            continue;
+        }
         if !preview::attributes_block_preview(attrs)
             && (show_hidden || attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0)
         {
@@ -434,35 +566,91 @@ fn list(path: &Path, show_hidden: bool, cancel: &AtomicBool) -> Result<Listing, 
         }
     }
     children.sort_by_cached_key(|(path, _)| super::folder_name(path).to_lowercase());
-    Ok(Listing { folder, children })
+    files.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    Ok(Listing { folder, children, files })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn placement_flips_at_a_right_edge_and_preserves_a_gap() {
-        let size = LogicalSize::new(1000., 700.);
-        let (right, _) = place(size, LogicalPosition::new(690., 500.), None);
-        let (left, _) = place(size, LogicalPosition::new(820., 500.), Some(right));
-        assert_eq!(left.x + left.width + GAP, right.x);
-        assert!(left.y + left.height <= size.height);
+    fn next(panel: Rect) -> From {
+        From { left: panel.x, right: panel.x + panel.width, y: panel.y, gap: GAP }
     }
 
     #[test]
-    fn four_panels_fit_in_a_wide_workspace() {
+    fn lists_turn_at_a_right_edge_and_go_on_that_way() {
+        let size = LogicalSize::new(1100., 700.);
+        let (first, _) = place(size, from(LogicalPosition::new(800., 500.), None), false);
+        let (second, _) = place(size, next(first), false);
+        assert_eq!(second.x + second.width + GAP, first.x);
+        let (third, _) = place(size, next(second), true);
+        assert_eq!(third.x + third.width + GAP, second.x);
+    }
+
+    #[test]
+    fn four_lists_fit_in_a_wide_workspace() {
         let size = LogicalSize::new(1280., 720.);
-        let at = LogicalPosition::new(30., 160.);
-        let mut parent: Option<Rect> = None;
-        for _ in 0..4 {
-            let (panel, _) = place(size, at, parent);
-            if let Some(previous) = parent {
-                assert!(panel.x >= previous.x + previous.width + GAP);
-            }
-            assert!(panel.x + panel.width <= size.width);
-            parent = Some(panel);
+        let (mut panel, _) = place(size, from(LogicalPosition::new(30., 160.), None), false);
+        for _ in 0..3 {
+            let (following, _) = place(size, next(panel), false);
+            assert_eq!(following.x, panel.x + panel.width + GAP);
+            assert!(following.x + following.width <= size.width);
+            panel = following;
         }
+    }
+
+    fn panel(folders: usize, files: &[&str], rows: usize) -> Panel {
+        let root = tempfile::tempdir().unwrap();
+        let folder = file_identity(root.path()).unwrap();
+        Panel {
+            path: root.path().to_owned(),
+            rect: Rect { x: 0., y: 0., width: WIDTH, height: 0. },
+            top: 600.,
+            floor: 696.,
+            rows,
+            start: 0,
+            contents: Some(Ok(Listing {
+                folder,
+                children: (0..folders).map(|at| (PathBuf::from(format!("C:/f/{at}")), folder)).collect(),
+                files: files.iter().map(|name| (name.to_string(), "file")).collect(),
+            })),
+            cancel: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn a_list_is_as_tall_as_its_contents_and_stays_in_the_window() {
+        let mut small = panel(2, &["geyser.jpg", "waterfall.jpg"], 12);
+        small.settle(false);
+        assert_eq!(small.rect.height, PAD * 2. + 4. * ROW);
+        let y = small.rect.y;
+        small.settle(true);
+        assert_eq!(small.rect.height, PAD * 2. + 5. * ROW);
+        assert_eq!(small.rect.y, y, "The rows stay below the pointer when one is added");
+        assert!(small.rect.y + small.rect.height <= 696.);
+        // Arrows that moved away from the pointer would close the list.
+        let mut long = panel(20, &["one.txt"], 12);
+        long.settle(false);
+        let height = long.rect.height;
+        long.settle(true);
+        assert_eq!(long.rect.height, height);
+    }
+
+    #[test]
+    fn a_file_lands_between_its_neighbors_and_never_among_the_folders() {
+        let list = panel(2, &["geyser.jpg", "waterfall.jpg"], 12);
+        assert_eq!(list.landing("Whale.jpg"), Some(4));
+        assert_eq!(list.landing("Lake.jpg"), Some(3));
+        assert_eq!(list.landing("alps.jpg"), Some(2));
+        let rows = draw_rows(&list, Some("Lake.jpg"), None, Some(1));
+        let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["0", "1", "geyser.jpg", "Lake.jpg", "waterfall.jpg"]);
+        assert!(rows[1].lit && rows[3].landing);
+        let mut paged = panel(20, &["one.txt"], 12);
+        assert_eq!(paged.landing("a.txt"), Some(12), "Below the folders of this page");
+        paged.start = 9;
+        assert_eq!(paged.landing("a.txt"), Some(11));
     }
 
     #[test]
@@ -474,6 +662,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let listing = list(root.path(), true, &cancel).unwrap();
         assert_eq!(listing.children.len(), 1);
+        assert_eq!(listing.files, [("file.txt".to_owned(), crate::file_icon_category(Path::new("file.txt")))]);
         let (path, expected) = &listing.children[0];
         assert_eq!(path, &child);
         assert!(file_identity(&child).unwrap().same_object(*expected));

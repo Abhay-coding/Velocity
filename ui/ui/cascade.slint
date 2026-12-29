@@ -1,0 +1,67 @@
+import { EntryIcon, Theme } from "theme.slint";
+import { CascadePanel, FileDesk } from "files.slint";
+
+// The folders inside a folder that a drag rests on. Each list hangs from the row that opened it.
+export component CascadePopup inherits Rectangle {
+    in property <CascadePanel> panel;
+    // A list that is on its way out.
+    in property <bool> leaving;
+    // The panel's place is in the window, this drawing's is in its parent.
+    in property <length> shift-x;
+    in property <length> shift-y;
+    property <duration> pace: Theme.reduce-motion ? 0ms : 1ms;
+    property <bool> shown: leaving;
+    Timer { interval: 1ms; running: shown == leaving; triggered => { shown = !leaving; } }
+    x: panel.x - shift-x; y: panel.y - shift-y; width: panel.width; height: panel.height;
+    animate y, height { duration: pace * 140; easing: ease-out; }
+    opacity: shown || Theme.reduce-motion ? 1 : 0;
+    animate opacity { duration: pace * (leaving ? 120 : 180); easing: ease-out; }
+    border-radius: 9px; border-width: 1px; border-color: panel.target ? Theme.accent : Theme.line;
+    background: Theme.chrome; clip: true;
+    animate border-color { duration: pace * 90; }
+    drop-shadow-blur: 16px; drop-shadow-offset-y: 4px; drop-shadow-color: Theme.shadow;
+    accessible-role: list;
+    accessible-label: "Inside " + panel.title;
+    Rectangle {
+        x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px; border-radius: 6px;
+        background: panel.target ? Theme.selection : transparent;
+        animate background { duration: pace * 90; }
+    }
+    for item[index] in panel.rows: Rectangle {
+        property <bool> here;
+        // On the highlight of a high contrast theme only its own text color can be read.
+        property <bool> on-highlight: Theme.high-contrast && (item.lit || panel.target);
+        Timer { interval: 1ms; running: !here; triggered => { here = true; } }
+        property <float> settled: here || root.leaving || Theme.reduce-motion ? 1 : 0;
+        animate settled { duration: root.pace * 160; delay: root.pace * 8 * min(index, 6); easing: ease-out; }
+        property <length> slot: 4px + index * 26px;
+        // The rows below make room for the file that would land here.
+        animate slot { duration: root.pace * 120; easing: ease-out; }
+        x: 4px; y: slot + (1 - settled) * 3px; width: parent.width - 8px; height: 26px; opacity: settled;
+        border-radius: 6px; border-width: item.lit || item.landing ? 1px : 0px; border-color: Theme.accent;
+        background: item.lit ? Theme.selection : item.landing ? Theme.accent.with-alpha(0.14) : transparent;
+        accessible-role: list-item; accessible-label: item.landing ? item.name + ", lands here" : item.name;
+        EntryIcon { x: 7px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; folder: item.folder; category: item.category; selected: on-highlight; opacity: item.folder || item.landing ? 1 : 0.7; }
+        Text {
+            x: 31px; width: parent.width - 47px; height: parent.height; text: item.name;
+            color: on-highlight ? Theme.selection-ink : item.folder || item.landing ? Theme.ink : Theme.muted; font-weight: item.landing ? 600 : 400;
+            font-size: 12px; vertical-alignment: center; overflow: elide;
+        }
+        if item.folder: Path {
+            x: parent.width - 15px; y: (parent.height - self.height) / 2; width: 5px; height: 8px;
+            viewbox-width: 5; viewbox-height: 8; commands: "M 0.8 0.8 L 4.2 4 L 0.8 7.2";
+            stroke: on-highlight ? Theme.selection-ink : item.lit ? Theme.accent : Theme.muted; stroke-width: 1.3px; fill: transparent;
+        }
+    }
+    if panel.status != "": Text {
+        property <bool> due: root.leaving;
+        // A folder that answers at once never says that it is loading.
+        Timer { interval: 120ms; running: !due; triggered => { due = true; } }
+        x: 13px; y: 4px; height: 26px; width: parent.width - 26px; text: panel.status; visible: due;
+        color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+    }
+    if panel.page != "": Text {
+        y: parent.height - 27px; height: 25px; width: parent.width; text: panel.page;
+        color: Theme.high-contrast ? (panel.target ? Theme.selection-ink : Theme.ink) : Theme.accent; font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
+    }
+}

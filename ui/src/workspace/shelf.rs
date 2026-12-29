@@ -20,6 +20,7 @@ impl Browser {
                     2 => crate::shelf::remove(desk.get_shelf_revision().as_str(), index as usize),
                     3 | 4 => browser.review_shelf(&ui, action == 4),
                     5 => crate::shelf::show(ui.get_dark()),
+                    7 => crate::shelf::clear(desk.get_shelf_revision().as_str()),
                     6 => {
                         if let Some(entry) =
                             crate::shelf::snapshot(desk.get_shelf_revision().as_str())

@@ -5,7 +5,9 @@ import { PreviewContent, PreviewView, PreviewDivider, PreviewHost, Slider } from
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
 import { FileCommand, FileIcon } from "file-menu.slint";
-import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, CascadePopup, DragStack, DropHint, DropSpot, FileDesk, FolderPeek, InlineShelf, PhoneBar, PhoneView, Question, TransferPanel, TransferStrip } from "files.slint";
+import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, DragStack, DropHint, DropSpot, FileDesk, FolderPeek, PhoneBar, PhoneView, Question, TransferPanel, TransferStrip } from "files.slint";
+import { CascadePopup } from "cascade.slint";
+import { Drawer } from "drawer.slint";
 import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
@@ -599,7 +601,7 @@ component PanePanel inherits Rectangle {
                         x: 2px; y: 5px; width: keys.has-focus ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
                         background: Theme.accent;
                     }
-                    if FileDesk.drop-ok && FileDesk.drop-kind == 1 && FileDesk.drop-slot == slot && FileDesk.drop-index == index: Rectangle {
+                    if FileDesk.holds(slot, index): Rectangle {
                         border-radius: 6px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
                     }
                     HorizontalLayout {
@@ -771,14 +773,14 @@ component PanePanel inherits Rectangle {
                                 property <bool> ctrl;
                                 property <bool> shift;
                                 property <bool> dragged;
-                                if FileDesk.drop-ok && FileDesk.drop-kind == 1 && FileDesk.drop-slot == slot && FileDesk.drop-index == row-index: Rectangle {
+                                if FileDesk.holds(slot, row-index): Rectangle {
                                     border-radius: 9px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
                                 }
                                 tile-hit := TouchArea {
                                     scroll-event(event) => { return wheel(event); }
                                     pointer-event(event) => {
                                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl = event.modifiers.control; shift = event.modifiers.shift; dragged = false; }
-                                        if event.kind == PointerEventKind.move { FileDesk.drop-at(exists ? 1 : 2, slot, exists ? row-index : -1); }
+                                        if event.kind == PointerEventKind.move { if exists { FileDesk.drop-tile(slot, row-index, tile-hit.absolute-position.x, tile-hit.absolute-position.y, tile-hit.width, tile-hit.height); } else { FileDesk.drop-at(2, slot, -1); } }
                                         if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(exists ? row-index : -1, tile-hit.absolute-position.x + tile-hit.mouse-x, tile-hit.absolute-position.y + tile-hit.mouse-y); }
                                         if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { BoxDesk.end(true); }
                                     }
@@ -1691,7 +1693,7 @@ export component WorkspaceShell inherits Rectangle {
                 Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
             }
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
-            if FileDesk.shelf-available: InlineShelf {
+            if FileDesk.shelf-available: Drawer {
                 destination: current.location != "" && !current.archive.shown && !current.phone.shown && !current.bin && !current.computer;
                 can-add: self.destination && current.selected >= 0;
             }
@@ -1705,6 +1707,11 @@ export component WorkspaceShell inherits Rectangle {
                 if !split && action-notice != "": Rectangle { width: 13px; Rectangle { width: 1px; height: 14px; background: Theme.line; } }
                 Text { text: action-notice; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
                 if FileDesk.job-running && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if FileDesk.shelf-available: Button {
+                    text: FileDesk.shelf-rows.length > 0 ? "Shelf · " + FileDesk.shelf-rows.length : "Shelf"; compact: true; quiet: true; active: FileDesk.shelf-open;
+                    accessible-name: (FileDesk.shelf-open ? "Close Shelf" : "Open Shelf") + ", " + FileDesk.shelf-rows.length + " items";
+                    clicked => { FileDesk.shelf-open = !FileDesk.shelf-open; if FileDesk.shelf-open { FileDesk.shelf-action(0, 0); } }
+                }
                 Button {
                     text: "Transfers"; compact: true; quiet: true; active: FileDesk.transfers-open;
                     clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
@@ -1730,7 +1737,8 @@ export component WorkspaceShell inherits Rectangle {
         if FileDesk.dropping && FileDesk.drop-count > 1: DragStack {
             x: (parent.width - self.width) / 2; y: parent.height - 91px - self.height;
         }
-        for item in FileDesk.cascade-panels: CascadePopup { panel: item; }
+        for item in FileDesk.cascade-leaving: CascadePopup { panel: item; leaving: true; shift-x: keyboard.absolute-position.x; shift-y: keyboard.absolute-position.y; }
+        for item in FileDesk.cascade-panels: CascadePopup { panel: item; shift-x: keyboard.absolute-position.x; shift-y: keyboard.absolute-position.y; }
         if FileDesk.question != "" && browsing: Question { closed => { focus-list(); } }
         if menu-open: TouchArea {
             y: main-area.absolute-position.y - header-height; width: parent.width; height: max(0px, parent.height - self.y);

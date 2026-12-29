@@ -258,11 +258,20 @@ impl Target_Impl {
             }
         });
         if !releasing && outside {
+            let tile = (desk.get_drop_width() > 0.).then(|| (desk.get_drop_x(), desk.get_drop_top(), desk.get_drop_width(), desk.get_drop_height()));
             let seed = match &spot {
                 Some(Spot::Folder(path)) if cascades && over.origin.is_none() && desk.get_drop_kind() == 1 && effect != DROPEFFECT_NONE => Some(path.clone()),
                 _ => None,
             };
-            Cascade::root(&over.cascade, &ui, position, seed, runtime);
+            if seed.is_some() {
+                desk.set_cascade_slot(desk.get_drop_slot());
+                desk.set_cascade_index(desk.get_drop_index());
+            }
+            Cascade::root(&over.cascade, &ui, position, tile, seed, runtime);
+        }
+        if !releasing {
+            let landing = (effect != DROPEFFECT_NONE).then(|| named(&over.paths));
+            Cascade::land(&over.cascade, &ui, landing);
         }
         show_hint(&ui, &over.paths, spot.as_ref(), effect);
         (effect, spot)
@@ -277,7 +286,8 @@ impl Target_Impl {
             desk.set_drop_hint("".into());
             desk.set_drop_count(0);
             desk.set_drag_pictures(ModelRc::default());
-            desk.set_cascade_panels(ModelRc::default());
+            desk.set_shelf_invites(false);
+            super::cascade::leave(&ui, 0);
             let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerExited);
         }
     }
@@ -287,12 +297,16 @@ impl Target_Impl {
     }
 }
 
-fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effect: DROPEFFECT) {
-    let desk = ui.global::<FileDesk>();
-    let what = match paths {
+fn named(paths: &[PathBuf]) -> String {
+    match paths {
         [path] => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
         _ => format!("{} items", paths.len()),
-    };
+    }
+}
+
+fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effect: DROPEFFECT) {
+    let desk = ui.global::<FileDesk>();
+    let what = named(paths);
     let hint = match (effect, spot) {
         (DROPEFFECT_COPY, Some(Spot::Archive(archive, folder))) => {
             let place = folder.rsplit('/').next().filter(|name| !name.is_empty()).map_or_else(|| super::folder_name(archive), str::to_owned);
@@ -331,6 +345,7 @@ impl IDropTarget_Impl for Target_Impl {
                 Vec::new()
             };
             desk.set_drag_pictures(ModelRc::new(VecModel::from(pictures)));
+            desk.set_shelf_invites(over.origin.is_none() && choose(keys, unsafe { *effect }, &over.paths, &Spot::Shelf, over.temporary) != DROPEFFECT_NONE);
             desk.set_dropping(true);
         }
         let allowed = unsafe { *effect };

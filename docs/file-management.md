@@ -17,6 +17,10 @@ Copies, moves and deletes run two at a time. Further jobs wait their turn. **Tra
 
 Drag files between panes, tabs, folders, places and other apps. Dropping on the same drive moves, and dropping on another drive copies. Hold **Ctrl** to copy or **Shift** to move. A label at the pointer says what will happen.
 
+Rest on a folder during a drag to see what is inside, and go on from folder to folder without letting go. A highlighted row shows where the file will land. Files that are already there are listed too, and dropping on one puts yours beside it. To turn this off, use **Open folders while dragging** in Settings.
+
+The **Shelf** rises from the bottom of the window when you start to drag files. Drop files from several folders there, open the folder where you want them, and choose **Copy here** or **Move here**. The files stay where they are until then. The **Shelf** button below the files opens and closes it, and taking a card off never deletes the file.
+
 **New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. Both also work for search results. **Open with…** is not offered for items inside archives, on phones or in the Recycle Bin.
 
 ## Properties

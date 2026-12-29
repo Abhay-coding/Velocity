@@ -130,10 +130,8 @@ impl Thumbnails {
                         }
                         let (index, image) = (*index, if crate::phones::is_phone(path) {
                             crate::phones::thumbnail(path, &token).and_then(|picture| crate::preview::small_picture(&picture, edge))
-                        } else if has_icon(path) {
-                            shell_picture::icon(path, edge)
                         } else {
-                            crate::preview::load_thumbnail(path, limit, edge, &token)
+                            picture(path, limit, edge, &token)
                         });
                         let (revision, token, held) = (revision.clone(), token.clone(), held.clone());
                         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -146,6 +144,19 @@ impl Thumbnails {
             });
         }
     }
+}
+
+fn picture(path: &std::path::Path, limit: u64, edge: u32, token: &AtomicBool) -> Option<image::RgbaImage> {
+    if has_icon(path) {
+        shell_picture::icon(path, edge)
+    } else {
+        crate::preview::load_thumbnail(path, limit, edge, token)
+    }
+}
+
+/// The picture of one file outside of a pane.
+pub(crate) fn card_picture(path: &std::path::Path, limit: u64, edge: u32) -> Option<image::RgbaImage> {
+    picture(path, limit, edge, &AtomicBool::new(false))
 }
 
 fn show(
