@@ -31,6 +31,8 @@ use crate::{
 
 mod archive;
 mod batch_dialog;
+mod cascade;
+pub(crate) mod decorations;
 mod box_select;
 mod clipboard;
 mod compress;
@@ -47,6 +49,9 @@ mod found;
 mod handed;
 mod model;
 mod phones;
+mod peek;
+mod recycle_shot;
+mod paired_devices;
 mod photos;
 mod devices;
 pub(crate) mod hidden;
@@ -63,6 +68,7 @@ pub(crate) use drag::{data_object, shell_items};
 pub(crate) use places::home_folder;
 mod resume;
 mod sessions;
+mod shelf;
 mod sizes;
 mod tags;
 pub(crate) use tags::moved;
@@ -110,6 +116,7 @@ pub(crate) struct Browser {
     dock: dock::Dock,
     places: Arc<Mutex<Vec<places::Place>>>,
     thumbnails: thumbnails::Thumbnails,
+    peek: Rc<RefCell<Option<peek::Request>>>,
     sizes: sizes::Sizes,
     dialogs: batch_dialog::Dialogs,
     review_plan: Arc<Mutex<Option<transfers::Plan>>>,
@@ -165,6 +172,7 @@ impl Browser {
             state: Arc::default(),
             dock: dock::Dock::new(services.preview.1),
             thumbnails: thumbnails::Thumbnails::new(services.preview.1),
+            peek: Rc::default(),
             sizes: Default::default(),
             dialogs: Default::default(),
             review_plan: Arc::default(),
@@ -209,7 +217,15 @@ impl Browser {
         crate::explorer_menu::wire(ui);
         crate::options::wire(ui);
         browser.wire_clean_up(ui);
+        browser.wire_recycle_shot(ui);
+        browser.wire_device_share(ui);
+        let weak = ui.as_weak();
+        ui.global::<crate::FileDesk>().on_open_bookmarks(move || {
+            if let Some(ui) = weak.upgrade() { crate::bookmarks::open(ui.get_dark()); }
+        });
         browser.wire_drag(ui);
+        browser.wire_peek(ui);
+        browser.wire_shelf(ui);
         browser.wire_archives(ui);
         browser.wire_phones(ui);
         browser.wire_questions(ui);
@@ -464,7 +480,7 @@ impl Browser {
                 }
                 return;
             };
-            let count = if tab.split { 2 } else { 1 };
+            let count = tab.visible();
             let revision = self.services.index_revision.load(Ordering::Relaxed);
             for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
                 if pane.needs_read() || refresh == Some(slot) {
@@ -489,7 +505,7 @@ impl Browser {
         for request in requests {
             self.load(ui, request);
         }
-        (0..2).for_each(|slot| self.measure_pane(ui, slot));
+        (0..model::MAX_PANES).for_each(|slot| self.measure_pane(ui, slot));
         self.tidy_archives();
         self.follow_phones();
     }
@@ -531,8 +547,7 @@ impl Browser {
                 }
                 tokio::task::spawn_blocking(move || {
                     let _slot = slot;
-                    if let Some(path) = request.view.location.phone() {
-                        return phones::list(&request, path, &|entries| {
+                    let publish = |entries| {
                             let state = early.1.clone();
                             let _ = early.0.upgrade_in_event_loop(move |ui| {
                                 let mut state = state.lock().unwrap();
@@ -545,9 +560,11 @@ impl Browser {
                                     paint_pane(&ui, &state.active().unwrap().panes[slot], slot, true);
                                 }
                             });
-                        });
+                    };
+                    if let Some(path) = request.view.location.phone() {
+                        return phones::list(&request, path, &publish);
                     }
-                    model::list(&request)
+                    model::list_progressive(&request, publish)
                 })
                 .await
                 .unwrap_or_else(|error| Err(io::Error::other(error)))
@@ -555,10 +572,11 @@ impl Browser {
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let mut state = state.lock().unwrap();
                 if let Some(tab) = state.active_mut().filter(|tab| tab.id == key.tab) {
+                    let count = tab.visible();
                     for (slot, pane) in tab
                         .panes
                         .iter_mut()
-                        .take(if tab.split { 2 } else { 1 })
+                        .take(count)
                         .enumerate()
                     {
                         if pane.key(tab.id) == key && !pane.entries.is_empty() {
@@ -665,6 +683,11 @@ impl Browser {
             this.present(&ui, None);
             ui.invoke_focus_list();
         });
+        handle!(on_select_arrangement, |this, ui, choice| {
+            this.edit(&ui, |state| state.arrange(choice));
+            this.present(&ui, None);
+            ui.invoke_focus_list();
+        });
         handle!(on_join_tab, |this, ui, id| {
             this.edit(&ui, |state| state.join(id));
             this.present(&ui, None);
@@ -676,7 +699,7 @@ impl Browser {
                     return false;
                 };
                 let slot = slot as usize;
-                if slot == tab.active || slot > usize::from(tab.split) {
+                if slot == tab.active || slot >= tab.visible() {
                     return false;
                 }
                 tab.active = slot;
@@ -832,6 +855,10 @@ impl Browser {
                     5 => pane.layout.kind = value != 0,
                     7 => pane.layout.folder_sizes = value != 0,
                     8 => pane.layout.created = value != 0,
+                    9 if pane.view().location.path().is_some() => {
+                        pane.layout.category = model::Category::from_number(value);
+                        pane.set_scroll(0.);
+                    }
                     _ => return false,
                 }
                 true
@@ -850,6 +877,7 @@ impl Browser {
         });
         handle!(on_request_thumbnails, |this, ui, slot, first, end| {
             let slot = slot as usize;
+            if slot >= model::MAX_PANES || first < 0 || end < 0 { return; }
             let token = this.thumbnails.supersede(slot);
             let weak = ui.as_weak();
             let browser = this.clone();
@@ -864,7 +892,10 @@ impl Browser {
             this.navigate(&ui, |pane| pane.filter(query.trim().to_owned(), recursive));
         });
         handle!(on_clear_filter, |this, ui| {
-            this.navigate(&ui, Pane::clear_filter);
+            this.navigate(&ui, |pane| {
+                let category = std::mem::take(&mut pane.layout.category);
+                pane.clear_filter() || category != model::Category::All
+            });
         });
         handle!(on_select_row, |this, ui, index| {
             let mut state = this.state.lock().unwrap();
@@ -907,12 +938,10 @@ impl Browser {
         });
         handle!(on_index_published, |this, ui| {
             if ui.window().is_visible()
-                && [ui.get_first(), ui.get_second()]
-                    .iter()
-                    .enumerate()
-                    .any(|(slot, pane)| {
-                        (slot == 0 || ui.get_split()) && pane.indexed && !pane.query.is_empty()
-                    })
+                && (0..ui.get_pane_count() as usize).any(|slot| {
+                    let pane = pane_model(&ui, slot);
+                    pane.indexed && !pane.query.is_empty()
+                })
             {
                 this.edit(&ui, |_| ());
                 this.present(&ui, None);
@@ -951,6 +980,10 @@ impl Browser {
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
                         color: place.color,
+                        decoration: match &place.destination {
+                            places::Destination::Folder(path) => decorations::color(path),
+                            _ => 0,
+                        },
                         address: match &place.destination {
                             places::Destination::Folder(path) => display(path).into(),
                             places::Destination::Phone(name) => crate::phones::display(&crate::phones::root(name)).into(),
@@ -958,6 +991,7 @@ impl Browser {
                         },
                     })
                     .collect::<Vec<_>>();
+                ui.set_device_places(places.iter().filter(|place| matches!(place.glyph.as_str(), "phone" | "drive" | "usb")).count() as i32);
                 *state.lock().unwrap() = places;
                 ui.set_places(ModelRc::new(VecModel::from(rows)));
             });
@@ -994,17 +1028,13 @@ impl Browser {
         if token.load(Ordering::Acquire) || first >= end {
             return;
         }
-        let pane_ui = if slot == 0 {
-            ui.get_first()
-        } else {
-            ui.get_second()
-        };
+        let pane_ui = pane_model(ui, slot);
         let state = self.state.lock().unwrap();
         let Some(tab) = state.active() else { return };
         let Some(pane) = tab
             .panes
             .get(slot)
-            .filter(|_| slot == 0 || tab.split)
+            .filter(|_| slot < tab.visible())
         else {
             return;
         };
@@ -1014,7 +1044,7 @@ impl Browser {
         let tiled = pane.layout.mode.tiled();
         let scale = ui.window().scale_factor();
         let edge = if tiled {
-            let width = if pane.layout.mode == ViewMode::Thumbnails { pane.layout.tile } else { 128 };
+            let width = if matches!(pane.layout.mode, ViewMode::Thumbnails | ViewMode::Photos) { pane.layout.tile } else { 128 };
             thumbnails::edge_for(width as f32 * scale * ui.global::<Theme>().get_text_scale())
         } else {
             // Lists only show the icons of apps and shortcuts.
@@ -1059,7 +1089,7 @@ impl Browser {
                 let pane = tab.active();
                 pane.selected().is_some_and(|i| !pane.entries[i].shell && !pane.entries[i].row.folder)
             }),
-            split: tab.is_some_and(|tab| tab.split),
+            split: tab.is_some_and(|tab| tab.visible() > 1),
             files: tab.is_some_and(|tab| {
                 let pane = tab.active();
                 pane.selected()
@@ -1118,7 +1148,7 @@ impl Browser {
                     }
                 }
                 Action::SwitchPane => {
-                    ui.invoke_activate_pane(1 - ui.get_active_pane());
+                    ui.invoke_activate_pane((ui.get_active_pane() + 1) % ui.get_pane_count().max(1));
                     ui.invoke_focus_list();
                 }
                 Action::Preview => ui.invoke_toggle_preview(),
@@ -1187,9 +1217,14 @@ impl Browser {
                 }
                 Action::AddToShelf => {
                     crate::shelf::add(self.selected_files(), None);
-                    crate::shelf::show(ui.get_dark());
+                    ui.global::<crate::FileDesk>().set_shelf_open(true);
                 }
                 Action::Shelf => crate::shelf::show(ui.get_dark()),
+                Action::Bookmarks => crate::bookmarks::open(ui.get_dark()),
+                Action::RecycleShot => ui.global::<crate::RecycleShotDesk>().invoke_start(),
+                Action::SendToDevice => self.open_paired_devices(ui, false),
+                Action::PairedDevices => self.open_paired_devices(ui, true),
+                Action::TemporarySearch => crate::config_recovery::open_temporary_search(ui),
                 Action::Downloads => crate::downloads::show(ui.get_dark()),
                 Action::Discovery => crate::discovery::open(ui.get_dark()),
                 Action::CopyPath | Action::CopyName | Action::OpenContaining => {
@@ -1319,8 +1354,12 @@ impl Browser {
     }
 
     fn show_other(&self, ui: &WorkspaceWindow) {
+        if ui.get_pane_count() > 2 {
+            ui.set_action_notice("Focus a destination pane with Alt+1 through Alt+4, then open or paste there.".into());
+            return;
+        }
         let slot = self.edit(ui, |state| {
-            let tab = state.active_mut().filter(|tab| tab.split)?;
+            let tab = state.active_mut().filter(|tab| tab.visible() == 2)?;
             let pane = tab.active();
             let entry = pane.entries.get(pane.selected()?)?;
             if entry.shell {
@@ -1488,7 +1527,7 @@ fn with_apartment(action: impl FnOnce() -> Result<(), OpenError>) -> Result<(), 
 
 fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
     if let Some(tab) = state.active_mut() {
-        let count = if tab.split { 2 } else { 1 };
+        let count = tab.visible();
         for (slot, pane) in tab.panes.iter_mut().take(count).enumerate() {
             if (!pane.loading() || !pane.entries.is_empty()) && pane.problem.is_empty() {
                 pane.set_scroll(ui.invoke_pane_scroll(slot as i32));
@@ -1499,10 +1538,9 @@ fn save_scroll(ui: &WorkspaceWindow, state: &mut Workspace) {
 
 fn tab_label(tab: &model::Tab) -> WorkspaceTab {
     let (name, address) = pane_label(tab.active());
-    let pair = match tab.panes.as_slice() {
-        [left, right] if tab.split => format!("{}  |  {}", pane_label(left).0, pane_label(right).0),
-        _ => String::new(),
-    };
+    let pair = if tab.split {
+        tab.panes.iter().take(tab.visible()).map(|pane| pane_label(pane).0).collect::<Vec<_>>().join("  |  ")
+    } else { String::new() };
     WorkspaceTab { id: tab.id, name: name.into(), address: address.into(), pair: pair.into() }
 }
 
@@ -1548,9 +1586,8 @@ fn crumbs(path: &Path) -> Vec<&Path> {
 
 fn paint_tab(ui: &WorkspaceWindow, tab: &model::Tab) {
     paint_navigation(ui, tab);
-    paint_pane(ui, &tab.panes[0], 0, true);
-    if tab.split {
-        paint_pane(ui, &tab.panes[1], 1, true);
+    for (slot, pane) in tab.panes.iter().take(tab.visible()).enumerate() {
+        paint_pane(ui, pane, slot, true);
     }
 }
 
@@ -1560,6 +1597,8 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
     ui.set_active_tab(tab.id);
     ui.set_active_pane(tab.active as i32);
     ui.set_split(tab.split);
+    ui.set_pane_count(tab.visible() as i32);
+    ui.set_arrangement(tab.arrangement as i32);
     ui.set_can_back(pane.can_back());
     ui.set_can_forward(pane.can_forward());
     let archive = pane.view().location.archive();
@@ -1634,12 +1673,28 @@ fn status_text(pane: &Pane, (marked, bytes): (usize, u64)) -> String {
     }
 }
 
+fn pane_model(ui: &WorkspaceWindow, slot: usize) -> WorkspacePane {
+    match slot {
+        0 => ui.get_first(),
+        1 => ui.get_second(),
+        2 => ui.get_third(),
+        3 => ui.get_fourth(),
+        _ => unreachable!("Invalid workspace pane"),
+    }
+}
+
+fn set_pane_model(ui: &WorkspaceWindow, slot: usize, model: WorkspacePane) {
+    match slot {
+        0 => ui.set_first(model),
+        1 => ui.set_second(model),
+        2 => ui.set_third(model),
+        3 => ui.set_fourth(model),
+        _ => unreachable!("Invalid workspace pane"),
+    }
+}
+
 fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool) {
-    let previous = if slot == 0 {
-        ui.get_first()
-    } else {
-        ui.get_second()
-    };
+    let previous = pane_model(ui, slot);
     let visit = pane.view();
     let scope = scope_name(visit);
     let selected = pane.selected();
@@ -1712,7 +1767,18 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             created: pane.layout.created,
             size: pane.layout.size,
             kind: pane.layout.kind,
+            category: pane.layout.category as i32,
         },
+        photo_months: if rows_changed {
+            ModelRc::new(VecModel::from(pane.entries.iter().filter_map(|entry| {
+                (!entry.row.date_group.is_empty() && pane.layout.mode == ViewMode::Photos).then(|| entry.row.date_group.clone())
+            }).collect::<Vec<_>>()))
+        } else { previous.photo_months },
+        photo_starts: if rows_changed {
+            ModelRc::new(VecModel::from(pane.entries.iter().enumerate().filter_map(|(index, entry)| {
+                (!entry.row.date_group.is_empty() && pane.layout.mode == ViewMode::Photos).then_some(index as i32)
+            }).collect::<Vec<_>>()))
+        } else { previous.photo_starts },
         siblings: if rows_changed {
             ModelRc::new(VecModel::from(
                 pane.siblings
@@ -1744,11 +1810,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             previous.rows
         },
     };
-    if slot == 0 {
-        ui.set_first(model);
-    } else {
-        ui.set_second(model);
-    }
+    set_pane_model(ui, slot, model);
     if rows_changed {
         let offset = if pane.loading() && pane.entries.is_empty() {
             0.
@@ -1761,12 +1823,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
 
 /// Updates selection marks in place, so a long list keeps its rows and scroll position.
 fn paint_marks(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
-    let rows = if slot == 0 {
-        ui.get_first()
-    } else {
-        ui.get_second()
-    }
-    .rows;
+    let rows = pane_model(ui, slot).rows;
     for (index, entry) in pane.entries.iter().enumerate() {
         let marked = pane.view().marks.contains(&entry.path);
         if let Some(mut row) = rows.row_data(index).filter(|row| row.marked != marked) {
@@ -1777,7 +1834,7 @@ fn paint_marks(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
 }
 
 fn paint_tags(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
-    let rows = if slot == 0 { ui.get_first() } else { ui.get_second() }.rows;
+    let rows = pane_model(ui, slot).rows;
     let looks = tags::look_up(pane.entries.iter().map(|entry| entry.path.as_path()));
     for (index, (dots, names)) in looks.into_iter().enumerate() {
         if let Some(mut row) = rows.row_data(index).filter(|row| row.tags != dots || row.tag_names != names.as_str()) {
@@ -1789,7 +1846,7 @@ fn paint_tags(ui: &WorkspaceWindow, pane: &Pane, slot: usize) {
 
 fn revision(pane: &Pane) -> slint::SharedString {
     let key = pane.key(0);
-    if pane.view().location.phone().is_some() {
+    if pane.view().location.phone().is_some() || pane.view().recursive {
         // Rows move while a phone is still read, so no picture may stay from before.
         return format!("{}:{}:{}:{}", key.pane, key.generation, pane.entries.len(), pane.loading()).into();
     }

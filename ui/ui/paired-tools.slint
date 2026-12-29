@@ -1,0 +1,157 @@
+import { ComboBox, Slider } from "std-widgets.slint";
+import { Button, Glyph, Theme } from "theme.slint";
+import { Sheet } from "batch.slint";
+import { FileIcon } from "file-menu.slint";
+
+export global RecycleShotDesk {
+    in property <bool> open;
+    in property <bool> ready;
+    in property <bool> flying;
+    in-out property <bool> sound;
+    in property <int> target;
+    in-out property <float> aim;
+    in property <string> selection;
+    in property <string> message;
+    callback start();
+    callback action(int);
+}
+
+export component RecycleShotSheet inherits Sheet {
+    title: "Recycle Shot"; wanted-width: 490px; wanted-height: 380px;
+    callback closed();
+    function finish() { RecycleShotDesk.action(0); closed(); }
+    close => { finish(); }
+    property <bool> quiet-mode: Theme.reduce-motion || Theme.high-contrast;
+    changed quiet-mode => { if quiet-mode && RecycleShotDesk.flying { RecycleShotDesk.action(4); } }
+    Timer {
+        interval: 660ms; running: RecycleShotDesk.flying && !quiet-mode;
+        triggered => { RecycleShotDesk.action(2); }
+    }
+    VerticalLayout {
+        vertical-stretch: 1; spacing: 9px;
+        Text {
+            text: RecycleShotDesk.selection; color: Theme.ink; font-weight: 600;
+            overflow: elide; accessible-label: RecycleShotDesk.selection;
+        }
+        if !quiet-mode: track := Rectangle {
+            height: 126px; background: Theme.canvas; border-radius: 8px; border-width: 1px; border-color: Theme.rim; clip: true;
+            property <float> flight: RecycleShotDesk.flying ? 1 : 0;
+            animate flight { duration: RecycleShotDesk.flying ? 490ms : 0ms; easing: linear; }
+            property <length> runway: self.width - 60px;
+            property <length> aim-x: 30px + runway * RecycleShotDesk.aim / 100;
+            property <length> bin-x: 30px + runway * RecycleShotDesk.target / 100;
+            property <bool> aligned: abs(RecycleShotDesk.aim - RecycleShotDesk.target) <= 6;
+            Rectangle {
+                x: 30px; y: 104px; width: track.runway; height: 3px;
+                border-radius: 1.5px; background: Theme.line;
+                Rectangle {
+                    x: parent.width * (RecycleShotDesk.target - 6) / 100;
+                    width: parent.width * 0.12; height: parent.height;
+                    border-radius: 2.5px; background: Theme.accent;
+                }
+            }
+            Rectangle {
+                x: track.bin-x - 22px; y: 53px; width: 44px; height: 36px;
+                background: Theme.surface; border-width: 1px; border-color: Theme.accent; border-radius: 7px;
+                Glyph { width: 18px; height: 18px; tint: Theme.accent; commands: FileIcon.path("delete"); }
+            }
+            Rectangle {
+                width: 23px - 10px * track.flight; height: self.width;
+                border-radius: 3px + 8px * track.flight; background: Theme.ink;
+                x: track.aim-x - self.width / 2 + (track.aligned ? (track.bin-x - track.aim-x) * track.flight : 0px);
+                y: 83px - 52px * track.flight - 190px * track.flight * (1 - track.flight) + (track.aligned ? 33px : 62px) * track.flight * track.flight;
+                opacity: track.aligned ? 1 - clamp((track.flight - 0.82) / 0.18, 0, 1) : 1;
+                Rectangle { x: 0.24 * parent.width; y: 0.36 * parent.height; width: 0.52 * parent.width; height: 1px; background: Theme.canvas; }
+                Rectangle { x: 0.24 * parent.width; y: 0.60 * parent.height; width: 0.39 * parent.width; height: 1px; background: Theme.canvas; }
+            }
+            TouchArea {
+                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
+                property <length> start-y;
+                function aim-at-pointer() { RecycleShotDesk.aim = clamp((self.mouse-x - 30px) / track.runway * 100, 0, 100); }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { start-y = self.mouse-y; aim-at-pointer(); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && start-y - self.mouse-y >= 24px {
+                        aim-at-pointer(); RecycleShotDesk.action(1);
+                    }
+                }
+                moved => { if self.pressed { aim-at-pointer(); } }
+            }
+        }
+        if !quiet-mode: Slider {
+            minimum: 0; maximum: 100; value <=> RecycleShotDesk.aim;
+            enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
+            accessible-label: "Aim. Target " + RecycleShotDesk.target + " out of 100.";
+        }
+        Text {
+            text: quiet-mode && RecycleShotDesk.ready ? "Move the listed items to the Recycle Bin." : RecycleShotDesk.message;
+            color: Theme.muted; wrap: word-wrap; vertical-stretch: 1; accessible-live-region: polite;
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            Button { text: "Cancel"; compact: true; quiet: true; init => { self.focus-button(); } clicked => { finish(); } }
+            if !quiet-mode: Button {
+                text: RecycleShotDesk.sound ? "Sound on" : "Sound off"; compact: true; quiet: true;
+                accessible-name: RecycleShotDesk.sound ? "Mute Recycle Shot" : "Enable Recycle Shot sound";
+                clicked => { RecycleShotDesk.sound = !RecycleShotDesk.sound; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Recycle directly"; compact: true; primary: quiet-mode;
+                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying; clicked => { RecycleShotDesk.action(3); }
+            }
+            if !quiet-mode: Button {
+                text: "Take shot"; compact: true; primary: true;
+                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying; clicked => { RecycleShotDesk.action(1); }
+            }
+        }
+    }
+}
+
+export global DeviceShareDesk {
+    in property <bool> open;
+    in property <bool> busy;
+    in property <bool> browsing;
+    in property <bool> can-browse;
+    in property <string> files;
+    in property <int> count;
+    in property <string> message;
+    in property <[string]> recipients;
+    in-out property <int> recipient: -1;
+    callback start(bool);
+    callback action(int);
+}
+
+export component DeviceShareSheet inherits Sheet {
+    title: DeviceShareDesk.browsing ? "Browse paired devices" : "Send to paired device"; wanted-width: 520px; wanted-height: 315px;
+    callback closed();
+    close => { DeviceShareDesk.action(0); closed(); }
+    VerticalLayout {
+        vertical-stretch: 1; spacing: 9px;
+        if !DeviceShareDesk.browsing: Text { text: DeviceShareDesk.count + " selected item(s)"; color: Theme.ink; font-weight: 600; }
+        if !DeviceShareDesk.browsing: Text { text: DeviceShareDesk.files; color: Theme.ink; overflow: elide; }
+        HorizontalLayout {
+            spacing: 7px;
+            Button { text: "Choose KDE Connect…"; compact: true; enabled: !DeviceShareDesk.busy; clicked => { DeviceShareDesk.action(1); } }
+            Button { text: "Find devices"; compact: true; enabled: !DeviceShareDesk.busy; clicked => { DeviceShareDesk.action(2); } }
+        }
+        if DeviceShareDesk.recipients.length > 0: ComboBox {
+            model: DeviceShareDesk.recipients; current-index <=> DeviceShareDesk.recipient;
+            enabled: !DeviceShareDesk.busy; accessible-label: "Paired recipient";
+        }
+        Text { text: DeviceShareDesk.message; color: Theme.muted; wrap: word-wrap; vertical-stretch: 1; accessible-live-region: polite; }
+        HorizontalLayout {
+            spacing: 7px;
+            Button { text: DeviceShareDesk.busy ? "Stop waiting" : "Close"; compact: true; quiet: true; clicked => { root.close(); } }
+            Rectangle { horizontal-stretch: 1; }
+            if !DeviceShareDesk.browsing: Button {
+                text: "Send selected files"; compact: true; primary: true;
+                enabled: !DeviceShareDesk.busy && DeviceShareDesk.recipient >= 0; clicked => { DeviceShareDesk.action(3); }
+            }
+            if DeviceShareDesk.browsing: Button {
+                text: "Browse in KDE Connect"; compact: true; primary: true;
+                enabled: !DeviceShareDesk.busy && DeviceShareDesk.can-browse && DeviceShareDesk.recipient >= 0;
+                clicked => { DeviceShareDesk.action(4); }
+            }
+        }
+    }
+}

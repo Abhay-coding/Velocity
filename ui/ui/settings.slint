@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { Group, Row, Segments, SwitchRow } from "rows.slint";
 import { Sheet } from "batch.slint";
@@ -17,6 +17,21 @@ export global SettingsDesk {
     // Windows 11 can blur what is behind a window.
     in property <bool> glass-ready;
     in property <bool> animations: true;
+    in property <bool> hover-folder-peeks: true;
+    in property <bool> cascade-folders: true;
+    in property <bool> recycle-shot;
+    in property <int> sidebar-density: 1;
+    in property <bool> sidebar-tags: true;
+    in property <bool> sidebar-dividers: true;
+    in property <bool> dock-devices;
+    in property <bool> sidebar-icons-only;
+    in-out property <string> style-accent;
+    in-out property <string> style-tint;
+    in-out property <int> style-strength;
+    in-out property <bool> style-fill;
+    in property <bool> style-pending;
+    in property <string> style-wallpaper;
+    in property <string> style-status;
     // 0 normal, 1 larger, 2 large, 3 largest
     in property <int> text-size;
     // Two fingers sideways on the touchpad go back and forward.
@@ -38,6 +53,8 @@ export global SettingsDesk {
     callback choose-theme(int);
     callback choose-accent(bool);
     callback choose-text-size(int);
+    callback choose-sidebar-density(int);
+    callback edit-style(int);
     // "glass", "animations", "swipe" or "ask-delete"
     callback turn(string, bool);
     callback start-with-windows(bool);
@@ -163,8 +180,8 @@ export component SettingsSheet inherits Sheet {
     callback toggle-remember();
     callback shortcuts();
     callback windows-settings();
-    function finish() { SettingsDesk.open = false; closed(); }
-    function leave() { SettingsDesk.open = false; }
+    function finish() { SettingsDesk.edit-style(2); SettingsDesk.open = false; closed(); }
+    function leave() { SettingsDesk.edit-style(2); SettingsDesk.open = false; }
     property <int> page: detached && SettingsDesk.page == 2 ? 0 : SettingsDesk.page;
     changed page => { scroll.content-y = 0px; }
     title: "Settings"; wanted-width: 760px; wanted-height: 560px;
@@ -202,6 +219,53 @@ export component SettingsSheet inherits Sheet {
                             padding: 10px; spacing: 10px;
                             for name[index] in ["Follow Windows", "Light", "Dark"]: ThemeCard { name: name; kind: index; chosen: SettingsDesk.theme == index; starts: true; choose => { SettingsDesk.choose-theme(index); } }
                         }
+                        HorizontalLayout {
+                            padding: 10px; spacing: 7px;
+                            for name[index] in ["Charcoal", "Light Rose", "Violet Dark", "Violet Light"]: Button {
+                                text: name; compact: true; quiet: true; active: SettingsDesk.theme == index + 3;
+                                clicked => { SettingsDesk.choose-theme(index + 3); }
+                            }
+                        }
+                    }
+                    Group {
+                        title: "Personalize colors";
+                        VerticalLayout {
+                            padding: 9px; spacing: 7px;
+                            if Theme.high-contrast: Text { text: "Windows high contrast is active."; color: Theme.muted; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 7px;
+                                LineEdit { placeholder-text: "Accent #RRGGBB"; accessible-label: "Accent hex color"; text <=> SettingsDesk.style-accent; }
+                                LineEdit { placeholder-text: "Tint #RRGGBB"; accessible-label: "Background tint hex color"; text <=> SettingsDesk.style-tint; }
+                            }
+                            HorizontalLayout {
+                                spacing: 7px;
+                                Text { text: "Tint strength"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                Segments { name: "Tint strength"; options: ["Off", "10%", "20%"];
+                                    chosen: round(SettingsDesk.style-strength / 10); choose(index) => { SettingsDesk.style-strength = index * 10; } }
+                            }
+                            HorizontalLayout {
+                                spacing: 7px;
+                                Button { text: "Choose picture…"; compact: true; clicked => { SettingsDesk.edit-style(3); } }
+                                Text { text: SettingsDesk.style-wallpaper; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                if SettingsDesk.style-wallpaper != "": Button { text: "Remove"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(4); } }
+                            }
+                            if SettingsDesk.style-wallpaper != "": Segments { name: "Picture placement"; options: ["Fit", "Fill"];
+                                chosen: SettingsDesk.style-fill ? 1 : 0; choose(index) => { SettingsDesk.style-fill = index == 1; SettingsDesk.edit-style(0); } }
+                            Rectangle {
+                                height: 41px; border-radius: 6px; border-width: 1px; border-color: Theme.rim; background: Theme.selection;
+                                Text { x: 9px; text: "Selected item"; color: Theme.selection-ink; vertical-alignment: center; }
+                                Button { x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; text: "Primary action"; compact: true; primary: true; }
+                            }
+                            if SettingsDesk.style-status != "": Text { text: SettingsDesk.style-status; color: Theme.danger; wrap: word-wrap; accessible-live-region: polite; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button { text: "Preview"; compact: true; clicked => { SettingsDesk.edit-style(0); } }
+                                Button { text: "Apply"; compact: true; primary: true; clicked => { SettingsDesk.edit-style(1); } }
+                                if SettingsDesk.style-pending: Button { text: "Cancel"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(2); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: "Reset"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(5); } }
+                            }
+                        }
                     }
                     Group {
                         title: "Look";
@@ -219,14 +283,37 @@ export component SettingsSheet inherits Sheet {
                             Segments { name: "Text size"; options: ["100%", "110%", "125%", "150%"]; chosen: SettingsDesk.text-size; choose(index) => { SettingsDesk.choose-text-size(index); } }
                         }
                         SwitchRow {
-                            icon: "M 1.5 8 H 4 L 6 3 L 9.5 13 L 11.5 8 H 14.5"; title: "Animations"; note: "Short, soft movement when things open and change"; last: true;
+                            icon: "M 1.5 8 H 4 L 6 3 L 9.5 13 L 11.5 8 H 14.5"; title: "Animations"; note: "Short, soft movement when things open and change";
                             on: SettingsDesk.animations; turn(on) => { SettingsDesk.turn("animations", on); }
+                        }
+                        SwitchRow {
+                            icon: FileIcon.path("folder"); title: "Folder peeks on hover";
+                            note: "Show a few photos or videos in the file grid. Press F8 on a selected folder to peek with the keyboard.";
+                            on: SettingsDesk.hover-folder-peeks; turn(on) => { SettingsDesk.turn("hover-folder-peeks", on); }
+                            last: true;
                         }
                     }
                 }
                 if page == 1: Page {
                     Group {
+                        title: "Sidebar properties";
+                        Row {
+                            icon: FileIcon.path("view"); title: "Density"; note: "Spacing between places";
+                            Segments { name: "Sidebar density"; options: ["Compact", "Normal", "Roomy"]; chosen: SettingsDesk.sidebar-density;
+                                choose(index) => { SettingsDesk.choose-sidebar-density(index); } }
+                        }
+                        SwitchRow { icon: FileIcon.path("tag"); title: "Show tags"; on: SettingsDesk.sidebar-tags; turn(on) => { SettingsDesk.turn("sidebar-tags", on); } }
+                        SwitchRow { icon: FileIcon.path("drive"); title: "Dock devices at the bottom"; on: SettingsDesk.dock-devices; turn(on) => { SettingsDesk.turn("dock-devices", on); } }
+                        SwitchRow { icon: FileIcon.path("view"); title: "Show section dividers"; on: SettingsDesk.sidebar-dividers; turn(on) => { SettingsDesk.turn("sidebar-dividers", on); } }
+                        SwitchRow { icon: FileIcon.path("folder"); title: "Icons only"; on: SettingsDesk.sidebar-icons-only; last: true; turn(on) => { SettingsDesk.turn("sidebar-icons-only", on); } }
+                    }
+                    Group {
                         title: "Moving around";
+                        SwitchRow {
+                            icon: FileIcon.path("folder"); title: "Open folders while dragging";
+                            note: "Hold a file over a folder to open a panel of its subfolders.";
+                            on: SettingsDesk.cascade-folders; turn(on) => { SettingsDesk.turn("cascade-folders", on); }
+                        }
                         SwitchRow {
                             icon: "M 2 8 H 14 M 5 5 L 2 8 L 5 11 M 11 5 L 14 8 L 11 11"; title: "Swipe with two fingers"; note: "On the touchpad: left to right goes back, right to left goes forward";
                             on: SettingsDesk.swipe; turn(on) => { SettingsDesk.turn("swipe", on); } last: detached;
@@ -238,6 +325,11 @@ export component SettingsSheet inherits Sheet {
                     }
                     Group {
                         title: "Files";
+                        SwitchRow {
+                            icon: FileIcon.path("delete"); title: "Recycle Shot";
+                            note: "Add an optional aiming game to the command palette.";
+                            on: SettingsDesk.recycle-shot; turn(on) => { SettingsDesk.turn("recycle-shot", on); }
+                        }
                         SwitchRow {
                             icon: FileIcon.path("eye"); title: "Show hidden items"; note: "Files and folders that Windows normally keeps out of sight";
                             on: BarDesk.hidden-items; turn(on) => { BarDesk.run("hidden_items"); }
@@ -317,8 +409,8 @@ export component SettingsSheet inherits Sheet {
                     Group {
                         title: "This PC";
                         Row {
-                            icon: FileIcon.path("clean"); title: "Clean up"; note: "Find temporary files and caches, look at them first, then free the space";
-                            Button { text: "Open…"; accessible-name: "Open Clean up"; tip: ""; compact: true; clicked => { finish(); SettingsDesk.clean-up(); } }
+                            icon: FileIcon.path("clean"); title: "Free Up Space"; note: "Review caches, large items and identical files";
+                            Button { text: "Open…"; accessible-name: "Open Free Up Space"; tip: ""; compact: true; clicked => { finish(); SettingsDesk.clean-up(); } }
                         }
                         Row {
                             icon: FileIcon.path("tour"); title: "Tour"; note: "A minute with what Velocity can do";

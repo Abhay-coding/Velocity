@@ -3,6 +3,8 @@ export global Theme {
     in property <bool> high-contrast;
     in property <bool> windows-reduce-motion;
     out property <bool> reduce-motion: windows-reduce-motion || !animations;
+    out property <duration> thumbnail-fade: reduce-motion ? 0ms : 90ms;
+    out property <duration> folder-motion: reduce-motion ? 0ms : 320ms;
     in property <float> windows-text-scale: 1;
     // The size chosen in Settings, on top of the one in Windows.
     in property <float> text-size: 1;
@@ -19,19 +21,35 @@ export global Theme {
     out property <bool> frosted: glass && !high-contrast;
     // Off keeps the interface still, as when Windows itself has animations off.
     in property <bool> animations: true;
+    in property <bool> hover-folder-peeks: true;
+    in property <bool> cascade-folders: true;
+    in property <bool> charcoal;
+    in property <bool> personal-accent;
+    in property <color> personal-accent-color;
+    in property <color> personal-accent-ink;
+    in property <color> surface-tint;
+    in property <float> surface-strength;
+    in property <image> wallpaper;
+    in property <bool> wallpaper-fill;
+    in property <int> sidebar-density: 1;
+    in property <bool> sidebar-tags: true;
+    in property <bool> sidebar-dividers: true;
+    in property <bool> dock-devices;
+    in property <bool> sidebar-icons-only;
     // The two brand folds: lime marks focus and primary actions, violet marks selection.
     // Light mode uses violet for both because lime is unreadable on white.
-    out property <color> canvas: high-contrast ? system-canvas : frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? #0b0c10 : #f4f4f8;
+    // Slint's mix factor is the weight of the receiver.
+    out property <color> canvas: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? (charcoal ? #222326 : #0b0c10) : #f4f4f8, surface-strength);
     // The canvas behind a whole window. The renderer clears with it as it is, so its color holds its opacity already.
     out property <color> backdrop: frosted ? (dark ? #06070994 : #91919499) : canvas;
-    out property <color> surface: high-contrast ? system-canvas : frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? #13141a : #ffffff;
-    out property <color> chrome: high-contrast ? system-canvas : dark ? #191b22 : #fafafd;
+    out property <color> surface: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? (charcoal ? #2a2b2d : #13141a) : #ffffff, surface-strength);
+    out property <color> chrome: high-contrast ? system-canvas : surface-tint.mix(dark ? (charcoal ? #27282b : #191b22) : #fafafd, surface-strength);
     // A heading inside a panel. Menus and sheets stay solid, because they lie on other text.
     out property <color> band: frosted ? (dark ? #ffffff0a : #ffffff66) : chrome;
     out property <color> control: high-contrast ? system-canvas : frosted ? (dark ? #ffffff12 : #ffffff9e) : dark ? #191b22 : #ffffff;
     out property <color> hover: high-contrast ? system-canvas : frosted ? (dark ? #ffffff17 : #1a1a3012) : dark ? #20222b : #ececf3;
-    out property <color> pressed: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.28) : frosted ? (dark ? #7a63d473 : #c0affa99) : dark ? #383058 : #dcd3fb;
-    out property <color> selection: high-contrast ? system-highlight : windows-accent ? accent.with-alpha(0.19) : frosted ? (dark ? #7a63d459 : #cfc2fc80) : dark ? #28233f : #ebe6fd;
+    out property <color> pressed: high-contrast ? system-highlight : personal-accent ? accent.mix(chrome, 0.28) : windows-accent ? accent.with-alpha(0.28) : frosted ? (dark ? #7a63d473 : #c0affa99) : dark ? #383058 : #dcd3fb;
+    out property <color> selection: high-contrast ? system-highlight : personal-accent ? accent.mix(chrome, 0.19) : windows-accent ? accent.with-alpha(0.19) : frosted ? (dark ? #7a63d459 : #cfc2fc80) : dark ? #28233f : #ebe6fd;
     out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
     out property <color> line: high-contrast ? system-ink : frosted ? (dark ? #ffffff3d : #1a1a3038) : dark ? #3a3d49 : #c8c8d6;
     out property <color> rim: high-contrast ? system-ink : frosted ? (dark ? #ffffff1f : #1a1a3021) : dark ? #262933 : #dedee8;
@@ -39,9 +57,9 @@ export global Theme {
     out property <color> ink: high-contrast ? system-ink : dark ? #f4f5f7 : #14141c;
     out property <color> muted: high-contrast ? system-ink : frosted ? (dark ? #bcc0cc : #454757) : dark ? #a4a8b5 : #565868;
     out property <color> icon: high-contrast ? system-ink : dark ? #b4b8c4 : #545666;
-    out property <color> accent: high-contrast ? system-highlight : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #ceff45 : #5a3fd0;
-    out property <color> action-hover: high-contrast ? system-highlight : windows-accent ? accent : dark ? #deff80 : #4a31b4;
-    out property <color> action-ink: high-contrast ? system-highlight-ink : dark ? #141a02 : #ffffff;
+    out property <color> accent: high-contrast ? system-highlight : personal-accent ? personal-accent-color : windows-accent ? (dark ? windows-accent-on-dark : windows-accent-on-light) : dark ? #ceff45 : #5a3fd0;
+    out property <color> action-hover: high-contrast ? system-highlight : personal-accent || windows-accent ? accent : dark ? #deff80 : #4a31b4;
+    out property <color> action-ink: high-contrast ? system-highlight-ink : personal-accent ? personal-accent-ink : dark ? #141a02 : #ffffff;
     out property <color> scrim: dark ? #050607c4 : #17191d80;
     out property <color> shadow: high-contrast ? transparent : dark ? #00000059 : #17191d1f;
     out property <color> mark-start: high-contrast ? system-ink : dark ? #ceff45 : #14141c;
@@ -242,6 +260,11 @@ export component Button inherits Rectangle {
 export component VelocityWindow inherits Window {
     icon: @image-url("../assets/velocity.png");
     background: Theme.backdrop;
+    if !Theme.high-contrast && Theme.wallpaper.width > 0: Image {
+        width: root.width; height: root.height; source: Theme.wallpaper;
+        image-fit: Theme.wallpaper-fill ? cover : contain; opacity: 0.22;
+        accessible-role: none;
+    }
     @children
     HintLabel { room-x: root.width; room-y: root.height; }
 }
@@ -303,6 +326,7 @@ export component EntryIcon inherits Rectangle {
     in property <bool> folder;
     in property <string> category;
     in property <bool> selected;
+    in property <int> folder-color;
     width: round(18px / 1phx) * 1phx;
     height: self.width;
     accessible-role: none;
@@ -326,5 +350,11 @@ export component EntryIcon inherits Rectangle {
     if Theme.high-contrast: EntryLines {
         width: parent.width; height: parent.height;
         folder: root.folder; category: root.category; selected: root.selected;
+    }
+    if folder && folder-color > 0 && !Theme.high-contrast: Rectangle {
+        width: max(6px, parent.width * 0.23); height: self.width;
+        x: parent.width - self.width; y: parent.height - self.height;
+        border-radius: self.width / 2; border-width: 1px; border-color: Theme.chrome;
+        background: Theme.tag(folder-color - 1);
     }
 }

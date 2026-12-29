@@ -1,7 +1,10 @@
 import { FileDesk, Question, TransferPanel } from "files.slint";
+import { DeviceShareDesk, DeviceShareSheet, RecycleShotDesk, RecycleShotSheet } from "paired-tools.slint";
+export { DeviceShareDesk, RecycleShotDesk }
 import { FileIcon, FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ExplorerCommand, FileCommand } from "file-menu.slint";
 export { ShelfWindow, ShelfRow } from "shelf.slint";
+export { BookmarksWindow, BookmarkRow, BookmarkPair } from "bookmarks.slint";
 export { DownloadsWindow, DownloadRow } from "downloads.slint";
 export { DiskUsageWindow, UsageRow } from "disk-usage.slint";
 export { DiscoveryWindow, DiscoveryRow } from "discovery.slint";
@@ -9,7 +12,7 @@ import { PreviewHost, PreviewKind, PreviewView, PreviewContent, PreviewDivider }
 export { PreviewHost, PreviewKind, PreviewView, PreviewLine, PreviewSpan, PreviewPage, PreviewFact, PreviewRow, PreviewTable } from "preview.slint";
 export { QuickLookWindow } from "quick-look.slint";
 export { PropertiesWindow, Fact, KindShare } from "properties.slint";
-export { CleanupWindow, CleanRow } from "cleanup.slint";
+export { CleanupWindow, CleanRow, HeavyRow } from "cleanup.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 export { CommandState, CommandItem } from "commands.slint";
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
@@ -18,7 +21,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
-export { FileDesk, TransferRow } from "files.slint";
+export { CascadePanel, FileDesk, TransferRow } from "files.slint";
 import { BoxCatcher, BoxDesk } from "box-select.slint";
 export { BoxDesk, BoxReach } from "box-select.slint";
 import { BarDesk, BarSheet } from "toolbar.slint";
@@ -464,6 +467,10 @@ export component SearchBar inherits VelocityWindow {
     in property <bool> split <=> shell.split;
     in property <WorkspacePane> first <=> shell.first;
     in property <WorkspacePane> second <=> shell.second;
+    in property <WorkspacePane> third <=> shell.third;
+    in property <WorkspacePane> fourth <=> shell.fourth;
+    in property <int> pane-count <=> shell.pane-count;
+    in property <int> arrangement <=> shell.arrangement;
     out property <[WorkspaceRow]> items <=> shell.items;
     out property <int> selected-row <=> shell.selected-row;
     out property <string> location <=> shell.location;
@@ -497,6 +504,7 @@ export component SearchBar inherits VelocityWindow {
     in-out property <int> organizer-field <=> shell.organizer-field;
     in property <[string]> rename-plan <=> shell.rename-plan;
     in property <[WorkspacePlace]> places <=> shell.places;
+    in property <int> device-places <=> shell.device-places;
     out property <bool> places-wide <=> shell.places-wide;
     out property <bool> stacked <=> shell.stacked;
     out property <length> pane-content-height <=> shell.pane-content-height;
@@ -545,6 +553,7 @@ export component SearchBar inherits VelocityWindow {
     callback open-row <=> shell.open-row;
     callback activate-pane <=> shell.activate-pane;
     callback toggle-split <=> shell.toggle-split;
+    callback select-arrangement <=> shell.select-arrangement;
     callback swap-panes <=> shell.swap-panes;
     callback join-tab <=> shell.join-tab;
     callback show-other <=> shell.show-other;
@@ -2686,6 +2695,14 @@ export component SearchBar inherits VelocityWindow {
     if ExplorerMenu.open: ExplorerSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if RecycleShotDesk.open: RecycleShotSheet {
+        width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
+    }
+    if DeviceShareDesk.open: DeviceShareSheet {
+        width: root.width; height: root.height;
+        closed => { if browsing { root.focus-list(); } else { result-keys.focus(); } }
     }
     if TourDesk.open: TourSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;

@@ -217,7 +217,7 @@ impl Browser {
             if changed.is_empty() {
                 return;
             }
-            let mut model = if drawing.slot == 0 { ui.get_first() } else { ui.get_second() };
+            let mut model = super::pane_model(&ui, drawing.slot as usize);
             for index in changed {
                 if let Some(mut row) = model.rows.row_data(index) {
                     row.marked = !row.marked;
@@ -225,7 +225,7 @@ impl Browser {
                 }
             }
             model.status = status_text(pane, (drawing.count, drawing.bytes)).into();
-            if drawing.slot == 0 { ui.set_first(model) } else { ui.set_second(model) }
+            super::set_pane_model(&ui, drawing.slot as usize, model);
         });
         let (this, weak) = (self.clone(), ui.as_weak());
         ui.global::<BoxDesk>().on_ended(move |keep| {

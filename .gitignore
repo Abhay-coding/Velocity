@@ -52,6 +52,9 @@ nul
 /query.max_results
 
 # Local research and implementation plan
+/CAJONERA-PLAN.md
+/plans/
+/docs/plans/
 *roadmap*.md
 /docs/*-plan.md
 /docs/roadmaps/
@@ -62,6 +65,14 @@ nul
 
 # Personal study notes
 /.rederive/
+*.local.md
+*.personal.md
+*.private.md
+/benchmarks/local/
+/docs/benchmarks/local/
+/docs/benchmarks/*-local.md
+/docs/benchmarks/*-personal.md
+/docs/benchmarks/*-private.md
 
 # Launch video working files (the finished video is in docs/media)
 /brag-output*/

@@ -29,3 +29,12 @@ Both catalog tests passed on 12 December. They covered reconnecting a mounted vo
 The `0.1.2` pilot used the optimized GNU LLVM build from `windows_integration`. The local verifier passed the setup, portable ZIP, versioned feed and checksums. The extracted portable build started with software rendering and returned the exact path of a synthetic search result through the CLI. A release-mode verification also rejected an unsigned setup even when its version, architecture, feed and hashes matched.
 
 On 12 December, an offline standard-user Windows 11 x64 guest booted from a disposable snapshot. Installing the `0.1.0` baseline and opening its first result took 5.149 seconds in one run. The guest rejected an incomplete staged package, upgraded offline to `0.1.2` while preserving roots and the shortcut, rolled back, uninstalled, and launched the portable build. The guest was hardware accelerated and Velocity used software rendering.
+
+## Workspace changes for the 0.12.0 pilot
+
+- Web bookmarks adds renaming, collection removal with links retained in Inbox, list and card views, and local TOML import and export.
+- The explicit paired-device command checks for a compatible KDE Connect installation. Browse hands off authorized storage to the provider. Sending requires a reachable recipient and reviewed local files.
+- The optional Recycle Shot sheet accepts a swipe or keyboard aim. Its local sound effects are muted by default. The normal Recycle Bin queue records the outcome and Undo receipt.
+- Temporary Search skips the installed settings directory and persistent NTFS snapshots. User-directed exports, browser launches, and filesystem changes take effect in their respective destinations.
+
+Keep the pilot artifacts, versioned feed, and checksums together. Extract the portable archive to a writable folder and launch `velocity-ui.exe` for a manual install. Keep a copy of the settings directory before changing versions. Stop active file operations and quit Velocity before rolling back. Windows **Installed apps** removes the installer build. A portable copy can be removed after disabling its Windows integrations in Settings and quitting the app. [Build and verification instructions](measuring.md#workspace-release-check)

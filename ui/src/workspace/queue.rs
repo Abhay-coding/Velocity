@@ -86,6 +86,7 @@ impl Phase {
 
 pub(super) struct Request {
     pub reviewed: Option<Arc<file_jobs::Reviewed>>,
+    pub destination_identity: Option<file_jobs::Identity>,
     pub kind: Kind,
     pub paths: Vec<PathBuf>,
     pub folder: Option<PathBuf>,
@@ -113,7 +114,7 @@ pub(super) type Then = Box<dyn FnOnce(Vec<PathBuf>) -> String + Send>;
 
 impl Request {
     pub fn new(kind: Kind, paths: Vec<PathBuf>, folder: Option<PathBuf>) -> Self {
-        Self { reviewed: None, kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None, pick: None, keep: None, title: None, then: None }
+        Self { reviewed: None, destination_identity: None, kind, paths, folder, policy: None, verify: false, cut: None, hold: None, secret: Secret::default(), task: None, pick: None, keep: None, title: None, then: None }
     }
 }
 
@@ -132,6 +133,7 @@ pub(super) struct Job {
     pub phase: Phase,
     pub title: String,
     pub conflicts: usize,
+    pub conflict_details: String,
     pub total: usize,
     pub done: usize,
     pub skipped: usize,
@@ -150,6 +152,7 @@ pub(super) struct Job {
     pub verify: bool,
     cut: Option<u32>,
     reviewed: Option<Arc<file_jobs::Reviewed>>,
+    destination_identity: Option<file_jobs::Identity>,
     _hold: Option<tempfile::TempDir>,
     _keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pick: Option<Arc<Pick>>,
@@ -347,6 +350,7 @@ impl Queue {
             folder: request.folder,
             phase: Phase::Waiting,
             conflicts: 0,
+            conflict_details: String::new(),
             total: items.len(),
             done: 0,
             skipped: 0,
@@ -364,6 +368,7 @@ impl Queue {
             verify: request.verify || request.kind.packs(),
             cut: request.cut,
             reviewed: request.reviewed,
+            destination_identity: request.destination_identity,
             _hold: request.hold,
             _keep: request.keep,
             pick: request.pick,
@@ -610,12 +615,19 @@ impl Queue {
             return outcome;
         }
         let transfer = if kind == Kind::Copy { Transfer::Copy } else { Transfer::Move };
+        let (reviewed, destination_identity) = self.edit(id, |job| (job.reviewed.clone(), job.destination_identity)).unwrap_or_default();
         if policy.is_none() {
-            let taken = items.iter().filter(|item| conflicts(item, folder.as_deref(), &control)).count();
+            let mut examples = Vec::new();
+            let taken = items.iter().filter(|item| {
+                let Some(target) = conflict_target(item, folder.as_deref(), &control) else { return false };
+                if examples.len() < 3 { examples.push(compare_conflict(&item.source, &target)); }
+                true
+            }).count();
             if taken > 0 && !cancel.load(Ordering::Acquire) {
                 self.edit(id, |job| {
                     job.items = items;
                     job.conflicts = taken;
+                    job.conflict_details = examples.join("\n\n");
                     job.phase = Phase::Asking;
                 });
                 outcome.ended = false;
@@ -651,12 +663,20 @@ impl Queue {
                 Ok(None)
             } else {
                 let conflict = if beside { Conflict::KeepBoth } else { policy.unwrap_or(Conflict::Skip) };
-                file_jobs::transfer_with_options(&item.source, &target, transfer, conflict, &control)
+                let expected = reviewed.as_ref().and_then(|review| review.get(&item.source).copied());
+                if reviewed.is_some() && expected.is_none() {
+                    Err(anyhow::anyhow!("This item needs a new Shelf review"))
+                } else {
+                    (|| {
+                        let _destination = destination_identity.map(|identity| file_jobs::pin_reviewed_folder(&target, identity)).transpose()?;
+                        file_jobs::transfer_with_options(&item.source, &target, transfer, conflict, &TransferControl { expected, ..control })
+                    })()
+                }
             };
             match result {
                 Ok(Some((place, receipt))) => {
                     outcome.receipts.extend(receipt);
-                    if transfer == Transfer::Move && item.source.symlink_metadata().is_err() {
+                    if transfer == Transfer::Move && item.source.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
                         outcome.moved.push((item.source, place.clone()));
                     }
                     if Some(&target) == folder.as_ref() {
@@ -690,6 +710,14 @@ impl Queue {
         }
         // Gone before the job counts as finished, also when the app is closing.
         drop(staging);
+        if let Some(reviewed) = reviewed.filter(|_| transfer == Transfer::Move) {
+            let moved: file_jobs::Reviewed = outcome.moved.iter().filter_map(|(source, _)| {
+                reviewed.get(source).map(|identity| (source.clone(), *identity))
+            }).collect();
+            if !moved.is_empty() {
+                crate::shelf::settled_moves(moved);
+            }
+        }
         self.close(id, &problems, &mut outcome);
         outcome
     }
@@ -1292,14 +1320,29 @@ impl Queue {
 }
 
 fn conflicts(item: &Item, folder: Option<&Path>, control: &TransferControl<'_>) -> bool {
+    conflict_target(item, folder, control).is_some()
+}
+
+fn conflict_target(item: &Item, folder: Option<&Path>, control: &TransferControl<'_>) -> Option<PathBuf> {
     if control.stopped() {
-        return false;
+        return None;
     }
-    let Some((folder, name)) = item.folder.as_deref().or(folder).zip(item.source.file_name()) else {
-        return false;
+    let (folder, name) = item.folder.as_deref().or(folder).zip(item.source.file_name())?;
+    let target = folder.join(name);
+    (target.symlink_metadata().is_ok()
+        && !item.source.parent().is_some_and(|parent| super::clipboard::same_folder(parent, folder))).then_some(target)
+}
+
+fn compare_conflict(source: &Path, target: &Path) -> String {
+    let describe = |path: &Path| {
+        let Ok(metadata) = path.symlink_metadata() else { return "Metadata unavailable".to_owned() };
+        if metadata.is_symlink() { return "Link".to_owned(); }
+        let kind = if metadata.is_dir() { "Folder".to_owned() } else { crate::format_bytes(metadata.len()) };
+        let time = metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+        time.map_or_else(|| kind.clone(), |time| format!("{kind} · {}", crate::format_timestamp(time.as_secs())))
     };
-    folder.join(name).symlink_metadata().is_ok()
-        && !item.source.parent().is_some_and(|parent| super::clipboard::same_folder(parent, folder))
+    let name = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy();
+    format!("{name}\nSource · {}\nExisting · {}", describe(source), describe(target))
 }
 
 impl Task {

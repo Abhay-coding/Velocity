@@ -303,12 +303,14 @@ impl Browser {
     }
 
     pub(super) fn phone_rows(&self, ui: &WorkspaceWindow, folder: bool) -> Vec<Row> {
-        let one = self.phone_here().is_some_and(|here| here.chosen.len() == 1);
+        let Some(here) = self.phone_here() else { return vec![] };
+        let access = devices::Access::at(&super::Location::Phone { path: here.path });
+        let one = here.chosen.len() == 1;
         vec![
-            (Choice::Open, "Open", "open", one, false),
-            (Choice::Command(Action::Preview), if ui.get_preview_shown() { "Hide preview" } else { "Preview" }, "preview", one && !folder && ui.get_preview_enabled(), false),
-            (Choice::Phone(0), "Copy to…", "reveal", true, true),
-            (Choice::File(FileCommand::Copy), "Copy", "copy", true, false),
+            (Choice::Open, "Open", "open", one && access.list, false),
+            (Choice::Command(Action::Preview), if ui.get_preview_shown() { "Hide preview" } else { "Preview" }, "preview", one && access.preview && !folder && ui.get_preview_enabled(), false),
+            (Choice::Phone(0), "Copy to…", "reveal", access.copy_out, true),
+            (Choice::File(FileCommand::Copy), "Copy", "copy", access.copy_out, false),
         ]
     }
 
@@ -335,7 +337,7 @@ impl Browser {
     /// Keeps asking while a pane shows a phone that is not ready.
     pub(super) fn follow_phones(&self) {
         let phone = self.state.lock().unwrap().active().is_some_and(|tab| {
-            tab.panes.iter().take(if tab.split { 2 } else { 1 }).any(|pane| pane.view().location.phone().is_some())
+            tab.panes.iter().take(tab.visible()).any(|pane| pane.view().location.phone().is_some())
         });
         if !phone {
             return;
@@ -355,7 +357,7 @@ impl Browser {
         let stale: Vec<_> = {
             let state = self.state.lock().unwrap();
             let Some(tab) = state.active() else { return };
-            let count = if tab.split { 2 } else { 1 };
+            let count = tab.visible();
             let stale = |pane: &Pane| match &pane.view().location {
                 Location::Computer => true,
                 Location::Phone { path } => pane.problem.is_empty() != devices::phone_is_there(&phones::name(path)),
@@ -374,7 +376,7 @@ impl Browser {
         let waiting = {
             let state = self.state.lock().unwrap();
             let Some(tab) = state.active() else { return };
-            let mut shown = tab.panes.iter().take(if tab.split { 2 } else { 1 }).enumerate();
+            let mut shown = tab.panes.iter().take(tab.visible()).enumerate();
             shown.find_map(|(slot, pane)| Some((slot as i32, pane.view().location.phone().filter(|_| !pane.problem.is_empty())?.to_owned())))
         };
         let Some((slot, path)) = waiting else { return };

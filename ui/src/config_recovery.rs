@@ -15,6 +15,18 @@ pub fn temporary_folder() -> Option<PathBuf> {
         .filter(|folder| folder.is_absolute())
 }
 
+pub(crate) fn open_temporary_search(ui: &crate::WorkspaceWindow) {
+    let result = (|| -> anyhow::Result<()> {
+        if let Some(folder) = folder_setup::choose_titled(ui.window(), windows::core::w!("Choose a folder for temporary search"))? {
+            Command::new(std::env::current_exe()?).arg(TEMPORARY_FOLDER).arg(folder).spawn()?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        ui.set_action_notice(format!("Could not open a temporary search · {error}").into());
+    }
+}
+
 pub fn show(error: VelocityError) -> VelocityResult<()> {
     let exe = std::env::current_exe()?;
     let settings = folder_setup::settings_path("config.toml")?;

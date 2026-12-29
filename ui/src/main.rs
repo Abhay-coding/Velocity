@@ -59,6 +59,7 @@ mod query_help;
 mod quick_access;
 mod result_icons;
 mod shelf;
+mod bookmarks;
 mod shell_windows;
 mod settled;
 mod window_placement;
@@ -603,14 +604,18 @@ fn main() -> VelocityResult<()> {
 
     // Child processes launched through the shell can inherit our working directory.
     // Keep installed launches outside the directory the updater replaces.
-    let settings_directory = Config::settings_directory()?;
-    let portable = std::env::current_exe()?.parent() == Some(settings_directory.as_path());
-    if !portable {
-        std::env::set_current_dir(settings_directory)?;
-    }
-
     let temporary_folder = config_recovery::temporary_folder();
     let temporary = temporary_folder.is_some();
+    let portable = if temporary {
+        false
+    } else {
+        let settings_directory = Config::settings_directory()?;
+        let portable = std::env::current_exe()?.parent() == Some(settings_directory.as_path());
+        if !portable {
+            std::env::set_current_dir(settings_directory)?;
+        }
+        portable
+    };
     let config = if let Some(folder) = temporary_folder {
         let mut config = Config::default();
         config.search.roots.push(folder);
@@ -681,12 +686,8 @@ fn main() -> VelocityResult<()> {
                 Some(local) => native.with_saved_lists(PathBuf::from(local).join("Velocity").join("folders")),
                 None => native,
             };
-            let native = Arc::new(if config.search.ntfs_snapshots {
-                let preferred = if temporary {
-                    None
-                } else {
-                    quick_access::QuickAccess::preferred_startup_path(&folder_setup::settings_path("history.toml")?)
-                };
+            let native = Arc::new(if config.search.ntfs_snapshots && !temporary {
+                let preferred = quick_access::QuickAccess::preferred_startup_path(&folder_setup::settings_path("history.toml")?);
                 let native = native.with_ntfs_snapshots(velocity_native::ntfs::DEFAULT_BATCH_BYTES)
                     .with_preferred_startup_path(preferred);
                 if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
@@ -706,12 +707,15 @@ fn main() -> VelocityResult<()> {
         .enable_all()
         .build()?;
     let ui = SearchBar::new()?;
-    runtime.spawn_blocking(archives::tree::sweep);
+    if !temporary {
+        runtime.spawn_blocking(archives::tree::sweep);
+    }
     let shelf_settings = (!temporary)
         .then(|| folder_setup::settings_path("shelf.toml"))
         .transpose()?;
     shelf::initialize(runtime.handle().clone(), shelf_settings)
         .map_err(|error| VelocityError::Config(error.to_string()))?;
+    bookmarks::configure((!temporary).then(|| folder_setup::settings_path("web-bookmarks.toml")).transpose()?);
     let download_settings = (!temporary)
         .then(|| folder_setup::settings_path("download-reminders.toml"))
         .transpose()?;
@@ -738,7 +742,9 @@ fn main() -> VelocityResult<()> {
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
     // The files tour starts twice to check that settings come back.
     #[cfg(feature = "desktop-acceptance")]
-    let workspace_settings = workspace_settings.or_else(|| std::env::var_os("VELOCITY_WORKSPACE_FILE").map(PathBuf::from));
+    let workspace_settings = workspace_settings.or_else(|| {
+        std::env::var_os("VELOCITY_WORKSPACE_FILE").filter(|_| !temporary).map(PathBuf::from)
+    });
     ui.on_auto_document(|path| preview::auto_document(Path::new(path.as_str())));
     let browser = workspace::Browser::new(&ui, runtime.handle().clone(), provider.clone(), workspace_settings, commands.clone(), (config.ui.preview_enabled, config.ui.preview_max_size_mb));
     let indexed_workspace = browser.clone();
@@ -747,6 +753,7 @@ fn main() -> VelocityResult<()> {
     let _appearance = desktop_appearance::watch(move |appearance| {
         options::windows_changed(appearance.dark);
         if let Some(ui) = weak.upgrade() { appearance.apply(&ui.global::<Theme>()); }
+        bookmarks::refresh_theme();
         workspace::for_each_detached(|ui| appearance.apply(&ui.global::<Theme>()));
         workspace::quick::apply_appearance(appearance);
     });

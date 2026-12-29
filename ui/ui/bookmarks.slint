@@ -1,0 +1,144 @@
+import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { Button, Theme, VelocityWindow } from "theme.slint";
+
+export struct BookmarkRow { index: int, title: string, host: string, collection: string }
+export struct BookmarkPair { left: BookmarkRow, right: BookmarkRow, has-right: bool }
+
+component BookmarkDetails inherits HorizontalLayout {
+    in property <BookmarkRow> link;
+    spacing: 8px;
+    Rectangle {
+        width: 27px; height: 27px; border-radius: 5px; background: Theme.canvas;
+        Text { text: "↗"; color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1; alignment: center;
+        Text { text: link.title; color: Theme.ink; font-weight: 600; overflow: elide; }
+        Text { text: link.host + " · " + link.collection; color: Theme.muted; overflow: elide; font-size: 11px * Theme.text-scale; }
+    }
+}
+
+component BookmarkActions inherits HorizontalLayout {
+    in property <BookmarkRow> link;
+    callback action(int, int);
+    spacing: 4px;
+    Button { text: "Open"; accessible-name: "Open " + link.title + " in your browser"; compact: true; clicked => { action(2, link.index); } }
+    Button { text: "Copy"; accessible-name: "Copy link for " + link.title; compact: true; quiet: true; clicked => { action(3, link.index); } }
+    Button { text: "Edit"; accessible-name: "Edit " + link.title; compact: true; quiet: true; clicked => { action(4, link.index); } }
+    Button { text: "Remove"; accessible-name: "Remove " + link.title; compact: true; quiet: true; clicked => { action(5, link.index); } }
+}
+
+component BookmarkCard inherits Rectangle {
+    in property <BookmarkRow> link;
+    callback action(int, int);
+    background: Theme.surface; border-radius: 7px;
+    VerticalLayout {
+        padding: 8px; spacing: 7px;
+        BookmarkDetails { link: root.link; vertical-stretch: 1; }
+        BookmarkActions { link: root.link; action(kind, index) => { root.action(kind, index); } }
+    }
+}
+
+export component BookmarksWindow inherits VelocityWindow {
+    title: "Web bookmarks · Velocity";
+    preferred-width: 720px; preferred-height: 550px; min-width: 460px; min-height: 410px;
+    in property <bool> dark: true;
+    in property <bool> editing;
+    in property <bool> empty: true;
+    in-out property <string> query;
+    in-out property <int> filter;
+    in-out property <string> title-input;
+    in-out property <string> url-input;
+    in-out property <string> collection-input;
+    in-out property <string> collection-name-input;
+    in property <[string]> collections;
+    in property <[BookmarkRow]> rows;
+    in property <[BookmarkPair]> pairs;
+    in property <string> message;
+    in-out property <bool> grid;
+    property <bool> managing;
+    property <bool> removing;
+    property <bool> show-grid: grid && root.width >= 590px;
+    callback action(int, int);
+    public function focus-search() { search.focus(); }
+    public function focus-editor() { address.focus(); }
+    function close-manager() { managing = false; removing = false; manage.focus-button(); }
+    init => { Theme.dark = dark; }
+    changed dark => { Theme.dark = dark; }
+    VerticalLayout {
+        padding: 14px; spacing: 9px;
+        HorizontalLayout {
+            spacing: 8px;
+            ComboBox {
+                model: collections; current-index <=> filter; accessible-label: "Filter by collection";
+                selected => { managing = false; removing = false; action(0, 0); }
+            }
+            search := LineEdit { text <=> query; placeholder-text: "Find a bookmark"; accessible-label: "Find a bookmark";
+                horizontal-stretch: 1; edited => { action(0, 0); } }
+            Button { text: grid ? "List" : "Grid"; compact: true; enabled: root.width >= 590px; accessible-name: grid ? "Show list" : "Show grid"; clicked => { grid = !grid; } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            manage := Button {
+                text: "Manage collection"; enabled: filter >= 2; quiet: true; compact: true;
+                clicked => { managing = !managing; removing = false; collection-name-input = collections[filter]; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Import…"; quiet: true; compact: true; clicked => { action(9, 0); } }
+            Button { text: "Export…"; quiet: true; compact: true; clicked => { action(10, 0); } }
+        }
+        if managing && !removing: HorizontalLayout {
+            spacing: 5px;
+            LineEdit { text <=> collection-name-input; accessible-label: "New collection name"; init => { self.focus(); } accepted => { action(7, 0); } }
+            Button { text: "Rename"; compact: true; clicked => { action(7, 0); } }
+            Button { text: "Remove…"; compact: true; quiet: true; clicked => { removing = true; } }
+            Button { text: "Done"; compact: true; quiet: true; clicked => { close-manager(); } }
+        }
+        if managing && removing: VerticalLayout {
+            spacing: 4px;
+            Text { text: "Remove this collection? Its links will move to Inbox."; wrap: word-wrap; color: Theme.ink; }
+            HorizontalLayout {
+                spacing: 5px; alignment: end;
+                Button { text: "Cancel"; compact: true; quiet: true; init => { self.focus-button(); } clicked => { removing = false; } }
+                Button { text: "Move links and remove"; compact: true; clicked => { action(8, 0); if filter < 2 { managing = false; removing = false; search.focus(); } } }
+            }
+        }
+        Rectangle {
+          vertical-stretch: 1; min-height: 65px;
+          if empty: Text { text: query == "" ? "No bookmarks in this view" : "No matching bookmarks"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+          if !empty && !show-grid: ListView {
+            width: parent.width; height: parent.height; horizontal-scrollbar-policy: always-off; accessible-label: "Web bookmarks";
+            for bookmark in rows: Rectangle {
+                height: max(45px, 38px * Theme.text-scale); background: Theme.surface; border-radius: 6px;
+                HorizontalLayout {
+                    padding: 6px; spacing: 6px;
+                    BookmarkDetails { link: bookmark; horizontal-stretch: 1; }
+                    BookmarkActions { link: bookmark; action(kind, index) => { root.action(kind, index); } }
+                }
+            }
+          }
+          if !empty && show-grid: ListView {
+            width: parent.width; height: parent.height; horizontal-scrollbar-policy: always-off; accessible-label: "Web bookmark cards";
+            for pair in pairs: HorizontalLayout {
+                height: max(88px, 75px * Theme.text-scale); spacing: 8px; padding-bottom: 5px;
+                BookmarkCard { link: pair.left; horizontal-stretch: 1; action(kind, index) => { root.action(kind, index); } }
+                if pair.has-right: BookmarkCard { link: pair.right; horizontal-stretch: 1; action(kind, index) => { root.action(kind, index); } }
+                if !pair.has-right: Rectangle { horizontal-stretch: 1; }
+            }
+          }
+        }
+        Text { text: editing ? "Edit bookmark" : "Add bookmark"; color: Theme.ink; font-weight: 600; }
+        address := LineEdit { text <=> url-input; placeholder-text: "https://example.org"; accessible-label: "Web address"; accepted => { action(1, 0); } }
+        HorizontalLayout {
+            spacing: 7px;
+            LineEdit { text <=> title-input; placeholder-text: "Title (optional)"; accessible-label: "Bookmark title"; }
+            LineEdit { text <=> collection-input; placeholder-text: "Collection name"; accessible-label: "Collection name"; }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            Text { text: message; color: Theme.muted; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; accessible-live-region: polite; }
+            if editing: Button { text: "Cancel edit"; compact: true; quiet: true; clicked => { action(6, 0); } }
+            Button { text: editing ? "Save changes" : "Add link"; compact: true; primary: true; clicked => { action(1, 0); } }
+        }
+    }
+}

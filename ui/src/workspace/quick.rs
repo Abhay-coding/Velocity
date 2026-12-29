@@ -395,7 +395,7 @@ pub(crate) fn run_alone(runtime: tokio::runtime::Runtime, name: String, door: Na
     DESK.set(Some(desk.clone()));
     let theme = Config::load().map_or_else(|_| "system".into(), |config| config.ui.theme);
     let (theme, windows_accent) = options::saved_look(&theme);
-    desk.ui.set_dark(theme != Look::Light);
+    desk.ui.set_dark(theme.prefers_dark());
     desk.ui.global::<Theme>().set_windows_accent(windows_accent);
     let weak = desk.ui.as_weak();
     let _look = desktop_appearance::watch(move |look| {

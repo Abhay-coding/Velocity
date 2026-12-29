@@ -104,6 +104,8 @@ try {
         if ($Integrations) { $config += @('[ui]', 'preview_enabled = false') }
         if (!$DefaultHotkey) { $config += @('[hotkey]', 'key = "Ctrl+Shift+F9"') }
         [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config, [Text.UTF8Encoding]::new($false))
+        # These scenarios drive workspace controls. The first-run tour has its own checks.
+        [IO.File]::WriteAllLines((Join-Path $stage 'appearance.toml'), [string[]]@('welcomed = true', 'toured = true', 'start_menu = true'))
         if ($SavedShortcut) {
             $value = ConvertTo-Json -InputObject $SavedShortcut -Compress
             [IO.File]::WriteAllText((Join-Path $stage 'shortcut.toml'), "key = $value")

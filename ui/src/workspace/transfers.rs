@@ -236,6 +236,7 @@ pub(super) fn row(job: &Job) -> TransferRow {
         },
         portion: job.portion(),
         problems: problems.join("\n").into(),
+        conflict_details: if job.phase == Phase::Asking { job.conflict_details.as_str().into() } else { "".into() },
         retry: job.can_retry(),
         reveal: job.folder.is_some(),
         originals: job.has_originals(),
@@ -562,7 +563,7 @@ impl Browser {
             let selection = {
                 let state = this.state.lock().unwrap();
                 state.active().and_then(|tab| {
-                    let other = tab.split.then(|| tab.panes.get(1 - tab.active))??;
+                    let other = (tab.visible() == 2).then(|| tab.panes.get(1 - tab.active))??;
                     let folder = other.view().location.path()?.to_owned();
                     let pane = tab.active();
                     let root = pane.view().location.path()?;
@@ -746,10 +747,23 @@ impl Browser {
     }
 
     fn transfer_selection(&self, ui: &WorkspaceWindow, move_files: bool, keep_both: bool) {
+        if ui.get_pane_count() > 2 {
+            let paths = self.selected_files();
+            if paths.is_empty() { return; }
+            match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose a transfer destination")) {
+                Ok(Some(folder)) => {
+                    let kind = if move_files { Kind::Move } else { Kind::Copy };
+                    self.start_transfer(ui, paths, folder, kind, None, None);
+                }
+                Ok(None) => {}
+                Err(error) => ui.set_action_notice(error.to_string().into()),
+            }
+            return;
+        }
         let selection = {
             let state = self.state.lock().unwrap();
             state.active().and_then(|tab| {
-                let dest = tab.split.then(|| tab.panes.get(1 - tab.active))??;
+                let dest = (tab.visible() == 2).then(|| tab.panes.get(1 - tab.active))??;
                 let folder = dest.view().location.path()?.to_owned();
                 Some((tab.active().chosen(), folder))
             })

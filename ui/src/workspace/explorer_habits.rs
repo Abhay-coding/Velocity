@@ -634,6 +634,81 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert!(!desk.ui.get_confirm_recycle());
     desk.ui.invoke_confirm_delete();
     assert_eq!(fs::read_dir(bulk).unwrap().count(), 1000);
+    four_panes_and_photos(&desk, &browser, root.path());
+    recycle_shot_confirms_one_reviewed_job(&desk, root.path());
+}
+
+fn recycle_shot_confirms_one_reviewed_job(desk: &Desk, root: &Path) {
+    let folder = root.join("recycle-shot");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("sample.txt");
+    fs::write(&path, "sample").unwrap();
+    let settings = root.join("shot-settings.toml");
+    fs::write(&settings, "recycle_shot = true\nask_before_deleting = true\n").unwrap();
+    crate::options::start(&desk.ui, Some(settings), "dark");
+    desk.ui.invoke_select_arrangement(0);
+    desk.ui.invoke_activate_pane(0);
+    desk.open(&folder);
+    desk.ui.invoke_pick_row(0, false, false);
+    let shot = desk.ui.global::<crate::RecycleShotDesk>();
+    let files = desk.ui.global::<crate::FileDesk>();
+    let ready = |ui: &WorkspaceWindow| ui.global::<crate::RecycleShotDesk>().get_ready();
+    shot.invoke_start();
+    desk.until("Recycle Shot reviewed the fixture", ready);
+    shot.set_aim(0.);
+    shot.invoke_action(1);
+    shot.invoke_action(2);
+    assert!(shot.get_open() && shot.get_message().starts_with("Missed"));
+    assert!(files.get_question().is_empty() && path.is_file());
+    shot.invoke_action(0);
+    shot.invoke_action(2);
+    assert!(!shot.get_open() && path.is_file());
+
+    shot.invoke_start();
+    desk.until("Recycle Shot reviewed the fixture again", ready);
+    shot.set_aim(shot.get_target() as f32);
+    shot.invoke_action(1);
+    shot.invoke_action(2);
+    shot.invoke_action(2);
+    assert!(!shot.get_open() && path.is_file());
+    assert_eq!(files.get_question_button(), "Move to Recycle Bin");
+    files.invoke_answer(true);
+    files.invoke_answer(true);
+    desk.until("the shot recycled the reviewed file", |ui| !path.exists() && !ui.get_transfer_busy());
+    desk.ui.invoke_focus_list();
+    desk.press(&[Key::Control], "z");
+    desk.until("the shot was undone", |ui| path.is_file() && !ui.get_transfer_busy());
+    assert_eq!(fs::read(path).unwrap(), b"sample");
+}
+
+fn four_panes_and_photos(desk: &Desk, browser: &Browser, root: &Path) {
+    let folder = root.join("photo view");
+    let nested = folder.join("second album");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("cover.png"), b"fixture").unwrap();
+    fs::write(nested.join("notes.txt"), b"fixture").unwrap();
+    assert!(browser.open_tab(&desk.ui, folder.clone(), true));
+    desk.open(&folder);
+    desk.ui.invoke_select_arrangement(4);
+    desk.until("four independent pane listings", |ui| {
+        ui.get_pane_count() == 4 && [ui.get_first(), ui.get_second(), ui.get_third(), ui.get_fourth()]
+            .iter().all(|pane| !pane.loading && pane.rows.row_count() == 1)
+    });
+    desk.press(&[Key::Alt], "4");
+    assert_eq!(desk.ui.get_active_pane(), 3);
+    desk.ui.invoke_enter_address(nested.to_string_lossy().as_ref().into());
+    desk.until("fourth pane opened another folder", |ui| ui.get_fourth().rows.row_count() == 2);
+    desk.ui.invoke_change_view(0, 5);
+    desk.until("fourth pane shows its photo month", |ui| {
+        let pane = ui.get_fourth();
+        !pane.loading && pane.view.mode == 5 && pane.photo_months.row_count() == 1
+            && pane.rows.iter().map(|row| row.name.to_string()).eq(["cover.png".to_owned()])
+    });
+    desk.ui.invoke_select_arrangement(2);
+    assert_eq!(desk.ui.get_pane_count(), 2);
+    desk.ui.invoke_select_arrangement(4);
+    desk.until("the fourth pane retained its album", |ui| ui.get_fourth().view.mode == 5);
+    assert_eq!(desk.ui.get_fourth().location.as_str(), nested.to_string_lossy().as_ref());
 }
 
 /// Answers that were on their way during a delete show neither the deleted file nor lose a chosen one.
@@ -958,7 +1033,7 @@ fn results_in_archives_work_like_files(desk: &Desk, browser: &Browser, root: &Pa
     desk.until("the offer to save it", |ui| ui.global::<crate::FileDesk>().get_question() == "letter.txt was changed. Save it back into notes.zip?");
     assert!(!desk.ui.get_browsing());
     files.invoke_answer(true);
-    let saved = || zip::ZipArchive::new(fs::File::open(&archive).unwrap()).ok()
+    let saved = || zip::ZipArchive::new(fs::File::open(&archive).ok()?).ok()
         .and_then(|mut zipped| std::io::read_to_string(zipped.by_name("docs/letter.txt").ok()?).ok());
     desk.until("the saved file", |_| saved().as_deref() == Some("Dear reader, more"));
     desk.idle();

@@ -667,11 +667,11 @@ fn unavailable_message(error: &io::Error) -> &'static str {
     }
 }
 
-fn attributes_block_preview(attributes: u32) -> bool {
+pub(crate) fn attributes_block_preview(attributes: u32) -> bool {
     attributes & (OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
-fn can_read_local(path: &Path) -> bool {
+pub(crate) fn can_read_local(path: &Path) -> bool {
     let root = path.ancestors().last().filter(|root| root.has_root());
     root.is_some_and(|root| {
         let root: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -899,6 +899,51 @@ fn open_checked(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn detected_format(path: &Path) -> Option<&'static str> {
+    if !can_read_local(path) { return None; }
+    let _parents = crate::file_jobs::pin_folders(path.parent()?).ok()?;
+    let file = open_checked(path).ok()?;
+    let mut header = Vec::new();
+    file.take(32).read_to_end(&mut header).ok()?;
+    header_format(&header)
+}
+
+fn header_format(header: &[u8]) -> Option<&'static str> {
+    let signatures: &[(&[u8], &str)] = &[
+        (b"\x89PNG\r\n\x1a\n", "PNG image"),
+        (b"\xff\xd8\xff", "JPEG image"),
+        (b"GIF87a", "GIF image"),
+        (b"GIF89a", "GIF image"),
+        (b"II*\0", "TIFF image"),
+        (b"MM\0*", "TIFF image"),
+        (b"%PDF-", "PDF document"),
+        (b"PK\x03\x04", "ZIP container"),
+        (b"PK\x05\x06", "ZIP container"),
+        (b"7z\xbc\xaf\x27\x1c", "7z archive"),
+        (b"Rar!\x1a\x07\x00", "RAR archive"),
+        (b"Rar!\x1a\x07\x01\x00", "RAR archive"),
+        (b"fLaC", "FLAC audio"),
+        (b"OggS", "Ogg container"),
+    ];
+    if let Some((_, label)) = signatures.iter().find(|(magic, _)| header.starts_with(magic)) {
+        return Some(label);
+    }
+    if header.starts_with(b"RIFF") {
+        return match header.get(8..12) {
+            Some(b"WEBP") => Some("WebP image"),
+            Some(b"WAVE") => Some("WAVE audio"),
+            Some(b"AVI ") => Some("AVI video"),
+            _ => None,
+        };
+    }
+    match header.get(4..12) {
+        Some(b"ftypavif" | b"ftypavis") => Some("AVIF image"),
+        Some(b"ftypheic" | b"ftypheix") => Some("HEIC image"),
+        Some(b"ftypisom" | b"ftypmp41" | b"ftypmp42") => Some("ISO media container"),
+        _ => None,
+    }
+}
+
 fn read_prefix(file: &mut File, limit: usize, cancelled: &AtomicBool) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 16 * 1024];
@@ -985,6 +1030,15 @@ fn photo(bytes: &[u8], format: ImageFormat, most: u64, cancelled: &AtomicBool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detected_formats_use_headers_and_preserve_container_names() {
+        assert_eq!(header_format(b"\x89PNG\r\n\x1a\n"), Some("PNG image"));
+        assert_eq!(header_format(b"PK\x03\x04"), Some("ZIP container"));
+        assert_eq!(header_format(b"RIFF\0\0\0\0WEBP"), Some("WebP image"));
+        assert_eq!(header_format(b"RIFF"), None);
+        assert_eq!(header_format(b"photo.jpg"), None);
+    }
 
     #[test]
     fn one_wide_page_does_not_set_the_fit_size() {

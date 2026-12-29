@@ -95,9 +95,8 @@ pub(super) fn valid(snapshot: &Snapshot) -> bool {
     !snapshot.tabs.is_empty()
         && snapshot.active < snapshot.tabs.len()
         && snapshot.tabs.iter().all(|tab| {
-            (1..=2).contains(&tab.panes.len())
-                && tab.active < if tab.split { 2 } else { 1 }
-                && (!tab.split || tab.panes.len() == 2)
+            (tab.arrangement.count(tab.split)..=super::model::MAX_PANES).contains(&tab.panes.len())
+                && tab.active < tab.arrangement.count(tab.split)
                 && tab.panes.iter().all(|pane| {
                     pane.current < pane.history.len()
                         && pane.history.iter().all(|visit| {

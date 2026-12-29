@@ -22,7 +22,7 @@ use crate::WorkspaceWindow;
 const WORKERS: usize = 2;
 const REPORT_EVERY: Duration = Duration::from_millis(400);
 
-type Running = Arc<Mutex<[Option<(ReadKey, Arc<AtomicBool>)>; 2]>>;
+type Running = Arc<Mutex<[Option<(ReadKey, Arc<AtomicBool>)>; super::model::MAX_PANES]>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Sizes {
@@ -83,7 +83,7 @@ impl Browser {
     pub(super) fn measure_pane(&self, ui: &WorkspaceWindow, slot: usize) {
         let work = {
             let state = self.state.lock().unwrap();
-            state.active().filter(|tab| slot == 0 || tab.split).and_then(|tab| {
+            state.active().filter(|tab| slot < tab.visible()).and_then(|tab| {
                 let pane = tab.panes.get(slot)?;
                 let wanted = pane.layout.folder_sizes
                     && pane.layout.mode == ViewMode::Details
@@ -132,7 +132,7 @@ impl Browser {
                         let Some(entry) = pane.entries.get_mut(index).filter(|entry| entry.path == path) else { return };
                         entry.size = size;
                         entry.row.size = text.as_str().into();
-                        let rows = if slot == 0 { ui.get_first() } else { ui.get_second() }.rows;
+                        let rows = super::pane_model(&ui, slot).rows;
                         if let Some(mut row) = rows.row_data(index) {
                             row.size = text.into();
                             rows.set_row_data(index, row);

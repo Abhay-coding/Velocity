@@ -30,6 +30,22 @@ cargo clippy --workspace --all-targets --locked
 
 `tools/verify-desktop-controls.ps1` checks the real window. Tests and acceptance builds use a pretend Recycle Bin inside the temporary folder. `VELOCITY_REAL_WINDOWS` turns that off.
 
+### Workspace release check
+
+Run this on Windows with the supported LLVM MinGW toolchain, a normal desktop session and a drive that supports hard links.
+
+```powershell
+./tools/verify-workspace-release.ps1 -Offline
+```
+
+The command runs the core tests and the workspace and feature regression suites. Use `-FullUi` for all UI tests. Omit `-Offline` when Cargo still needs to fetch the locked dependencies. The JSON report and the two logs are written to `target/verification/` by default. The report records the commit, working-tree status, toolchain and each suite's outcome.
+
+Before distributing a release, check the actual Windows installer with `tools/verify-installer-artifacts.ps1` and the portable archive with `tools/verify-standalone-package.ps1`. Record the signer, SHA-256 files and artifact version alongside the workspace report. Test the installer on a fresh Windows profile and check uninstall. Use a disposable fixture for Recycle Bin, Shelf, and cross-drive move scenarios, and capture the results at 100%, 150% and 200% scaling.
+
+For a local pilot on the supported GNU LLVM toolchain, load `./tools/build-env.ps1 -Release` and build `velocity-ui` with `--release --locked --no-default-features --target x86_64-pc-windows-gnullvm`. Pass the resulting `velocity-ui.exe` to `tools/package-installer.ps1 -LocalTest -PilotExecutable`, along with the version and a fresh output directory. Run the installer verifier with `-LocalTest` and pass the same executable to the standalone verifier. The pilot channel uses a separate application ID. Stable packages use the normal MSVC signing workflow and require the trusted publisher and timestamp checks.
+
+The `bookmarks::window_filters_and_edits_bookmarks_at_compact_and_wide_sizes` test renders fixtures at 100%, 150%, and 200%. Set `VELOCITY_WORKSPACE_SCREENSHOTS` to an existing output directory when running the test to save the PNGs. These are software-rendered window captures. Use the native desktop checks for live mixed-monitor DPI, assistive technology, and device behavior.
+
 ## Windows CI
 
 The Windows quality workflow runs locked dependency resolution, native-only workspace compilation, all-feature Clippy, and the workspace test suite on Windows Server 2022. The generated `velocity-screens` crate has no independent runtime tests and is exercised through the app. The single-instance handoff test runs separately after building the executable. TAR.ZST compatibility also runs separately with a five-minute limit and logs each stage of archive creation and extraction. The portable job builds the MSVC release, checks ZIP contents and the Windows x64 GUI executable, and attaches the ZIP and its SHA-256 to the workflow run.

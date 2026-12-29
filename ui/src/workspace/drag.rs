@@ -5,11 +5,11 @@ use std::{
     ffi::OsString,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use slint::{platform::WindowEvent, ComponentHandle, LogicalPosition};
+use slint::{platform::WindowEvent, ComponentHandle, Image, LogicalPosition, Model, ModelRc, VecModel};
 use windows::Win32::{
     Foundation::{BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, POINT, POINTL, S_OK},
     System::{
@@ -30,6 +30,7 @@ use windows_core::{implement, HRESULT};
 
 use super::{
     archive::{After, Here},
+    cascade::{Cascade, Hit},
     queue::{Kind, Request},
     places::Destination,
     Browser,
@@ -96,6 +97,8 @@ thread_local! {
 #[derive(Clone, Debug, PartialEq)]
 enum Spot {
     Folder(PathBuf),
+    Cascade(PathBuf, crate::file_jobs::Identity),
+    Shelf,
     Bin,
     /// A folder in an archive that can be changed.
     Archive(PathBuf, String),
@@ -109,6 +112,7 @@ struct Over {
     tab: Option<(i32, Instant)>,
     /// The files may disappear right after the drop.
     temporary: bool,
+    cascade: Arc<Mutex<Cascade>>,
 }
 
 #[implement(IDropTarget)]
@@ -151,9 +155,12 @@ fn folded(path: &Path) -> String {
 fn choose(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], spot: &Spot, temporary: bool) -> DROPEFFECT {
     let Some(first) = paths.first() else { return DROPEFFECT_NONE };
     let folder = match spot {
-        Spot::Folder(folder) => folder,
-        Spot::Bin => return if temporary { DROPEFFECT_NONE } else { DROPEFFECT_MOVE },
-        Spot::Archive(archive, _) => return if paths.contains(archive) { DROPEFFECT_NONE } else { DROPEFFECT_COPY },
+        Spot::Folder(folder) | Spot::Cascade(folder, _) => folder,
+        Spot::Shelf => return if !temporary && allowed.contains(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { DROPEFFECT_NONE },
+        Spot::Bin => return if temporary || !allowed.contains(DROPEFFECT_MOVE) { DROPEFFECT_NONE } else { DROPEFFECT_MOVE },
+        Spot::Archive(archive, _) => return if !allowed.contains(DROPEFFECT_COPY)
+            || paths.iter().any(|path| folded(path) == folded(archive))
+        { DROPEFFECT_NONE } else { DROPEFFECT_COPY },
     };
     let (copy, shift) = (keys.contains(MK_CONTROL), keys.contains(MK_SHIFT));
     if copy && shift {
@@ -165,7 +172,7 @@ fn choose(keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, paths: &[PathBuf], spot
     }
     let moves = !copy && !temporary && allowed.contains(DROPEFFECT_MOVE) && (shift || same_drive(first, folder));
     if !moves {
-        return DROPEFFECT_COPY;
+        return if allowed.contains(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
     }
     if paths.iter().all(|path| path.parent().is_some_and(|parent| folded(parent) == folded(folder))) {
         return DROPEFFECT_NONE;
@@ -222,7 +229,7 @@ fn keep(paths: &[PathBuf]) -> std::io::Result<(tempfile::TempDir, Vec<PathBuf>)>
 }
 
 impl Target_Impl {
-    fn track(&self, keys: MODIFIERKEYS_FLAGS, point: &POINTL, allowed: DROPEFFECT) -> (DROPEFFECT, Option<Spot>) {
+    fn track(&self, keys: MODIFIERKEYS_FLAGS, point: &POINTL, allowed: DROPEFFECT, releasing: bool) -> (DROPEFFECT, Option<Spot>) {
         let Some(ui) = self.ui.upgrade() else { return (DROPEFFECT_NONE, None) };
         let mut at = windows_sys::Win32::Foundation::POINT { x: point.x, y: point.y };
         unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd as _, &mut at) };
@@ -230,8 +237,19 @@ impl Target_Impl {
         let position = LogicalPosition::new(at.x as f32 / scale, at.y as f32 / scale);
         let mut over = self.over.borrow_mut();
         let over = &mut *over;
-        self.browser.drag_over(&ui, position, &mut over.tab);
-        let spot = self.browser.drop_spot(&ui);
+        let runtime = &self.browser.services.runtime;
+        let desk = ui.global::<FileDesk>();
+        let cascades = ui.global::<crate::Theme>().get_cascade_folders();
+        let hit = if cascades { Cascade::hit(&over.cascade, &ui, position, releasing, runtime) } else { Hit::Outside };
+        let outside = matches!(hit, Hit::Outside);
+        let spot = match hit {
+            Hit::Outside => {
+                self.browser.drag_over(&ui, position, &mut over.tab);
+                self.browser.drop_spot(&ui)
+            }
+            Hit::Blocked => { desk.set_drop_kind(0); None }
+            Hit::Folder(folder, identity) => { desk.set_drop_kind(0); Some(Spot::Cascade(folder, identity)) }
+        };
         let effect = spot.as_ref().map_or(DROPEFFECT_NONE, |spot| {
             match (&over.origin, spot) {
                 (Some(_), Spot::Folder(_)) => DROPEFFECT_COPY,
@@ -239,6 +257,13 @@ impl Target_Impl {
                 (None, _) => choose(keys, allowed, &over.paths, spot, over.temporary),
             }
         });
+        if !releasing && outside {
+            let seed = match &spot {
+                Some(Spot::Folder(path)) if cascades && over.origin.is_none() && desk.get_drop_kind() == 1 && effect != DROPEFFECT_NONE => Some(path.clone()),
+                _ => None,
+            };
+            Cascade::root(&over.cascade, &ui, position, seed, runtime);
+        }
         show_hint(&ui, &over.paths, spot.as_ref(), effect);
         (effect, spot)
     }
@@ -250,6 +275,9 @@ impl Target_Impl {
             desk.set_dropping(false);
             desk.set_drop_kind(0);
             desk.set_drop_hint("".into());
+            desk.set_drop_count(0);
+            desk.set_drag_pictures(ModelRc::default());
+            desk.set_cascade_panels(ModelRc::default());
             let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerExited);
         }
     }
@@ -272,7 +300,10 @@ fn show_hint(ui: &WorkspaceWindow, paths: &[PathBuf], spot: Option<&Spot>, effec
         }
         (DROPEFFECT_COPY, Some(Spot::Folder(folder))) => format!("Copy {what} to {}", super::folder_name(folder)),
         (DROPEFFECT_MOVE, Some(Spot::Folder(folder))) => format!("Move {what} to {}", super::folder_name(folder)),
+        (DROPEFFECT_COPY, Some(Spot::Cascade(folder, _))) => format!("Copy {what} to {}", folder.display()),
+        (DROPEFFECT_MOVE, Some(Spot::Cascade(folder, _))) => format!("Move {what} to {}", folder.display()),
         (DROPEFFECT_MOVE, Some(Spot::Bin)) => format!("Move {what} to the Recycle Bin"),
+        (DROPEFFECT_COPY, Some(Spot::Shelf)) => format!("Keep {what} on the Shelf"),
         _ => String::new(),
     };
     desk.set_drop_ok(!hint.is_empty());
@@ -289,12 +320,21 @@ impl IDropTarget_Impl for Target_Impl {
             None => (false, None, data.map(dropped_files).unwrap_or_default()),
         };
         let temporary = !own && temporary(&paths);
-        *self.over.borrow_mut() = Over { own, origin, temporary, paths, tab: None };
+        *self.over.borrow_mut() = Over { own, origin, temporary, paths, ..Over::default() };
         if let Some(ui) = self.ui.upgrade() {
-            ui.global::<FileDesk>().set_dropping(true);
+            let desk = ui.global::<FileDesk>();
+            let over = self.over.borrow();
+            desk.set_drop_count(over.paths.len().min(i32::MAX as usize) as i32);
+            let pictures = if over.own && over.paths.len() > 1 {
+                self.browser.drag_pictures(&ui, &over.paths)
+            } else {
+                Vec::new()
+            };
+            desk.set_drag_pictures(ModelRc::new(VecModel::from(pictures)));
+            desk.set_dropping(true);
         }
         let allowed = unsafe { *effect };
-        let (chosen, _) = self.track(keys, point, allowed);
+        let (chosen, _) = self.track(keys, point, allowed, false);
         unsafe { *effect = chosen };
         if let (Some(helper), Some(data)) = (&self.helper, data) {
             let _ = unsafe { helper.DragEnter(HWND(self.hwnd as _), data, &Self::point(point), chosen) };
@@ -303,7 +343,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let (chosen, _) = self.track(keys, point, unsafe { *effect });
+        let (chosen, _) = self.track(keys, point, unsafe { *effect }, false);
         unsafe { *effect = chosen };
         if let Some(helper) = &self.helper {
             let _ = unsafe { helper.DragOver(&Self::point(point), chosen) };
@@ -320,7 +360,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn Drop(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, point: &POINTL, effect: *mut DROPEFFECT) -> windows_core::Result<()> {
-        let (chosen, spot) = self.track(keys, point, unsafe { *effect });
+        let (chosen, spot) = self.track(keys, point, unsafe { *effect }, true);
         if let (Some(helper), Some(data)) = (&self.helper, data) {
             let _ = unsafe { helper.Drop(data, &Self::point(point), chosen) };
         }
@@ -403,6 +443,21 @@ impl Browser {
         });
     }
 
+    fn drag_pictures(&self, ui: &WorkspaceWindow, paths: &[PathBuf]) -> Vec<Image> {
+        let state = self.state.lock().unwrap();
+        let Some(tab) = state.active() else { return Vec::new() };
+        let slot = tab.active;
+        let pane = tab.active();
+        let shown = super::pane_model(ui, slot);
+        if shown.revision != super::revision(pane) {
+            return Vec::new();
+        }
+        paths.iter().take(3).map(|path| {
+            pane.entries.iter().position(|entry| entry.path == *path)
+                .and_then(|row| shown.thumbnails.row_data(row)).unwrap_or_default()
+        }).collect()
+    }
+
     /// Dragging an unselected item selects it first. A selected group stays together.
     fn drag_selection(&self, ui: &WorkspaceWindow, slot: i32, index: i32) -> Vec<PathBuf> {
         ui.invoke_activate_pane(slot);
@@ -466,6 +521,7 @@ impl Browser {
         match kind {
             1 | 2 => {
                 let tab = state.active()?;
+                if slot as usize >= tab.visible() { return None; }
                 let pane = tab.panes.get(slot as usize)?;
                 let row = pane.entries.get(index as usize).filter(|entry| kind == 1 && entry.row.folder);
                 if let Some((entry, here)) = row.and_then(|entry| Some((entry, Here::of(pane, tab.id).filter(Here::editable)?))) {
@@ -483,6 +539,7 @@ impl Browser {
                 Destination::Shell(name) if name == super::recycle_bin::ADDRESS => Some(Spot::Bin),
                 _ => None,
             },
+            5 => Some(Spot::Shelf),
             _ => None,
         }
     }
@@ -499,7 +556,16 @@ impl Browser {
         } else {
             (paths, None)
         };
+        let destination_identity = match &spot {
+            Spot::Cascade(_, identity) => Some(*identity),
+            _ => None,
+        };
         let (kind, folder) = match spot {
+            Spot::Shelf => {
+                crate::shelf::add(paths, None);
+                ui.global::<FileDesk>().set_shelf_open(true);
+                return;
+            }
             Spot::Archive(archive, folder) => {
                 let here = {
                     let state = self.state.lock().unwrap();
@@ -512,11 +578,11 @@ impl Browser {
                 return;
             }
             Spot::Bin => (Kind::Recycle, None),
-            Spot::Folder(folder) if effect == DROPEFFECT_MOVE => (Kind::Move, Some(folder)),
-            Spot::Folder(folder) => (Kind::Copy, Some(folder)),
+            Spot::Folder(folder) | Spot::Cascade(folder, _) if effect == DROPEFFECT_MOVE => (Kind::Move, Some(folder)),
+            Spot::Folder(folder) | Spot::Cascade(folder, _) => (Kind::Copy, Some(folder)),
         };
         let verify = ui.get_verify_copy();
-        self.enqueue(ui, Request { verify, hold, ..Request::new(kind, paths, folder) });
+        self.enqueue(ui, Request { verify, hold, destination_identity, ..Request::new(kind, paths, folder) });
     }
 }
 
@@ -795,6 +861,9 @@ mod tests {
         // Files from an archive tool are always copied.
         assert_eq!(choose(MK_SHIFT, all, &files, &folder(r"C:\Other"), true), DROPEFFECT_COPY);
         assert_eq!(choose(none, all, &[], &Spot::Bin, false), DROPEFFECT_NONE);
+        assert_eq!(choose(none, DROPEFFECT_COPY, &files, &Spot::Bin, false), DROPEFFECT_NONE);
+        assert_eq!(choose(MK_CONTROL, DROPEFFECT_MOVE, &files, &folder(r"C:\Other"), false), DROPEFFECT_NONE);
+        assert_eq!(choose(none, DROPEFFECT_MOVE, &files, &folder(r"D:\Other"), false), DROPEFFECT_NONE);
     }
 
     #[test]

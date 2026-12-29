@@ -29,6 +29,7 @@ export global PlaceDesk {
     in-out property <length> menu-x;
     in-out property <length> menu-y;
     in property <string> menu-glyph;
+    in property <bool> menu-folder;
     in property <bool> menu-first;
     in property <bool> menu-last;
     in-out property <int> renaming: -1;
@@ -153,7 +154,7 @@ export component PlaceMenu inherits Rectangle {
     callback closed();
     property <int> index: PlaceDesk.menu;
     property <length> line: max(30px, 26px * Theme.text-scale);
-    property <int> lines: PlaceDesk.menu-glyph == "pin" ? 5 : PlaceDesk.menu-glyph == "tag" || PlaceDesk.menu-glyph == "usb" ? 2 : 1;
+    property <int> lines: 1 + (PlaceDesk.menu-folder ? 3 : 0) + (PlaceDesk.menu-glyph == "pin" ? 5 : PlaceDesk.menu-glyph == "tag" || PlaceDesk.menu-glyph == "usb" ? 2 : 1);
     function leave() { PlaceDesk.menu = -1; closed(); }
     function act(action: int) { let place = index; leave(); PlaceDesk.act(place, action); }
     TouchArea {
@@ -178,6 +179,17 @@ export component PlaceMenu inherits Rectangle {
                 if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Move up"; enabled: !PlaceDesk.menu-first; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(1); } }
                 if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Move down"; enabled: !PlaceDesk.menu-last; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(2); } }
                 if PlaceDesk.menu-glyph == "pin": Button { height: line; text: "Remove from favorites"; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(3); } }
+                Button { height: line; text: "Sidebar properties…"; quiet: true; compact: true; fill-width: true; align-left: true; clicked => { act(6); } }
+                if PlaceDesk.menu-folder: Text { height: line; text: "Folder color"; color: Theme.muted; vertical-alignment: center; }
+                if PlaceDesk.menu-folder: HorizontalLayout {
+                    height: line; spacing: 1px;
+                    for name[index] in ["Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Violet", "Gray"]: Button {
+                        width: (parent.width - 7px) / 8; text: name; hide-caption: true; quiet: true; compact: true;
+                        glyph-color: Theme.high-contrast ? Theme.icon : Theme.tag(index);
+                        glyph: "M 4 4 H 12 V 12 H 4 Z"; accessible-name: name + " folder color"; clicked => { act(index + 11); }
+                    }
+                }
+                if PlaceDesk.menu-folder: Button { height: line; text: "Reset folder color"; quiet: true; compact: true; align-left: true; clicked => { act(10); } }
             }
         }
     }

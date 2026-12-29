@@ -62,6 +62,7 @@ impl Browser {
             let Some(place) = this.place(index) else { return };
             let desk = ui.global::<PlaceDesk>();
             desk.set_menu_glyph(place.glyph.as_str().into());
+            desk.set_menu_folder(matches!(&place.destination, Destination::Folder(path) if path.is_absolute()));
             if let Some(path) = place.favorite() {
                 let list = favorites();
                 desk.set_menu_first(list.first().is_some_and(|item| item.path == path));
@@ -87,6 +88,23 @@ impl Browser {
                     if let super::places::Destination::Folder(path) = &place.destination {
                         this.eject(&ui, Some(path));
                     }
+                }
+                (6, _) => ui.global::<crate::SettingsDesk>().invoke_show_page(1),
+                (10..=18, _) => {
+                    let Destination::Folder(path) = place.destination else { return };
+                    let color = action - 10;
+                    let (weak, browser) = (ui.as_weak(), this.clone());
+                    let task = this.services.runtime.spawn_blocking(move || super::decorations::set(&path, color));
+                    let _ = slint::spawn_local(async move {
+                        let (Some(ui), Ok(result)) = (weak.upgrade(), task.await) else { return };
+                        match result {
+                            Ok(()) => {
+                                browser.places_changed();
+                                browser.each_window(|window| window.invoke_transfer_done());
+                            }
+                            Err(error) => ui.set_action_notice(error.to_string().into()),
+                        }
+                    });
                 }
                 _ => {}
             }
@@ -160,7 +178,7 @@ impl Browser {
         let tagged = {
             let state = self.state.lock().unwrap();
             let Some(tab) = state.active() else { return };
-            let shown = &tab.panes[..if tab.split { 2 } else { 1 }];
+            let shown = &tab.panes[..tab.visible()];
             for (slot, pane) in shown.iter().enumerate() {
                 super::paint_tags(ui, pane, slot);
             }

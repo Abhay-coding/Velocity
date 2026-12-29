@@ -80,6 +80,7 @@ pub(super) enum ViewMode {
     Compact,
     Columns,
     Thumbnails,
+    Photos,
 }
 
 impl ViewMode {
@@ -88,7 +89,7 @@ impl ViewMode {
     }
 
     pub fn from_number(number: i32) -> Self {
-        [Self::Details, Self::Grid, Self::Compact, Self::Columns, Self::Thumbnails]
+        [Self::Details, Self::Grid, Self::Compact, Self::Columns, Self::Thumbnails, Self::Photos]
             .into_iter()
             .find(|mode| mode.number() == number)
             .unwrap_or_default()
@@ -96,7 +97,7 @@ impl ViewMode {
 
     /// Items stand side by side and may show a picture.
     pub fn tiled(self) -> bool {
-        matches!(self, Self::Grid | Self::Thumbnails)
+        matches!(self, Self::Grid | Self::Thumbnails | Self::Photos)
     }
 }
 
@@ -144,6 +145,41 @@ pub(super) struct ViewSettings {
     /// Width of a thumbnail before Windows scaling.
     pub tile: u32,
     pub folder_sizes: bool,
+    pub category: Category,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Category {
+    #[default]
+    All,
+    Folders,
+    Images,
+    Documents,
+    Videos,
+    Audio,
+    Archives,
+    Other,
+}
+
+impl Category {
+    pub fn from_number(number: i32) -> Self {
+        [Self::All, Self::Folders, Self::Images, Self::Documents, Self::Videos, Self::Audio, Self::Archives, Self::Other]
+            .get(number as usize).copied().unwrap_or_default()
+    }
+
+    fn of(path: &Path, folder: bool) -> Self {
+        use velocity_core::file_kind::FileKind;
+        if folder { return Self::Folders; }
+        let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+        let has = |kind: FileKind| kind.extensions().contains(&extension.as_str());
+        if has(FileKind::Image) { Self::Images }
+        else if [FileKind::Pdf, FileKind::Document, FileKind::Spreadsheet, FileKind::Presentation].into_iter().any(has) { Self::Documents }
+        else if has(FileKind::Video) { Self::Videos }
+        else if has(FileKind::Audio) { Self::Audio }
+        else if has(FileKind::Archive) { Self::Archives }
+        else { Self::Other }
+    }
 }
 
 pub(super) const TILE_RANGE: std::ops::RangeInclusive<u32> = 96..=320;
@@ -160,6 +196,7 @@ impl Default for ViewSettings {
             kind: true,
             tile: 168,
             folder_sizes: false,
+            category: Category::All,
         }
     }
 }
@@ -172,6 +209,7 @@ pub(super) struct ReadRequest {
     pub cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
 pub(super) struct Entry {
     pub path: PathBuf,
     pub row: WorkspaceRow,
@@ -249,6 +287,37 @@ pub(super) struct TabSnapshot {
     /// The panes were two tabs before.
     #[serde(default)]
     pub joined: bool,
+    #[serde(default)]
+    pub arrangement: PaneLayout,
+}
+
+pub(super) const MAX_PANES: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PaneLayout {
+    #[default]
+    Automatic,
+    Columns,
+    Rows,
+    Three,
+    Quad,
+}
+
+impl PaneLayout {
+    pub fn count(self, split: bool) -> usize {
+        if !split { return 1; }
+        match self {
+            Self::Three => 3,
+            Self::Quad => 4,
+            _ => 2,
+        }
+    }
+
+    pub fn from_choice(choice: i32) -> Option<Self> {
+        [Self::Automatic, Self::Columns, Self::Rows, Self::Three, Self::Quad]
+            .get(usize::try_from(choice).ok()?).copied()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -711,9 +780,14 @@ pub(super) struct Tab {
     pub active: usize,
     pub split: bool,
     pub joined: bool,
+    pub arrangement: PaneLayout,
 }
 
 impl Tab {
+    pub fn visible(&self) -> usize {
+        self.arrangement.count(self.split)
+    }
+
     pub fn active(&self) -> &Pane {
         &self.panes[self.active]
     }
@@ -726,6 +800,7 @@ impl Tab {
             split: self.split,
             active: self.active,
             joined: self.joined,
+            arrangement: self.arrangement,
         }
     }
 }
@@ -737,6 +812,7 @@ impl Tab {
             split: self.split,
             active: self.active,
             joined: self.joined,
+            arrangement: self.arrangement,
         }
     }
 }
@@ -755,6 +831,7 @@ impl TabSnapshot {
             split: false,
             active: 0,
             joined: false,
+            arrangement: PaneLayout::Automatic,
         }
     }
 }
@@ -806,6 +883,7 @@ impl Workspace {
             split: snapshot.split,
             active: snapshot.active,
             joined: snapshot.joined,
+            arrangement: snapshot.arrangement,
         });
         self.active = self.tabs.len() - 1;
     }
@@ -867,13 +945,16 @@ impl Workspace {
     fn insert_after(&mut self, index: usize, mut pane: Pane) {
         pane.reread();
         let id = self.id() as i32;
-        self.tabs.insert(index + 1, Tab { id, panes: vec![pane], active: 0, split: false, joined: false });
+        self.tabs.insert(index + 1, Tab { id, panes: vec![pane], active: 0, split: false, joined: false, arrangement: PaneLayout::Automatic });
     }
 
     /// Shows another tab beside the active one. A pane that has to make room becomes a tab.
     pub fn join(&mut self, id: i32) -> bool {
         let Some(target) = self.active().map(|tab| tab.id).filter(|&target| target != id) else { return false };
         let Some(other) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
+        if self.tabs[other].panes.len() > 2 || self.active().is_some_and(|tab| tab.panes.len() > 2) {
+            return false;
+        }
         let mut moved = {
             let tab = &mut self.tabs[other];
             let pane = tab.panes.remove(tab.active);
@@ -891,6 +972,7 @@ impl Workspace {
         let displaced = if tab.panes.len() > 1 { tab.panes.pop().filter(|_| tab.split) } else { None };
         tab.panes.push(moved);
         (tab.active, tab.split, tab.joined) = (1, true, true);
+        tab.arrangement = PaneLayout::Automatic;
         if let Some(pane) = displaced {
             self.insert_after(index, pane);
         }
@@ -904,7 +986,8 @@ impl Workspace {
         let right = tab.active == 1;
         (tab.split, tab.active) = (false, 0);
         if std::mem::take(&mut tab.joined) {
-            if let Some(pane) = tab.panes.pop() {
+            if tab.panes.len() > 1 {
+                let pane = tab.panes.remove(1);
                 self.insert_after(index, pane);
                 self.active += usize::from(right);
             }
@@ -912,7 +995,7 @@ impl Workspace {
     }
 
     pub fn swap_panes(&mut self) {
-        if let Some(tab) = self.active_mut().filter(|tab| tab.split) {
+        if let Some(tab) = self.active_mut().filter(|tab| tab.visible() == 2) {
             tab.panes.swap(0, 1);
             tab.active = 1 - tab.active;
         }
@@ -925,16 +1008,26 @@ impl Workspace {
         if tab.split {
             return false;
         }
-        if tab.panes.len() == 1 {
-            let pane = tab.active().snapshot();
-            let id = self.id();
-            self.active_mut()
-                .unwrap()
-                .panes
-                .push(Pane::restore(id, pane));
-        }
-        self.active_mut().unwrap().split = true;
+        self.arrange(0);
         true
+    }
+
+    pub fn arrange(&mut self, choice: i32) {
+        if choice == -1 {
+            self.unsplit();
+            return;
+        }
+        let (Some(arrangement), Some(tab)) = (PaneLayout::from_choice(choice), self.active()) else { return };
+        let count = arrangement.count(true);
+        let extra = vec![tab.active().snapshot(); count.saturating_sub(tab.panes.len())];
+        for pane in extra {
+            let id = self.id();
+            self.active_mut().unwrap().panes.push(Pane::restore(id, pane));
+        }
+        let tab = self.active_mut().unwrap();
+        tab.arrangement = arrangement;
+        tab.split = true;
+        tab.active = tab.active.min(count - 1);
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -957,7 +1050,7 @@ impl Workspace {
         let tab = self.tabs.get_mut(self.active).filter(|tab| tab.id == key.tab)?;
         let slot = tab.panes.iter().position(|pane| pane.key(key.tab) == key && pane.loading())?;
         tab.panes[slot].entries = entries;
-        (slot == 0 || tab.split).then_some(slot)
+        (slot < tab.visible()).then_some(slot)
     }
 
     /// Every folder is read again when it is shown next.
@@ -1021,13 +1114,75 @@ impl Workspace {
                 };
             }
         }
-        (self.active == index && (slot == 0 || tab.split)).then_some(slot)
+        (self.active == index && slot < tab.visible()).then_some(slot)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_pane_session_roundtrips_and_dormant_panes_keep_history() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\One"))));
+        workspace.arrange(4);
+        let tab = workspace.active_mut().unwrap();
+        assert_eq!(tab.visible(), 4);
+        tab.panes[3].visit(PathBuf::from(r"D:\Photos"));
+        tab.active = 3;
+        let snapshot: Snapshot = toml::from_str(&toml::to_string(&workspace.snapshot()).unwrap()).unwrap();
+        assert!(super::super::sessions::valid(&snapshot));
+        let mut restored = Workspace::default();
+        restored.restore(snapshot);
+        assert_eq!(restored.active().unwrap().active, 3);
+        assert_eq!(restored.active().unwrap().active().view().location.path(), Some(Path::new(r"D:\Photos")));
+        let id = restored.active().unwrap().panes[3].id;
+        restored.arrange(1);
+        assert_eq!(restored.active().unwrap().visible(), 2);
+        restored.arrange(4);
+        assert_eq!(restored.active().unwrap().panes[3].id, id);
+        assert!(restored.active().unwrap().panes[3].can_back());
+    }
+
+    #[test]
+    fn legacy_split_uses_the_automatic_arrangement() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\One"))));
+        workspace.split();
+        let encoded = toml::to_string(&workspace.snapshot()).unwrap();
+        let legacy = encoded.lines().filter(|line| !line.starts_with("arrangement =")).collect::<Vec<_>>().join("\n");
+        let restored: Snapshot = toml::from_str(&legacy).unwrap();
+        assert_eq!(restored.tabs[0].arrangement, PaneLayout::Automatic);
+        assert!(super::super::sessions::valid(&restored));
+    }
+
+    #[test]
+    fn recursive_category_search_publishes_matches_and_photos_hide_non_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let deeper = dir.path().join("deeper");
+        fs::create_dir(&deeper).unwrap();
+        for i in 0..65 {
+            fs::write(deeper.join(format!("sample-{i}.png")), "fixture").unwrap();
+        }
+        fs::write(deeper.join("sample-rules.pdf"), "fixture").unwrap();
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(dir.path().into())));
+        let tab = workspace.active_mut().unwrap();
+        let id = tab.id;
+        let pane = tab.active_mut();
+        pane.filter("sample".into(), true);
+        pane.layout.category = Category::Images;
+        let batch_size = std::cell::Cell::new(0);
+        let listing = list_progressive(&pane.read(id), |batch| batch_size.set(batch.len())).unwrap();
+        assert_eq!(listing.entries.len(), 65);
+        assert_eq!(batch_size.get(), 64);
+        pane.layout.category = Category::Documents;
+        pane.layout.mode = ViewMode::Photos;
+        let photos = list(&pane.read(id)).unwrap();
+        assert_eq!(photos.entries.len(), 65);
+        assert!(!photos.entries[0].row.date_group.is_empty());
+    }
 
     fn empty() -> io::Result<Listing> {
         Ok(Listing::default())
@@ -1343,6 +1498,10 @@ mod tests {
 }
 
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
+    list_progressive(request, |_| {})
+}
+
+pub(super) fn list_progressive(request: &ReadRequest, publish: impl Fn(Vec<Entry>)) -> io::Result<Listing> {
     if request.view.location.is_bin() {
         return super::recycle_bin::list(request);
     }
@@ -1369,6 +1528,8 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     #[cfg(feature = "desktop-acceptance")]
     crate::desktop_acceptance::hold_slow_listing(root, &request.cancelled);
     let mut entries = Vec::new();
+    let mut next_batch = 64;
+    let wanted = if request.layout.mode == ViewMode::Photos { Category::Images } else { request.layout.category };
     let mut partial = false;
     let mut left_out = 0;
     let mut pending = vec![root.to_path_buf()];
@@ -1440,6 +1601,7 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                     continue;
                 }
             }
+            if wanted != Category::All && wanted != Category::of(&path, directory) { continue; }
             let size = metadata
                 .as_ref()
                 .filter(|_| !directory)
@@ -1455,9 +1617,28 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
                 found.set_created(data);
             }
             entries.push(found);
+            if request.view.recursive && entries.len() == next_batch && request.layout.mode != ViewMode::Photos {
+                let mut visible = entries.clone();
+                sort(&mut visible, request.descending, &request.layout);
+                publish(visible);
+                next_batch *= 4;
+            }
         }
     }
     sort(&mut entries, request.descending, &request.layout);
+    if request.layout.mode == ViewMode::Photos {
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.modified));
+        let mut previous = String::new();
+        for entry in &mut entries {
+            let label = entry.modified.and_then(|time| chrono::DateTime::from_timestamp(i64::try_from(time).ok()?, 0))
+                .map_or_else(|| "Unknown date".to_owned(), |date| date.with_timezone(&chrono::Local).format("%B %Y").to_string());
+            entry.row.date_group = if previous == label { "".into() } else {
+                previous = label;
+                previous.as_str().into()
+            };
+            entry.row.date_sections = 0;
+        }
+    }
     let siblings = if request.layout.mode == ViewMode::Columns {
         root.parent()
             .filter(|path| path.is_absolute())
@@ -1586,6 +1767,7 @@ pub(super) fn entry(
             .unwrap_or_else(|| "File".into())
     };
     let row = WorkspaceRow {
+        folder_color: if folder { super::decorations::color(&path) } else { 0 },
         category: crate::file_icon_category(&path).into(),
         kind: kind.into(),
         group: "".into(),

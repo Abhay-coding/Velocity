@@ -19,6 +19,7 @@ use crate::{file_jobs, folder_setup, format_bytes, grouped, plural, window_place
 
 mod rules;
 mod sweep;
+mod storage;
 
 pub(crate) use rules::Places;
 use rules::{Rule, GROUPS};
@@ -48,6 +49,8 @@ struct Desk {
     path: Option<PathBuf>,
     saved: Saved,
     show: Option<Show>,
+    storage: storage::Storage,
+    duplicates: Option<Show>,
 }
 
 /// Opens a folder in the main window.
@@ -63,7 +66,7 @@ thread_local! {
 #[cfg(feature = "desktop-acceptance")]
 pub(crate) fn pretend(places: Places) -> Option<CleanupWindow> {
     MADE_UP.set(Some(places));
-    open(true, |_| {});
+    open(true, None, |_| {}, |_| {});
     WINDOW.with_borrow(|slot| slot.as_ref().map(|(ui, _)| ui.clone_strong()))
 }
 
@@ -90,7 +93,7 @@ fn administrator() -> bool {
 }
 
 /// `show` opens a folder in the main window.
-pub(crate) fn open(dark: bool, show: impl Fn(PathBuf) + 'static) {
+pub(crate) fn open(dark: bool, scope: Option<PathBuf>, show: impl Fn(PathBuf) + 'static, duplicates: impl Fn(PathBuf) + 'static) {
     if WINDOW.with_borrow(Option::is_none) {
         let ui = match CleanupWindow::new() {
             Ok(ui) => ui,
@@ -105,7 +108,12 @@ pub(crate) fn open(dark: bool, show: impl Fn(PathBuf) + 'static) {
     let Some((ui, desk)) = WINDOW.with_borrow(|slot| slot.as_ref().map(|(ui, desk)| (ui.clone_strong(), desk.clone()))) else { return };
     let foreground = window_placement::foreground_window();
     let shown = ui.window().is_visible();
-    desk.borrow_mut().show = Some(Rc::new(show));
+    {
+        let mut desk = desk.borrow_mut();
+        desk.show = Some(Rc::new(show));
+        desk.duplicates = Some(Rc::new(duplicates));
+        storage::set_scope(&ui, &mut desk.storage, scope);
+    }
     ui.set_dark(dark);
     if ui.show().is_err() {
         return;
@@ -116,11 +124,13 @@ pub(crate) fn open(dark: bool, show: impl Fn(PathBuf) + 'static) {
         // Looking only reads, so it can begin at once.
         look(&ui, &desk);
     }
+    if ui.get_tab() == 1 { storage::scan(&ui, &desk); }
     window_placement::raise(ui.window());
     ui.invoke_focus_keys();
 }
 
 fn wire(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
+    storage::wire(ui, desk);
     macro_rules! on {
         ($name:ident, |$ui:ident, $desk:ident $(, $argument:ident)*| $body:expr) => {{
             let ($desk, weak) = (desk.clone(), ui.as_weak());
@@ -162,11 +172,13 @@ fn wire(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
     on!(on_clean, |ui, desk| clean(&ui, &desk));
     on!(on_dismiss, |ui, desk| {
         desk.borrow().token.store(true, Ordering::Relaxed);
+        desk.borrow().storage.stop();
         let _ = ui.hide();
     });
     let desk = desk.clone();
     ui.window().on_close_requested(move || {
         desk.borrow().token.store(true, Ordering::Relaxed);
+        desk.borrow().storage.stop();
         slint::CloseRequestResponse::HideWindow
     });
 }

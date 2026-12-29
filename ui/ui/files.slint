@@ -2,12 +2,25 @@ import { ListView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
 import { PasswordField } from "field.slint";
+import { ShelfRow } from "shelf.slint";
 
 // state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled, 8 is huge, 9 needs a password
-export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, retry: bool, reveal: bool, warned: bool, originals: bool }
+export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, conflict-details: string, retry: bool, reveal: bool, warned: bool, originals: bool }
 
 // action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder, 8 extract although it is huge, 9 recycle what was compressed
+export struct CascadePanel {
+    x: length, y: length, width: length, height: length,
+    title: string, status: string, rows: [string], page: string, selected: int,
+}
+
 export global FileDesk {
+    in property <[CascadePanel]> cascade-panels;
+    in-out property <bool> shelf-open;
+    in property <bool> shelf-available;
+    in property <[ShelfRow]> shelf-rows;
+    in property <string> shelf-revision;
+    in property <string> shelf-message;
+    callback shelf-action(int, int);
     in property <bool> job-running;
     in property <[TransferRow]> transfers;
     in property <int> transfers-active;
@@ -19,10 +32,12 @@ export global FileDesk {
     // An empty password leaves the locked files out.
     callback transfer-unlock(int, string);
 
-    // Drag and drop. kind: 0 nothing, 1 a row, 2 the folder of a pane, 3 a tab, 4 a place
+    // Drag and drop. kind: 0 nothing, 1 a row, 2 a pane folder, 3 a tab, 4 a place, 5 Shelf.
     in property <bool> dropping;
     in property <bool> drop-ok;
     in property <string> drop-hint;
+    in property <int> drop-count;
+    in property <[image]> drag-pictures;
     in property <length> drop-y;
     in-out property <int> drop-kind;
     in-out property <int> drop-slot;
@@ -30,6 +45,12 @@ export global FileDesk {
     callback drag-out(int, int);
     callback drag-results();
     callback window-shown();
+    callback open-bookmarks();
+    callback peek-folder(int, int, string, bool);
+    in property <int> peek-slot: -1;
+    in property <int> peek-row: -1;
+    in property <string> peek-revision;
+    in property <[image]> peek-images;
     public function drop-at(kind: int, slot: int, index: int) {
         if dropping { drop-kind = kind; drop-slot = slot; drop-index = index; }
     }
@@ -53,6 +74,86 @@ export global FileDesk {
     callback bin-action(int);
     callback find-copies();
     callback may-quit() -> bool;
+}
+
+export component CascadePopup inherits Rectangle {
+    in property <CascadePanel> panel;
+    x: panel.x; y: panel.y; width: panel.width; height: panel.height;
+    border-radius: 8px; border-width: 1px; border-color: Theme.rim;
+    background: Theme.chrome; clip: true;
+    drop-shadow-blur: 12px; drop-shadow-color: #0005;
+    accessible-role: list;
+    accessible-label: "Subfolders of " + panel.title;
+    Text { x: 10px; y: 1px; height: 30px; width: parent.width - 20px; text: panel.title;
+        color: Theme.ink; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    Rectangle { x: 1px; y: 31px; width: parent.width - 2px; height: 1px; background: Theme.rim; }
+    for name[index] in panel.rows: Rectangle {
+        x: 2px; y: 32px + index * 26px; width: parent.width - 4px; height: 26px;
+        background: panel.selected == index ? Theme.selection : transparent;
+        accessible-role: list-item; accessible-label: name;
+        Glyph { x: 7px; y: 5px; commands: FileIcon.path("folder"); tint: Theme.folder; }
+        Text { x: 29px; width: parent.width - 47px; height: parent.height; text: name;
+            color: Theme.ink; vertical-alignment: center; overflow: elide; }
+        Text { x: parent.width - 19px; height: parent.height; text: "›"; color: Theme.muted; vertical-alignment: center; }
+    }
+    if panel.status != "": Text {
+        x: 10px; y: 42px; width: parent.width - 20px; text: panel.status;
+        color: Theme.muted; overflow: elide;
+    }
+    if panel.page != "": Text {
+        y: parent.height - 27px; height: 27px; width: parent.width; text: panel.page;
+        color: Theme.accent; horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+export component InlineShelf inherits Rectangle {
+    in property <bool> destination;
+    in property <bool> can-add;
+    property <bool> accepts-drop: FileDesk.dropping && FileDesk.drop-kind == 5 && FileDesk.drop-ok;
+    height: FileDesk.shelf-open ? 112px * Theme.text-scale : 34px * Theme.text-scale;
+    animate height { duration: Theme.reduce-motion || FileDesk.dropping ? 0ms : 180ms; easing: ease-out; }
+    clip: true;
+    background: accepts-drop ? Theme.selection : Theme.chrome;
+    border-radius: 8px; border-width: 1px; border-color: accepts-drop ? Theme.accent : Theme.rim;
+    HorizontalLayout {
+        x: 5px; y: 2px; width: parent.width - 10px; height: 28px * Theme.text-scale; spacing: 4px;
+        Button { text: "Shelf · " + FileDesk.shelf-rows.length; compact: true; quiet: true; active: FileDesk.shelf-open;
+            accessible-name: (FileDesk.shelf-open ? "Close Shelf" : "Open Shelf") + ", " + FileDesk.shelf-rows.length + " items";
+            clicked => { FileDesk.shelf-open = !FileDesk.shelf-open; if FileDesk.shelf-open { FileDesk.shelf-action(0, 0); } } }
+        if FileDesk.shelf-open && root.width > 500px: Button { text: "Add selection"; compact: true; quiet: true; enabled: can-add; clicked => { FileDesk.shelf-action(1, 0); } }
+        Text { text: FileDesk.shelf-message; color: Theme.muted; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; accessible-live-region: polite; }
+        if FileDesk.shelf-open: Button { text: "Copy here"; compact: true; enabled: destination && FileDesk.shelf-rows.length > 0; clicked => { FileDesk.shelf-action(3, 0); } }
+        if FileDesk.shelf-open: Button { text: "Move here"; compact: true; enabled: destination && FileDesk.shelf-rows.length > 0; clicked => { FileDesk.shelf-action(4, 0); } }
+        if FileDesk.shelf-open: Button { text: "Open window"; compact: true; quiet: true; hide-caption: root.width < 520px;
+            glyph: FileIcon.path("open"); clicked => { FileDesk.shelf-action(5, 0); } }
+    }
+    if FileDesk.shelf-open && FileDesk.shelf-rows.length == 0: Text {
+        x: 12px; y: 42px * Theme.text-scale; width: parent.width - 24px;
+        text: "Drop files here or use Add to Shelf. The original files stay where they are.";
+        wrap: word-wrap; color: Theme.muted;
+    }
+    if FileDesk.shelf-open && FileDesk.shelf-rows.length > 0: Flickable {
+        x: 5px; y: 34px * Theme.text-scale; width: parent.width - 10px; height: parent.height - self.y - 5px;
+        content-width: max(self.width, FileDesk.shelf-rows.length * 147px);
+        content-height: self.height;
+        for item[index] in FileDesk.shelf-rows: Rectangle {
+            x: index * 147px; width: 142px; height: parent.height - 2px;
+            border-radius: 6px; border-width: 1px; border-color: Theme.rim; background: Theme.surface;
+            Text { x: 6px; y: 5px; width: parent.width - 12px; text: item.name; overflow: elide; color: Theme.ink; }
+            Text { x: 6px; y: 25px * Theme.text-scale; width: parent.width - 12px;
+                text: item.unresolved ? "Unavailable" : item.location; overflow: elide;
+                color: item.unresolved ? Theme.danger : Theme.muted; font-size: 10px * Theme.text-scale; }
+            HorizontalLayout { x: 4px; y: parent.height - self.height - 3px; spacing: 2px;
+                Button { text: "Reveal"; compact: true; quiet: true; tip: item.location;
+                    enabled: !item.unresolved; clicked => { FileDesk.shelf-action(6, index); } }
+                Button { text: "Remove"; compact: true; quiet: true;
+                    accessible-name: "Remove " + item.name + " from Shelf"; clicked => { FileDesk.shelf-action(2, index); } }
+            }
+        }
+    }
+    if FileDesk.dropping: TouchArea {
+        pointer-event(event) => { if event.kind == PointerEventKind.move { FileDesk.drop-at(5, 0, 0); } }
+    }
 }
 
 component Meter inherits Rectangle {
@@ -148,6 +249,13 @@ export component TransferPanel inherits Rectangle {
                         color: job.state == 6 || (job.state == 9 && job.warned) ? Theme.danger : Theme.muted;
                     }
                     if job.problems != "": Text { text: job.problems; color: Theme.ink; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
+                    if job.conflict-details != "": Rectangle {
+                        background: Theme.canvas; border-radius: 6px; border-width: 1px; border-color: Theme.rim;
+                        VerticalLayout {
+                            padding: 8px;
+                            Text { text: job.conflict-details; color: Theme.ink; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
+                        }
+                    }
                     if job.state == 9: PasswordPrompt { job: job.id; }
                     if job.state != 9: HorizontalLayout {
                         spacing: 5px; alignment: start;
@@ -187,6 +295,60 @@ export component DropHint inherits Rectangle {
         text: FileDesk.drop-hint; color: Theme.action-ink; font-size: 12px * Theme.text-scale; font-weight: 600;
         overflow: elide; vertical-alignment: center; horizontal-alignment: center;
         accessible-live-region: polite;
+    }
+}
+
+export component DragStack inherits Rectangle {
+    width: 66px; height: 60px;
+    for offset in min(3, FileDesk.drop-count): Rectangle {
+        property <int> layer: min(3, FileDesk.drop-count) - offset - 1;
+        property <image> blank;
+        property <image> picture: layer < FileDesk.drag-pictures.length ? FileDesk.drag-pictures[layer] : blank;
+        x: 13px + (layer == 1 ? 9px : layer == 2 ? -9px : 0px);
+        y: 10px + layer * 2px; width: 40px; height: 46px;
+        border-radius: 5px; border-width: 1px; border-color: Theme.rim; background: Theme.chrome;
+        if picture.width > 0: Image {
+            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px; source: picture; image-fit: contain;
+            transform-rotation: Theme.reduce-motion ? 0deg : layer == 1 ? 9deg : layer == 2 ? -9deg : 0deg;
+        }
+        if picture.width == 0: Glyph { x: 10px; y: 10px; width: 20px; height: 24px; commands: "M 4 2 H 9 L 12 5 V 14 H 4 Z M 9 2 V 5 H 12"; tint: Theme.ink; }
+    }
+    Rectangle {
+        x: parent.width - self.width; y: 0px; width: max(20px, count.preferred-width + 10px); height: 20px;
+        border-radius: 10px; background: Theme.accent;
+        count := Text {
+            text: "" + FileDesk.drop-count; color: Theme.action-ink; font-size: 12px;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+export component FolderPeek inherits Rectangle {
+    in property <bool> opened;
+    property <[image]> pictures;
+    property <float> progress: opened ? 1 : 0;
+    animate progress { duration: Theme.folder-motion; easing: ease-out; }
+    changed opened => { if opened { pictures = FileDesk.peek-images; } }
+    changed progress => { if progress == 0 && !opened { pictures = []; } }
+    for picture[index] in pictures: Rectangle {
+        property <int> count: pictures.length;
+        property <float> spread: index - (count - 1) / 2;
+        z: count == 3 && index == 1 ? 2 : 1;
+        x: (parent.width - self.width) / 2 + spread * parent.width * 0.23 * root.progress;
+        y: parent.height - self.height - (spread == 0 ? 0.28 : 0.20) * parent.width * root.progress;
+        width: parent.width * 0.55; height: self.width * 0.82;
+        opacity: root.progress;
+        border-radius: 4px; border-width: 1px; border-color: Theme.rim; background: Theme.chrome;
+        Image {
+            x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px; source: picture; image-fit: contain;
+            transform-rotation: Theme.reduce-motion ? 0deg : spread * (count == 2 ? 14deg : 10deg) * root.progress;
+        }
+    }
+    Rectangle {
+        z: 3; x: parent.width * 0.13; width: parent.width * 0.74;
+        height: parent.width * (0.39 - 0.07 * root.progress); y: parent.height - self.height;
+        opacity: root.progress; border-radius: 4px; border-width: 1px; border-color: Theme.accent;
+        background: Theme.selection;
     }
 }
 
