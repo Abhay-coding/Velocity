@@ -10,22 +10,34 @@ export global RecycleShotDesk {
     in-out property <bool> sound;
     in property <int> target;
     in-out property <float> aim;
+    // On a court of 400 by 200 units. flight.rs has the same measures.
+    in property <float> bin-x: 220;
+    in property <float> ball-x: 110;
+    in property <float> ball-y: 181;
+    in property <float> ball-turn;
+    // The page became a ball.
+    in property <bool> crumpled;
     in property <string> selection;
     in property <string> message;
     callback start();
+    // 0 cancel, 1 throw with the slider, 3 recycle directly, 4 stop the ball, 5 pick it up
     callback action(int);
+    // 0 pressed, 1 moved, 2 released, 3 given up, and where on the court
+    callback swipe(int, float, float);
+    // While the ball flies.
+    callback tick();
 }
 
 export component RecycleShotSheet inherits Sheet {
-    title: "Recycle Shot"; wanted-width: 490px; wanted-height: 380px;
+    title: "Recycle Shot"; wanted-width: 520px; wanted-height: quiet-mode ? 300px : 480px;
     callback closed();
     function finish() { RecycleShotDesk.action(0); closed(); }
     close => { finish(); }
     property <bool> quiet-mode: Theme.reduce-motion || Theme.high-contrast;
     changed quiet-mode => { if quiet-mode && RecycleShotDesk.flying { RecycleShotDesk.action(4); } }
     Timer {
-        interval: 660ms; running: RecycleShotDesk.flying && !quiet-mode;
-        triggered => { RecycleShotDesk.action(2); }
+        interval: 15ms; running: RecycleShotDesk.flying && !quiet-mode;
+        triggered => { RecycleShotDesk.tick(); }
     }
     VerticalLayout {
         vertical-stretch: 1; spacing: 9px;
@@ -33,58 +45,65 @@ export component RecycleShotSheet inherits Sheet {
             text: RecycleShotDesk.selection; color: Theme.ink; font-weight: 600;
             overflow: elide; accessible-label: RecycleShotDesk.selection;
         }
-        if !quiet-mode: track := Rectangle {
-            height: 126px; background: Theme.canvas; border-radius: 8px; border-width: 1px; border-color: Theme.rim; clip: true;
-            property <float> flight: RecycleShotDesk.flying ? 1 : 0;
-            animate flight { duration: RecycleShotDesk.flying ? 490ms : 0ms; easing: linear; }
-            property <length> runway: self.width - 60px;
-            property <length> aim-x: 30px + runway * RecycleShotDesk.aim / 100;
-            property <length> bin-x: 30px + runway * RecycleShotDesk.target / 100;
-            property <bool> aligned: abs(RecycleShotDesk.aim - RecycleShotDesk.target) <= 6;
-            Rectangle {
-                x: 30px; y: 104px; width: track.runway; height: 3px;
-                border-radius: 1.5px; background: Theme.line;
+        if !quiet-mode: court := Rectangle {
+            min-height: 110px; vertical-stretch: 1;
+            background: Theme.canvas; border-radius: 8px; border-width: 1px; border-color: Theme.rim; clip: true;
+            property <length> unit: min(self.width / 400, self.height / 200);
+            property <bool> aligned: abs(RecycleShotDesk.aim - RecycleShotDesk.target) <= 5;
+            field := Rectangle {
+                width: 400 * court.unit; height: 200 * court.unit; y: parent.height - self.height;
+                property <length> unit: court.unit;
+                property <length> bin: RecycleShotDesk.bin-x * unit;
+                Rectangle { x: -court.width; y: 190 * unit; width: 3 * court.width; height: 1px; background: Theme.line; }
+                // Where a throw with the slider comes down.
+                if !RecycleShotDesk.flying: Rectangle {
+                    x: (30 + 3.4 * RecycleShotDesk.aim) * unit - self.width / 2; y: 92 * unit;
+                    width: 2px; height: 26 * unit; border-radius: 1px; background: court.aligned ? Theme.accent : Theme.line;
+                }
+                // The back of the bin, the ball, and the front that hides a ball inside.
                 Rectangle {
-                    x: parent.width * (RecycleShotDesk.target - 6) / 100;
-                    width: parent.width * 0.12; height: parent.height;
-                    border-radius: 2.5px; background: Theme.accent;
+                    x: bin - 27 * unit; y: 121 * unit; width: 54 * unit; height: 14 * unit;
+                    border-radius: 5 * unit; background: Theme.canvas; border-width: 1.5px; border-color: Theme.accent;
+                }
+                Rectangle {
+                    property <float> fold: RecycleShotDesk.crumpled ? 1 : 0;
+                    animate fold { duration: RecycleShotDesk.crumpled ? 160ms : 0ms; easing: ease-out; }
+                    width: (23 - 5 * fold) * unit; height: (29 - 11 * fold) * unit;
+                    x: RecycleShotDesk.ball-x * unit - self.width / 2; y: (RecycleShotDesk.ball-y + 9) * unit - self.height;
+                    border-radius: (2 + 7 * fold) * unit; background: Theme.ink;
+                    transform-rotation: RecycleShotDesk.ball-turn * 1deg;
+                    Rectangle { x: 0.22 * parent.width; y: 0.36 * parent.height; width: (0.54 - 0.2 * parent.fold) * parent.width; height: 1px; background: Theme.canvas; }
+                    Rectangle { x: (0.22 + 0.2 * parent.fold) * parent.width; y: 0.60 * parent.height; width: 0.38 * parent.width; height: 1px; background: Theme.canvas; }
+                }
+                Rectangle {
+                    x: bin - 27 * unit; y: 128 * unit; width: 54 * unit; height: 62 * unit;
+                    border-bottom-left-radius: 7 * unit; border-bottom-right-radius: 7 * unit;
+                    background: Theme.surface; border-width: 1.5px; border-color: Theme.accent;
+                    Glyph { width: 22 * unit; height: 22 * unit; tint: Theme.accent; commands: FileIcon.path("delete"); }
                 }
             }
-            Rectangle {
-                x: track.bin-x - 22px; y: 53px; width: 44px; height: 36px;
-                background: Theme.surface; border-width: 1px; border-color: Theme.accent; border-radius: 7px;
-                Glyph { width: 18px; height: 18px; tint: Theme.accent; commands: FileIcon.path("delete"); }
-            }
-            Rectangle {
-                width: 23px - 10px * track.flight; height: self.width;
-                border-radius: 3px + 8px * track.flight; background: Theme.ink;
-                x: track.aim-x - self.width / 2 + (track.aligned ? (track.bin-x - track.aim-x) * track.flight : 0px);
-                y: 83px - 52px * track.flight - 190px * track.flight * (1 - track.flight) + (track.aligned ? 33px : 62px) * track.flight * track.flight;
-                opacity: track.aligned ? 1 - clamp((track.flight - 0.82) / 0.18, 0, 1) : 1;
-                Rectangle { x: 0.24 * parent.width; y: 0.36 * parent.height; width: 0.52 * parent.width; height: 1px; background: Theme.canvas; }
-                Rectangle { x: 0.24 * parent.width; y: 0.60 * parent.height; width: 0.39 * parent.width; height: 1px; background: Theme.canvas; }
-            }
-            TouchArea {
+            hand := TouchArea {
                 enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
-                property <length> start-y;
-                function aim-at-pointer() { RecycleShotDesk.aim = clamp((self.mouse-x - 30px) / track.runway * 100, 0, 100); }
-                pointer-event(event) => {
-                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { start-y = self.mouse-y; aim-at-pointer(); }
-                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && start-y - self.mouse-y >= 24px {
-                        aim-at-pointer(); RecycleShotDesk.action(1);
-                    }
+                function report(step: int) {
+                    RecycleShotDesk.swipe(step, (self.mouse-x - field.x) / court.unit, (self.mouse-y - field.y) / court.unit);
                 }
-                moved => { if self.pressed { aim-at-pointer(); } }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.cancel { report(3); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { report(0); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { report(2); }
+                }
+                moved => { if self.pressed { report(1); } }
             }
         }
         if !quiet-mode: Slider {
             minimum: 0; maximum: 100; value <=> RecycleShotDesk.aim;
             enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
+            changed(value) => { RecycleShotDesk.action(5); }
             accessible-label: "Aim. Target " + RecycleShotDesk.target + " out of 100.";
         }
         Text {
             text: quiet-mode && RecycleShotDesk.ready ? "Move the listed items to the Recycle Bin." : RecycleShotDesk.message;
-            color: Theme.muted; wrap: word-wrap; vertical-stretch: 1; accessible-live-region: polite;
+            color: Theme.muted; wrap: word-wrap; vertical-stretch: quiet-mode ? 1 : 0; accessible-live-region: polite;
         }
         HorizontalLayout {
             spacing: 7px;

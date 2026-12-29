@@ -281,7 +281,7 @@ Open **Web bookmarks** from Places or the command palette. Add an HTTP or HTTPS 
 
 ## Recycle Shot
 
-Enable **Recycle Shot** in **Settings → Browsing**, then select local files or folders and choose it from the context menu or command palette. Swipe upward on the track or line up with the highlighted zone using the aim slider and choose **Take shot**. The sound toggle controls original release and landing effects for this session. Retry a miss or cancel with **Esc**. **Recycle directly** uses the reviewed selection and stays available with Windows reduced motion or high contrast. A hit follows your Recycle Bin confirmation setting. The file operation reports when recycling completes. Use **Ctrl+Z** to undo a completed recycle that Velocity can still restore.
+Enable **Recycle Shot** in **Settings → Browsing**, then select local files or folders and choose it from the context menu or command palette. Swipe upward on the court to throw the page at the bin. You can also move the aim slider until the marker lights up above the bin, then choose **Take shot**. The ball falls, bounces off the rim, the walls and the floor, and counts only when it drops in through the top. The sound toggle controls original release, bounce and landing effects for this session. Try again after a miss, or cancel with **Esc**, also while the ball is in the air. Switching to another window during a throw cancels it. **Recycle directly** uses the reviewed selection and stays available with Windows reduced motion or high contrast. A hit follows your Recycle Bin confirmation setting. The file operation reports when recycling completes. Use **Ctrl+Z** to undo a completed recycle that Velocity can still restore.
 
 ## Indexing and settings
 

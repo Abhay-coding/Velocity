@@ -1020,3 +1020,50 @@ fn settings_place_and_remove_the_icons() {
     sheet.invoke_place_icon(false, true);
     assert!(!sheet.get_in_start_menu() && sheet.get_problem().starts_with("The icon did not change."));
 }
+
+#[test]
+fn the_ball_moves_while_it_flies_and_rests_with_the_window() {
+    let room = Room::with(1180, 760, "welcomed = true\ntoured = true");
+    let desk = room.ui.global::<crate::RecycleShotDesk>();
+    let ticks = Rc::new(std::cell::Cell::new(0));
+    let count = ticks.clone();
+    desk.on_tick(move || count.set(count.get() + 1));
+    let watch = || {
+        let (start, before) = (Instant::now(), ticks.get());
+        let mut turns = 0;
+        while start.elapsed() < Duration::from_millis(600) {
+            room.turn();
+            turns += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (ticks.get() - before, turns)
+    };
+    desk.set_selection("Holiday plan.pdf, Lake sunset.jpg".into());
+    desk.set_message("Swipe upward on the court, or aim with the slider and choose Take shot.".into());
+    desk.set_target(65);
+    desk.set_bin_x(251.);
+    desk.set_aim(35.);
+    desk.set_ready(true);
+    desk.set_open(true);
+    assert_eq!(watch().0, 0, "Nothing runs while the ball rests");
+    room.shot("shot-ready");
+    desk.set_crumpled(true);
+    desk.set_flying(true);
+    for (name, x, y, turn) in [("shot-air", 190., 60., 130.), ("shot-in", 251., 160., 200.)] {
+        desk.set_ball_x(x);
+        desk.set_ball_y(y);
+        desk.set_ball_turn(turn);
+        let (ran, turns) = watch();
+        assert!(ran > 0, "{turns} turns without a tick");
+        eprintln!("{ran} ticks in {turns} turns");
+        room.shot(name);
+    }
+    room.ui.global::<Theme>().set_windows_reduce_motion(true);
+    room.turn();
+    assert_eq!(watch().0, 0, "Nothing flies with reduced motion");
+    room.shot("shot-calm");
+    room.ui.global::<Theme>().set_windows_reduce_motion(false);
+    desk.set_open(false);
+    room.turn();
+    assert_eq!(watch().0, 0, "Nothing runs behind a closed sheet");
+}

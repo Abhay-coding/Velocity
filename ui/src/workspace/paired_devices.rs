@@ -97,6 +97,9 @@ fn devices(output: &str) -> Vec<Device> {
     result
 }
 
+/// How long the provider may take. Tests do not wait that long for one that hangs.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 12 });
+
 async fn call(program: &Path, args: Vec<OsString>) -> anyhow::Result<std::process::Output> {
     let mut command = std::process::Command::new(program);
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
@@ -107,7 +110,7 @@ async fn call(program: &Path, args: Vec<OsString>) -> anyhow::Result<std::proces
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     Ok(
-        tokio::time::timeout(Duration::from_secs(12), command.output())
+        tokio::time::timeout(PATIENCE, command.output())
             .await
             .map_err(|_| {
                 anyhow::anyhow!("KDE Connect did not respond. Check its status before retrying.")
@@ -174,6 +177,43 @@ fn file_urls(
         identities,
         _pinned: pinned,
     })
+}
+
+/// Asks the provider for one thing. A chosen recipient has to be reachable at that moment.
+async fn request(
+    program: &Path,
+    action: i32,
+    browse_mode: bool,
+    selected: Option<Device>,
+    files: Vec<PathBuf>,
+    reviewed: Option<Arc<file_jobs::Reviewed>>,
+) -> anyhow::Result<Outcome> {
+    let list = reachable(program).await?;
+    let Some(device) = selected else {
+        let can_browse = if browse_mode && !list.is_empty() {
+            let help = call(program, vec!["--help".into()]).await?;
+            help.status.success() && offers_browse(&String::from_utf8_lossy(&help.stdout))
+        } else { false };
+        return Ok(Outcome::Listed { devices: list, can_browse });
+    };
+    anyhow::ensure!(list.contains(&device), "The selected device is no longer reachable. Find devices again.");
+    if action == 4 {
+        let answer = call(program, vec!["--device".into(), device.id.into(), "--browse".into()]).await?;
+        anyhow::ensure!(answer.status.success(), "KDE Connect could not open this device. Check pairing and storage sharing.");
+        return Ok(Outcome::OpenedBrowser);
+    }
+    let reviewed = reviewed.ok_or_else(|| anyhow::anyhow!("Review the selected files before sending"))?;
+    let reviewed = tokio::task::spawn_blocking(move || file_urls(&files, Some(&reviewed))).await??;
+    let mut urls = reviewed.urls.into_iter();
+    let first = urls.next().ok_or_else(|| anyhow::anyhow!("Choose files to send"))?;
+    let mut args = vec!["--device".into(), device.id.into(), "--share".into(), first, "--".into()];
+    args.extend(urls);
+    anyhow::ensure!(args.iter().map(|arg| arg.encode_wide().count() + 3).sum::<usize>()
+        .saturating_add(program.as_os_str().encode_wide().count()) < 30_000,
+        "This selection is too long for one send. Select a smaller batch.");
+    let answer = call(program, args).await?;
+    anyhow::ensure!(answer.status.success(), "KDE Connect did not accept the send request.");
+    Ok(Outcome::Sent)
 }
 
 impl Browser {
@@ -279,32 +319,7 @@ impl Browser {
             let task = runtime.spawn(async move {
                 let program = program.or_else(installed_cli)
                     .ok_or_else(|| anyhow::anyhow!("KDE Connect was not found. Install it or choose kdeconnect-cli.exe."))?;
-                let list = reachable(&program).await?;
-                let Some(device) = selected else {
-                    let can_browse = if browse_mode && !list.is_empty() {
-                        let help = call(&program, vec!["--help".into()]).await?;
-                        help.status.success() && offers_browse(&String::from_utf8_lossy(&help.stdout))
-                    } else { false };
-                    return Ok::<_, anyhow::Error>(Outcome::Listed { devices: list, can_browse });
-                };
-                anyhow::ensure!(list.contains(&device), "The selected device is no longer reachable. Find devices again.");
-                if action == 4 {
-                    let answer = call(&program, vec!["--device".into(), device.id.into(), "--browse".into()]).await?;
-                    anyhow::ensure!(answer.status.success(), "KDE Connect could not open this device. Check pairing and storage sharing.");
-                    return Ok(Outcome::OpenedBrowser);
-                }
-                let reviewed = reviewed.ok_or_else(|| anyhow::anyhow!("Review the selected files before sending"))?;
-                let reviewed = tokio::task::spawn_blocking(move || file_urls(&files, Some(&reviewed))).await??;
-                let mut urls = reviewed.urls.into_iter();
-                let first = urls.next().ok_or_else(|| anyhow::anyhow!("Choose files to send"))?;
-                let mut args = vec!["--device".into(), device.id.into(), "--share".into(), first, "--".into()];
-                args.extend(urls);
-                anyhow::ensure!(args.iter().map(|arg| arg.encode_wide().count() + 3).sum::<usize>()
-                    .saturating_add(program.as_os_str().encode_wide().count()) < 30_000,
-                    "This selection is too long for one send. Select a smaller batch.");
-                let answer = call(&program, args).await?;
-                anyhow::ensure!(answer.status.success(), "KDE Connect did not accept the send request.");
-                Ok(Outcome::Sent)
+                request(&program, action, browse_mode, selected, files, reviewed).await
             });
             state.borrow_mut().task = Some(task.abort_handle());
             let (weak, shared) = (ui.as_weak(), state.clone());
@@ -374,4 +389,66 @@ fn a_changed_file_is_rejected_before_handoff_to_the_provider() {
     std::fs::rename(&path, fixture.path().join("old report.pdf")).unwrap();
     std::fs::write(&path, b"new file").unwrap();
     assert!(file_urls(&chosen, Some(&review.identities)).is_err());
+}
+
+/// A program that answers like kdeconnect-cli and writes down what it was asked to do.
+#[cfg(test)]
+fn provider(folder: &Path, list: &str, act: &str) -> PathBuf {
+    let path = folder.join("provider.cmd");
+    let text = format!(
+        "@echo off\r\nif \"%~1\"==\"--list-available\" goto list\r\nif \"%~1\"==\"--help\" goto help\r\necho %* >> \"%~dp0asked.txt\"\r\n{act}\r\n:list\r\n{list}\r\n:help\r\necho   --browse  Browse storage\r\nexit /b 0\r\n"
+    );
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn a_provider_that_fails_or_loses_the_device_is_told_apart_from_success() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let room = tempfile::tempdir().unwrap();
+    let file = room.path().join("holiday photo.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    let asked = room.path().join("asked.txt");
+    let phone = Device { id: "abc123".into(), name: "My phone".into() };
+    let ask = |program: &Path, action: i32, browsing: bool, chosen: Option<&Device>| {
+        let files = vec![file.clone()];
+        let reviewed = Arc::new(file_urls(&files, None).unwrap().identities);
+        runtime.block_on(request(program, action, browsing, chosen.cloned(), files, Some(reviewed)))
+    };
+    let problem = |answer: anyhow::Result<Outcome>| answer.err().expect("The provider failed").to_string();
+    let good = "echo abc123 My phone\r\nexit /b 0";
+
+    // Nobody is there, which is not a failure.
+    let program = provider(room.path(), "exit /b 1", "exit /b 0");
+    assert!(matches!(ask(&program, 2, true, None), Ok(Outcome::Listed { devices, can_browse: false }) if devices.is_empty()));
+    assert!(problem(ask(&program, 3, false, Some(&phone))).contains("no longer reachable"));
+    // The service is not running.
+    let program = provider(room.path(), "echo no service 1>&2\r\nexit /b 1", "exit /b 0");
+    assert!(problem(ask(&program, 2, false, None)).contains("KDE Connect is running"));
+    // Another device took the same id.
+    let program = provider(room.path(), "echo abc123 Another phone\r\nexit /b 0", "exit /b 0");
+    assert!(problem(ask(&program, 3, false, Some(&phone))).contains("no longer reachable"));
+    assert!(problem(ask(&program, 4, true, Some(&phone))).contains("no longer reachable"));
+    assert!(!asked.exists(), "Nothing was sent or opened so far");
+
+    // The provider says no.
+    let program = provider(room.path(), good, "exit /b 3");
+    assert!(problem(ask(&program, 3, false, Some(&phone))).contains("did not accept"));
+    assert!(problem(ask(&program, 4, true, Some(&phone))).contains("could not open"));
+    std::fs::remove_file(&asked).unwrap();
+    // It accepts, for exactly this device and file.
+    let program = provider(room.path(), good, "exit /b 0");
+    assert!(matches!(ask(&program, 2, true, None), Ok(Outcome::Listed { devices, can_browse: true }) if devices == [phone.clone()]));
+    assert!(matches!(ask(&program, 3, false, Some(&phone)), Ok(Outcome::Sent)));
+    assert!(matches!(ask(&program, 4, true, Some(&phone)), Ok(Outcome::OpenedBrowser)));
+    let asked = std::fs::read_to_string(asked).unwrap();
+    let lines: Vec<_> = asked.lines().collect();
+    assert_eq!(lines.len(), 2, "{asked}");
+    assert!(lines[0].contains("--device abc123 --share") && lines[0].contains("holiday%20photo.txt"), "{asked}");
+    assert!(lines[1].contains("--device abc123 --browse"), "{asked}");
+
+    // It is gone, or it never answers.
+    assert!(ask(&room.path().join("missing.exe"), 2, false, None).is_err());
+    let program = provider(room.path(), "ping -n 12 127.0.0.1 > nul\r\nexit /b 0", "exit /b 0");
+    assert!(problem(ask(&program, 2, false, None)).contains("did not respond"));
 }

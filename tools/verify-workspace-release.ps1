@@ -33,6 +33,8 @@ try {
         $started = [DateTimeOffset]::UtcNow
         try {
             $arguments = $check.Arguments
+            # Windows PowerShell 5.1 takes a warning from cargo for an error of its own. The exit code decides.
+            $ErrorActionPreference = 'Continue'
             & cargo @arguments 2>&1 | ForEach-Object {
                 $line = $_.ToString()
                 $logWriter.WriteLine($line)
@@ -41,6 +43,7 @@ try {
             }
             $code = $LASTEXITCODE
         } finally {
+            $ErrorActionPreference = 'Stop'
             $logWriter.Dispose()
         }
         [ordered]@{

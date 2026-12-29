@@ -655,21 +655,75 @@ fn recycle_shot_confirms_one_reviewed_job(desk: &Desk, root: &Path) {
     let ready = |ui: &WorkspaceWindow| ui.global::<crate::RecycleShotDesk>().get_ready();
     shot.invoke_start();
     desk.until("Recycle Shot reviewed the fixture", ready);
+    // Drawing this window takes a debug build longer than a frame of the flight, so nothing is drawn meanwhile.
+    let land = || {
+        let start = Instant::now();
+        while shot.get_flying() {
+            assert!(start.elapsed() < Duration::from_secs(8), "The ball never came down");
+            std::thread::sleep(Duration::from_millis(15));
+            shot.invoke_tick();
+        }
+        desk.turn();
+    };
     shot.set_aim(0.);
     shot.invoke_action(1);
-    shot.invoke_action(2);
+    assert!(shot.get_flying());
+    land();
+    shot.invoke_tick();
     assert!(shot.get_open() && shot.get_message().starts_with("Missed"));
     assert!(files.get_question().is_empty() && path.is_file());
+    // A ball in the air counts for nothing after Cancel.
+    shot.set_aim(shot.get_target() as f32);
+    shot.invoke_action(1);
+    shot.invoke_tick();
     shot.invoke_action(0);
-    shot.invoke_action(2);
-    assert!(!shot.get_open() && path.is_file());
+    shot.invoke_tick();
+    assert!(!shot.get_open() && !shot.get_flying() && path.is_file() && files.get_question().is_empty());
+
+    // Another window came to the front during a good throw, and went away again.
+    let front = &super::recycle_shot::IN_FRONT;
+    shot.invoke_start();
+    desk.until("Recycle Shot reviewed the fixture after a cancel", ready);
+    shot.set_aim(shot.get_target() as f32);
+    shot.invoke_action(1);
+    front.set(false);
+    shot.invoke_tick();
+    front.set(true);
+    shot.invoke_tick();
+    assert!(!shot.get_open() && !shot.get_flying() && path.is_file() && files.get_question().is_empty());
+    assert!(desk.ui.get_action_notice().contains("lost focus"));
+
+    // A slow hand throws nothing and a quick one does. Reduced motion never throws.
+    shot.invoke_start();
+    desk.until("Recycle Shot reviewed the fixture for a swipe", ready);
+    shot.invoke_swipe(0, 110., 180.);
+    shot.invoke_swipe(2, 110., 179.);
+    assert!(!shot.get_flying() && shot.get_message().starts_with("Swipe upward"));
+    shot.invoke_swipe(2, 110., 20.);
+    assert!(!shot.get_flying(), "A release without a press");
+    let theme = desk.ui.global::<crate::Theme>();
+    let calm = theme.get_windows_reduce_motion();
+    theme.set_windows_reduce_motion(true);
+    desk.turn();
+    shot.invoke_action(1);
+    assert!(!shot.get_flying());
+    theme.set_windows_reduce_motion(calm);
+    desk.turn();
+    shot.invoke_swipe(0, 110., 180.);
+    std::thread::sleep(Duration::from_millis(30));
+    shot.invoke_swipe(2, 20., 120.);
+    assert!(shot.get_flying());
+    land();
+    assert!(shot.get_message().starts_with("Missed") && path.is_file());
+    shot.invoke_action(0);
 
     shot.invoke_start();
     desk.until("Recycle Shot reviewed the fixture again", ready);
     shot.set_aim(shot.get_target() as f32);
     shot.invoke_action(1);
-    shot.invoke_action(2);
-    shot.invoke_action(2);
+    land();
+    shot.invoke_tick();
+    shot.invoke_tick();
     assert!(!shot.get_open() && path.is_file());
     assert_eq!(files.get_question_button(), "Move to Recycle Bin");
     files.invoke_answer(true);
