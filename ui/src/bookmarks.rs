@@ -639,6 +639,7 @@ fn window_filters_and_edits_bookmarks_at_compact_and_wide_sizes() {
     ui.set_filter(0);
     ui.invoke_action(0, 0);
     let theme = ui.global::<crate::Theme>();
+    theme.set_animations(false);
     theme.set_surface_tint(slint::Color::from_rgb_u8(250, 100, 90));
     theme.set_surface_strength(0.);
     theme.set_dark(false);

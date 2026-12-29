@@ -1033,7 +1033,7 @@ fn results_in_archives_work_like_files(desk: &Desk, browser: &Browser, root: &Pa
     desk.until("the offer to save it", |ui| ui.global::<crate::FileDesk>().get_question() == "letter.txt was changed. Save it back into notes.zip?");
     assert!(!desk.ui.get_browsing());
     files.invoke_answer(true);
-    let saved = || zip::ZipArchive::new(fs::File::open(&archive).unwrap()).ok()
+    let saved = || zip::ZipArchive::new(fs::File::open(&archive).ok()?).ok()
         .and_then(|mut zipped| std::io::read_to_string(zipped.by_name("docs/letter.txt").ok()?).ok());
     desk.until("the saved file", |_| saved().as_deref() == Some("Dear reader, more"));
     desk.idle();
