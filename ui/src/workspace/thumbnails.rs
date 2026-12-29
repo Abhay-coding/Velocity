@@ -52,8 +52,8 @@ impl Held {
 
 #[derive(Clone)]
 pub(super) struct Thumbnails {
-    jobs: Arc<Mutex<[Option<Arc<AtomicBool>>; 2]>>,
-    held: Arc<Mutex<[Held; 2]>>,
+    jobs: Arc<Mutex<[Option<Arc<AtomicBool>>; super::model::MAX_PANES]>>,
+    held: Arc<Mutex<[Held; super::model::MAX_PANES]>>,
     slots: Arc<Semaphore>,
     limit: u64,
 }
@@ -73,6 +73,10 @@ pub(super) fn edge_for(pixels: f32) -> u32 {
 }
 
 impl Thumbnails {
+    pub(super) fn preview_budget(&self) -> (Arc<Semaphore>, u64) {
+        (self.slots.clone(), self.limit)
+    }
+
     pub fn new(limit_mb: u64) -> Self {
         Self {
             jobs: Arc::default(),
@@ -150,9 +154,9 @@ fn show(
     revision: &SharedString,
     (index, image, edge): (usize, Option<image::RgbaImage>, u32),
     visible: (usize, usize),
-    held: &Mutex<[Held; 2]>,
+    held: &Mutex<[Held; super::model::MAX_PANES]>,
 ) {
-    let pane = if slot == 0 { ui.get_first() } else { ui.get_second() };
+    let pane = super::pane_model(ui, slot);
     let held = &mut held.lock().unwrap()[slot];
     if pane.revision != *revision || held.revision != *revision || index >= pane.thumbnails.row_count() {
         return;

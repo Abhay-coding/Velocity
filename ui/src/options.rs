@@ -11,6 +11,8 @@ use slint::{ComponentHandle, Weak};
 
 use crate::{commands, explorer_menu::registry::Key, folder_setup, glass, workspace, SearchBar, SettingsDesk, Theme, TourDesk};
 
+mod style;
+
 /// The argument for a start that waits near the clock.
 pub(crate) const BACKGROUND: &str = "--background";
 
@@ -21,6 +23,10 @@ pub(crate) enum Look {
     System,
     Light,
     Dark,
+    Charcoal,
+    Rose,
+    VioletDark,
+    VioletLight,
 }
 
 impl Look {
@@ -30,6 +36,10 @@ impl Look {
             "dark" => Self::Dark,
             _ => Self::System,
         }
+    }
+
+    pub(crate) fn prefers_dark(self) -> bool {
+        !matches!(self, Self::Light | Self::Rose | Self::VioletLight)
     }
 }
 
@@ -45,6 +55,11 @@ struct Saved {
     windows_accent: bool,
     glass: bool,
     animations: bool,
+    hover_folder_peeks: bool,
+    cascade_folders: bool,
+    recycle_shot: bool,
+    style: style::Style,
+    sidebar: Sidebar,
     /// A place in the list of text sizes.
     text_size: usize,
     /// Two fingers sideways on the touchpad go back and forward.
@@ -60,7 +75,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
     }
 }
 
@@ -87,6 +102,23 @@ struct Desk {
     revision: Cell<u64>,
     configured: Look,
     windows_dark: Cell<bool>,
+    style: style::Editor,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(default)]
+struct Sidebar {
+    density: i32,
+    tags: bool,
+    dividers: bool,
+    dock_devices: bool,
+    icons_only: bool,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self { density: 1, tags: true, dividers: true, dock_devices: false, icons_only: false }
+    }
 }
 
 thread_local! {
@@ -105,8 +137,7 @@ impl Desk {
     fn dark(&self) -> bool {
         match self.look() {
             Look::System => self.windows_dark.get(),
-            Look::Light => false,
-            Look::Dark => true,
+            look => look.prefers_dark(),
         }
     }
 
@@ -125,8 +156,16 @@ impl Desk {
             let theme = ui.global::<Theme>();
             // The window passes it on a moment later, which is too late for the title bar.
             theme.set_dark(dark);
+            self.style.paint(&theme, &ui.global::<SettingsDesk>(), look, dark, &saved.style);
+            theme.set_sidebar_density(saved.sidebar.density.clamp(0, 2));
+            theme.set_sidebar_tags(saved.sidebar.tags);
+            theme.set_sidebar_dividers(saved.sidebar.dividers);
+            theme.set_dock_devices(saved.sidebar.dock_devices);
+            theme.set_sidebar_icons_only(saved.sidebar.icons_only);
             theme.set_windows_accent(saved.windows_accent);
             theme.set_animations(saved.animations);
+            theme.set_hover_folder_peeks(saved.hover_folder_peeks);
+            theme.set_cascade_folders(saved.cascade_folders);
             theme.set_text_size(TEXT_SIZES[saved.text_size.min(TEXT_SIZES.len() - 1)]);
             theme.set_glass(saved.glass && ready);
             glass::dress(ui);
@@ -136,15 +175,24 @@ impl Desk {
             sheet.set_glass(saved.glass);
             sheet.set_glass_ready(ready);
             sheet.set_animations(saved.animations);
+            sheet.set_hover_folder_peeks(saved.hover_folder_peeks);
+            sheet.set_cascade_folders(saved.cascade_folders);
+            sheet.set_recycle_shot(saved.recycle_shot);
             sheet.set_text_size(saved.text_size as i32);
             sheet.set_swipe(saved.swipe);
             sheet.set_ask_delete(saved.ask_before_deleting);
+            sheet.set_sidebar_density(saved.sidebar.density.clamp(0, 2));
+            sheet.set_sidebar_tags(saved.sidebar.tags);
+            sheet.set_sidebar_dividers(saved.sidebar.dividers);
+            sheet.set_dock_devices(saved.sidebar.dock_devices);
+            sheet.set_sidebar_icons_only(saved.sidebar.icons_only);
             // Who already uses Velocity gets a line on Home and no window.
             ui.global::<TourDesk>().set_offered(saved.welcomed && !saved.toured);
             if let Some(problem) = problem {
                 sheet.set_problem(problem.into());
             }
         });
+        crate::bookmarks::refresh_theme();
     }
 
     fn save(&self, next: Saved) {
@@ -184,9 +232,17 @@ impl Desk {
 /// The other windows look like the main one.
 pub(crate) fn mirror(source: &Theme, target: &Theme) {
     target.set_dark(source.get_dark());
+    style::mirror(source, target);
+    target.set_sidebar_density(source.get_sidebar_density());
+    target.set_sidebar_tags(source.get_sidebar_tags());
+    target.set_sidebar_dividers(source.get_sidebar_dividers());
+    target.set_dock_devices(source.get_dock_devices());
+    target.set_sidebar_icons_only(source.get_sidebar_icons_only());
     target.set_high_contrast(source.get_high_contrast());
     target.set_windows_reduce_motion(source.get_windows_reduce_motion());
     target.set_animations(source.get_animations());
+    target.set_hover_folder_peeks(source.get_hover_folder_peeks());
+    target.set_cascade_folders(source.get_cascade_folders());
     target.set_windows_text_scale(source.get_windows_text_scale());
     target.set_text_size(source.get_text_size());
     target.set_system_canvas(source.get_system_canvas());
@@ -213,6 +269,10 @@ where
 /// Without a question, files still go to the Recycle Bin.
 pub(crate) fn asks_before_deleting() -> bool {
     desk().is_none_or(|desk| desk.saved.borrow().ask_before_deleting)
+}
+
+pub(crate) fn recycle_shot_enabled() -> bool {
+    desk().is_some_and(|desk| desk.saved.borrow().recycle_shot)
 }
 
 pub(crate) fn welcomed() -> bool {
@@ -254,10 +314,12 @@ pub(crate) fn repaint() {
 
 /// Call before the first window is painted.
 pub(crate) fn start(ui: &SearchBar, path: Option<PathBuf>, configured: &str) {
+    workspace::decorations::start(path.clone());
     let saved = path.as_deref().map(read).unwrap_or_default();
-    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), revision: Cell::new(0), windows_dark: Cell::new(true) });
+    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), revision: Cell::new(0), windows_dark: Cell::new(true), style: style::Editor::default() });
     DESK.set(Some(desk.clone()));
     desk.paint(None);
+    desk.load_wallpaper();
 }
 
 /// Windows switched between light and dark.
@@ -270,6 +332,7 @@ pub(crate) fn windows_changed(dark: bool) {
 }
 
 pub(crate) fn wire(ui: &SearchBar) {
+    style::wire(ui);
     let sheet = ui.global::<SettingsDesk>();
     sheet.set_version(env!("CARGO_PKG_VERSION").into());
     let weak = ui.as_weak();
@@ -285,7 +348,9 @@ pub(crate) fn wire(ui: &SearchBar) {
     });
     sheet.on_choose_theme(|theme| {
         let Some(desk) = desk() else { return };
-        desk.change(|saved| saved.theme = [Look::System, Look::Light, Look::Dark].get(theme as usize).copied());
+        if let Some(look) = [Look::System, Look::Light, Look::Dark, Look::Charcoal, Look::Rose, Look::VioletDark, Look::VioletLight].get(theme as usize) {
+            desk.change(|saved| saved.theme = Some(*look));
+        }
     });
     sheet.on_choose_accent(|on| {
         let Some(desk) = desk() else { return };
@@ -295,11 +360,21 @@ pub(crate) fn wire(ui: &SearchBar) {
         let Some(desk) = desk() else { return };
         desk.change(|saved| saved.text_size = (size.max(0) as usize).min(TEXT_SIZES.len() - 1));
     });
+    sheet.on_choose_sidebar_density(|density| {
+        if let Some(desk) = desk() { desk.change(|saved| saved.sidebar.density = density.clamp(0, 2)); }
+    });
     sheet.on_turn(|name, on| {
         let Some(desk) = desk() else { return };
         desk.change(|saved| match name.as_str() {
             "glass" => saved.glass = on,
             "animations" => saved.animations = on,
+            "hover-folder-peeks" => saved.hover_folder_peeks = on,
+            "cascade-folders" => saved.cascade_folders = on,
+            "recycle-shot" => saved.recycle_shot = on,
+            "sidebar-tags" => saved.sidebar.tags = on,
+            "sidebar-dividers" => saved.sidebar.dividers = on,
+            "dock-devices" => saved.sidebar.dock_devices = on,
+            "sidebar-icons-only" => saved.sidebar.icons_only = on,
             "swipe" => saved.swipe = on,
             "ask-delete" => saved.ask_before_deleting = on,
             _ => {}

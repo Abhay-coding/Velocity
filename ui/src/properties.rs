@@ -301,6 +301,11 @@ impl Desk {
                 let kind = facts::type_name(&path, data.file_attributes());
                 let ending = path.extension().map(|end| format!(" (.{})", end.to_string_lossy())).filter(|_| !folder).unwrap_or_default();
                 let mut about = vec![("Type".to_owned(), format!("{kind}{ending}"))];
+                if !folder {
+                    if let Some(format) = crate::preview::detected_format(&path) {
+                        about.push(("Detected format".into(), format.into()));
+                    }
+                }
                 about.push(("Location".into(), path.parent().unwrap_or(&path).to_string_lossy().into_owned()));
                 if let Some(target) = facts::link_target(&path) {
                     about.push(("Links to".into(), target.to_string_lossy().into_owned()));

@@ -44,6 +44,11 @@ pub(crate) enum Action {
     Favorite,
     AddToShelf,
     Shelf,
+    Bookmarks,
+    RecycleShot,
+    SendToDevice,
+    PairedDevices,
+    TemporarySearch,
     Downloads,
     Discovery,
     Shortcuts,
@@ -79,7 +84,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 61] = [
+    pub(crate) const ALL: [Self; 66] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -106,6 +111,11 @@ impl Action {
         Self::Favorite,
         Self::AddToShelf,
         Self::Shelf,
+        Self::Bookmarks,
+        Self::RecycleShot,
+        Self::SendToDevice,
+        Self::PairedDevices,
+        Self::TemporarySearch,
         Self::Downloads,
         Self::Discovery,
         Self::Terminal,
@@ -174,6 +184,11 @@ impl Action {
             Self::Favorite => "Add or remove favorite",
             Self::AddToShelf => "Add to Shelf",
             Self::Shelf => "Open Shelf",
+            Self::Bookmarks => "Web bookmarks",
+            Self::RecycleShot => "Recycle Shot",
+            Self::SendToDevice => "Send to paired device",
+            Self::PairedDevices => "Browse paired devices",
+            Self::TemporarySearch => "Open temporary folder search",
             Self::Downloads => "Downloads reminders",
             Self::Discovery => "Find in files",
             Self::Shortcuts => "Keyboard shortcuts",
@@ -196,7 +211,7 @@ impl Action {
             Self::Toolbar => "Customize toolbar",
             Self::ExplorerMenu => "File Explorer menu",
             Self::Settings => "Settings",
-            Self::CleanUp => "Clean up this PC",
+            Self::CleanUp => "Free Up Space",
             Self::Tour => "Show the tour",
             Self::Properties => "Properties",
             Self::OpenWith => "Open with another app",
@@ -256,7 +271,7 @@ impl Action {
             Self::Copy | Self::DuplicateTab | Self::FindCopies => "copy",
             Self::Paste => "paste",
             Self::Rename | Self::Address => "rename",
-            Self::Delete => "delete",
+            Self::Delete | Self::RecycleShot => "delete",
             Self::NewFolder => "new-folder",
             Self::Undo | Self::ReopenTab => "undo",
             Self::Redo => "redo",
@@ -272,12 +287,13 @@ impl Action {
             Self::Tour => "tour",
             Self::Terminal | Self::PowerShell => "terminal",
             Self::Notepad | Self::CopyName | Self::NewTextFile => "text",
-            Self::FindTab | Self::SearchTab | Self::Discovery => "search",
+            Self::FindTab | Self::SearchTab | Self::Discovery | Self::TemporarySearch => "search",
             Self::VisitedFolders | Self::OpenWorkspace | Self::OpenWith => "open",
             Self::SwitchPane => "convert",
             Self::Preview => "preview",
             Self::HiddenItems => "eye",
-            Self::CopyPath => "link",
+            Self::CopyPath | Self::Bookmarks => "link",
+            Self::SendToDevice | Self::PairedDevices => "phone",
             Self::OpenContaining | Self::DetachTab | Self::Reveal => "reveal",
             Self::Split => "split",
             Self::NewTab => "plus",
@@ -579,7 +595,10 @@ impl Context {
             Action::Tags => self.workspace && self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
-            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp | Action::Tour => true,
+            Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Bookmarks | Action::TemporarySearch | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp | Action::Tour => true,
+            Action::RecycleShot => self.workspace && self.local_folder && self.files && crate::options::recycle_shot_enabled(),
+            Action::SendToDevice => self.workspace && self.local_folder && self.files,
+            Action::PairedDevices => self.workspace,
             Action::Properties => self.files || self.local_folder,
             Action::OpenWith => self.files && !self.folder && (!self.workspace || self.editable_file),
             Action::RunAsAdmin => self.files && !self.folder && (!self.workspace || self.editable_file),
@@ -1153,6 +1172,14 @@ pub(crate) fn wire_search(
                 }
                 Target::Action(Action::Shelf) => {
                     crate::shelf::show(ui.get_dark());
+                    return;
+                }
+                Target::Action(Action::Bookmarks) => {
+                    crate::bookmarks::open(ui.get_dark());
+                    return;
+                }
+                Target::Action(Action::TemporarySearch) => {
+                    crate::config_recovery::open_temporary_search(ui);
                     return;
                 }
                 Target::Action(Action::Downloads) => {

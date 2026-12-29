@@ -2,14 +2,14 @@ use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::RefCell,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use tokio::runtime::Handle;
 
 use crate::{
     file_jobs::{self, Identity},
-    ShelfRow, ShelfWindow,
+    FileDesk, ShelfRow, ShelfWindow, WorkspaceWindow,
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -18,8 +18,8 @@ struct Items {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Reference {
-    path: PathBuf,
+pub(crate) struct Reference {
+    pub(crate) path: PathBuf,
     member: Option<String>,
     identity: Option<Identity>,
     tag: i32,
@@ -73,6 +73,147 @@ struct Shelf {
 }
 thread_local! {
     static SHELF: RefCell<Option<(ShelfWindow, Shelf)>> = const { RefCell::new(None) };
+    static WORKSPACES: RefCell<Vec<slint::Weak<WorkspaceWindow>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn attach(ui: &WorkspaceWindow) {
+    ui.global::<FileDesk>()
+        .set_shelf_available(SHELF.with_borrow(Option::is_some));
+    WORKSPACES.with_borrow_mut(|windows| {
+        windows.retain(|window| window.upgrade().is_some());
+        windows.push(ui.as_weak());
+    });
+    refresh();
+}
+
+pub(crate) fn refresh() {
+    if let Some((ui, shelf)) = shelf_window() {
+        shelf.refresh(&ui);
+    }
+}
+
+fn shelf_window() -> Option<(ShelfWindow, Shelf)> {
+    SHELF.with_borrow(|slot| slot.as_ref().map(|(ui, shelf)| (ui.clone_strong(), shelf.clone())))
+}
+
+pub(crate) fn snapshot(revision: &str) -> Option<Vec<Reference>> {
+    let shelf = SHELF.with_borrow(|slot| slot.as_ref().map(|(_, shelf)| shelf.clone()))?;
+    let store = shelf.store.lock().unwrap();
+    (store.revision.to_string() == revision).then(|| store.items.entries.clone())
+}
+
+pub(crate) fn remove(revision: &str, index: usize) {
+    let Some((ui, shelf)) = shelf_window() else {
+        return;
+    };
+    let mut store = shelf.store.lock().unwrap();
+    if store.revision.to_string() != revision || index >= store.items.entries.len() {
+        return;
+    }
+    let result = store.change(|items| {
+        items.entries.remove(index);
+    });
+    drop(store);
+    if let Err(error) = result {
+        announce(&error.to_string());
+    }
+    shelf.refresh(&ui);
+}
+
+fn announce(message: &str) {
+    let windows = WORKSPACES.with_borrow(Clone::clone);
+    for ui in windows.iter().filter_map(slint::Weak::upgrade) {
+        ui.global::<FileDesk>().set_shelf_message(message.into());
+    }
+}
+
+pub(crate) struct Review {
+    pub sources: file_jobs::Reviewed,
+    pub destination: Identity,
+    pub unavailable: usize,
+}
+
+pub(crate) fn review(
+    entries: Vec<Reference>,
+    destination: &Path,
+    moving: bool,
+) -> anyhow::Result<Review> {
+    let target = file_jobs::file_identity(destination)?;
+    let _destination_handles = file_jobs::pin_reviewed_folder(destination, target)?;
+    let destination = destination.canonicalize()?;
+    anyhow::ensure!(destination.is_dir(), "Choose a destination folder");
+    let mut checked = file_jobs::Reviewed::new();
+    let mut paths = Vec::new();
+    let mut unavailable = Vec::new();
+    for entry in entries {
+        let valid = entry.identity.and_then(|expected| {
+            let actual = file_jobs::file_identity(&entry.path).ok()?;
+            (entry.member.is_none() && expected.same_object(actual)).then_some(actual)
+        });
+        let Some(identity) = valid else {
+            unavailable.push(entry.title());
+            continue;
+        };
+        let source = entry.path.canonicalize()?;
+        anyhow::ensure!(
+            entry.path.file_name().is_some(),
+            "A whole drive cannot be transferred"
+        );
+        anyhow::ensure!(
+            !destination.starts_with(&source),
+            "A folder cannot be transferred into itself"
+        );
+        anyhow::ensure!(
+            !moving || source.parent() != Some(destination.as_path()),
+            "One or more items are already in this folder"
+        );
+        anyhow::ensure!(
+            !paths
+                .iter()
+                .any(|other: &PathBuf| other.starts_with(&source) || source.starts_with(other)),
+            "Remove overlapping files or folders from the Shelf before transferring"
+        );
+        paths.push(source);
+        checked.insert(entry.path, identity);
+    }
+    if checked.is_empty() {
+        if let Some(first) = unavailable.first() {
+            anyhow::bail!("None of these Shelf references can be transferred. Check {first}");
+        }
+        anyhow::bail!("The Shelf is empty");
+    }
+    Ok(Review {
+        sources: checked,
+        destination: target,
+        unavailable: unavailable.len(),
+    })
+}
+
+/// Remove only the exact references confirmed as moved by the transfer queue.
+pub(crate) fn settled_moves(sources: file_jobs::Reviewed) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some((ui, shelf)) = shelf_window() else {
+            return;
+        };
+        let mut store = shelf.store.lock().unwrap();
+        let moved = |entry: &Reference| {
+            entry.member.is_none()
+                && entry.identity.is_some_and(|old| {
+                    sources
+                        .get(&entry.path)
+                        .is_some_and(|actual| old.same_object(*actual))
+                })
+        };
+        if !store.items.entries.iter().any(moved) {
+            return;
+        }
+        let result = store.change(|items| items.entries.retain(|entry| !moved(entry)));
+        drop(store);
+        if let Err(error) = result {
+            announce(&error.to_string());
+        }
+        shelf.refresh(&ui);
+    });
 }
 
 pub(crate) fn initialize(runtime: Handle, path: Option<PathBuf>) -> anyhow::Result<()> {
@@ -154,9 +295,8 @@ pub(crate) fn add(paths: Vec<PathBuf>, member: Option<String>) {
                     .map_or_else(|error| error.to_string(), |_| "Shelf updated".into());
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_message(message.into());
-                    if ui.window().is_visible() {
-                        ui.invoke_refresh();
-                    }
+                    announce(ui.get_message().as_str());
+                    ui.invoke_refresh();
                 });
             });
         }
@@ -190,8 +330,15 @@ impl Shelf {
                 .collect::<Vec<_>>();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if store.lock().unwrap().revision == revision {
-                    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+                    let rows = ModelRc::new(VecModel::from(rows));
+                    ui.set_rows(rows.clone());
                     ui.set_revision(revision.to_string().into());
+                    let windows = WORKSPACES.with_borrow(Clone::clone);
+                    for workspace in windows.iter().filter_map(slint::Weak::upgrade) {
+                        let desk = workspace.global::<FileDesk>();
+                        desk.set_shelf_rows(rows.clone());
+                        desk.set_shelf_revision(revision.to_string().into());
+                    }
                 }
             });
         });
@@ -272,5 +419,56 @@ impl Shelf {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn reference(path: PathBuf) -> Reference {
+        Reference {
+            identity: Some(file_jobs::file_identity(&path).unwrap()),
+            path,
+            member: None,
+            tag: 0,
+        }
+    }
+
+    #[test]
+    fn review_rejects_a_replacement_even_if_the_name_is_the_same() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("photo.png");
+        let destination = root.path().join("output");
+        fs::create_dir(&destination).unwrap();
+        fs::write(&source, "old").unwrap();
+        let entry = reference(source.clone());
+        let checked = review(vec![entry.clone()], &destination, true).unwrap();
+        assert!(checked.sources.contains_key(&source));
+        fs::rename(&destination, root.path().join("former output")).unwrap();
+        fs::create_dir(&destination).unwrap();
+        assert!(file_jobs::pin_reviewed_folder(&destination, checked.destination).is_err());
+        fs::rename(&source, root.path().join("former photo.png")).unwrap();
+        fs::write(&source, "new").unwrap();
+        assert!(review(vec![entry.clone()], &destination, true).is_err());
+        let other = root.path().join("other.png");
+        fs::write(&other, "available").unwrap();
+        let subset = review(vec![entry, reference(other.clone())], &destination, true).unwrap();
+        assert_eq!(subset.unavailable, 1);
+        assert_eq!(subset.sources.len(), 1);
+        assert!(subset.sources.contains_key(&other));
+    }
+
+    #[test]
+    fn review_rejects_nested_sources_and_a_destination_inside_a_source() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("collected");
+        let nested = source.join("nested");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(&outside).unwrap();
+        assert!(review(vec![reference(source.clone())], &nested, false).is_err());
+        assert!(review(vec![reference(source), reference(nested)], &outside, false).is_err());
     }
 }

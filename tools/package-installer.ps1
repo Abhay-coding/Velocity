@@ -4,6 +4,7 @@ param(
     [string]$Vpk = 'vpk',
     [string]$OutputDirectory = 'target/windows-installer',
     [switch]$LocalTest,
+    [string]$PilotExecutable,
     [string]$SignParams,
     [string]$SignerSubject
 )
@@ -13,6 +14,7 @@ if ($LocalTest) {
 } elseif (!$SignParams -or !$SignerSubject) {
     throw 'Supply trusted signing parameters and the expected publisher subject to build a release installer.'
 }
+if ($PilotExecutable -and !$LocalTest) { throw 'A supplied executable is available only on the unsigned pilot channel.' }
 
 $repo = Split-Path -Parent $PSScriptRoot
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
@@ -20,20 +22,28 @@ if (Test-Path -LiteralPath $output) { throw 'Use a new output directory for each
 $entryPoint = @()
 if ([IO.Path]::GetExtension($Vpk) -ieq '.dll') {
     $entryPoint = @((Resolve-Path -LiteralPath $Vpk).Path)
-    $tool = (Get-Command dotnet -CommandType Application).Source
+    $tool = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 } else {
-    $tool = (Get-Command $Vpk -CommandType Application).Source
+    $tool = (Get-Command $Vpk -CommandType Application | Select-Object -First 1).Source
 }
 Push-Location -LiteralPath $repo
 try {
-    if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Use the Windows x64 MSVC Rust toolchain.' }
+    if (!$PilotExecutable -and (rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Use the Windows x64 MSVC Rust toolchain.' }
     if (!$LocalTest) {
         $metadata = cargo metadata --locked --no-deps --format-version 1
         if ($LASTEXITCODE) { throw 'Could not read the application version.' }
         $app = ($metadata | ConvertFrom-Json).packages | Where-Object Name -CEQ 'velocity-ui'
         if ($app.version -cne $Version) { throw 'The release installer version must match the application version.' }
     }
-    $executable = & "$PSScriptRoot/build-windows-package.ps1" -TargetDirectory (Join-Path $repo 'target')
+    $executable = if ($PilotExecutable) {
+        $path = (Resolve-Path -LiteralPath $PilotExecutable).Path
+        if ([IO.Path]::GetFileName($path) -cne 'velocity-ui.exe' -or !(Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw 'Use a built velocity-ui.exe for the pilot.'
+        }
+        $path
+    } else {
+        & "$PSScriptRoot/build-windows-package.ps1" -TargetDirectory (Join-Path $repo 'target')
+    }
     $target = (Resolve-Path -LiteralPath target).Path
     $stage = Join-Path $target ('velocity-installer-' + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $stage

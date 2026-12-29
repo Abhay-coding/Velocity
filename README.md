@@ -82,7 +82,11 @@ Show pictures as large thumbnails, or switch to details, small icons, columns or
 
 [![The camera folder of an Android phone with six chosen photos and the progress of the copy](docs/screenshots/phone.webp)](docs/screenshots/phone.webp)
 
-Connect an Android phone with a USB cable and it appears in the sidebar, like a USB stick. You can open its folders and copy photos and other files to your PC. It doesn't work over Wi-Fi, and Velocity can't copy files to the phone or change anything on it. [Phones in detail](docs/file-management.md#phones)
+Connect an Android phone with a USB cable to browse its folders and copy photos to your PC. You can also use a compatible KDE Connect installation to send local files to a paired device or hand off browsing to KDE Connect. [Phones in detail](docs/file-management.md#phones) · [Paired devices](docs/usage.md#web-bookmarks-and-paired-devices)
+
+### Web collections and temporary search
+
+Open **Web bookmarks** from Places to keep links in local collections, switch between list and cards, or move your collection to another PC with TOML import and export. **Temporary Search** in the command palette opens a folder in a separate session with an in-memory index, bookmarks, and workspace history. [Workspace guide](docs/usage.md) · [Guía en español](README.es.md)
 
 ### Open ZIP, 7z and RAR like folders
 

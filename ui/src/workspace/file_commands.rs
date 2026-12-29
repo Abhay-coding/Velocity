@@ -379,10 +379,16 @@ impl Browser {
         let (browser, weak) = (self.clone(), ui.as_weak());
         ui.global::<crate::SettingsDesk>().on_clean_up(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let (browser, weak) = (browser.clone(), weak.clone());
-            crate::cleanup::open(ui.get_dark(), move |folder| {
-                if let Some(ui) = weak.upgrade() {
-                    browser.browse(&ui, Some(folder));
+            let (reveal, finder, left, right) = (browser.clone(), browser.clone(), weak.clone(), weak.clone());
+            crate::cleanup::open(ui.get_dark(), browser.active_folder(), move |path| {
+                if let Some(ui) = left.upgrade() {
+                    reveal.show_window(&ui);
+                    reveal.reveal(&ui, path);
+                }
+            }, move |folder| {
+                if let Some(ui) = right.upgrade() {
+                    finder.browse(&ui, Some(folder.clone()));
+                    finder.find_copies_in(&ui, folder);
                 }
             });
         });

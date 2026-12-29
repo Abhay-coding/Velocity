@@ -211,6 +211,10 @@ impl Browser {
             ui.set_action_notice("Open a folder to look for identical files".into());
             return;
         };
+        self.find_copies_in(ui, root);
+    }
+
+    pub(super) fn find_copies_in(&self, ui: &WorkspaceWindow, root: PathBuf) {
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut copies = self.dialogs.copies.lock().unwrap();

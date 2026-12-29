@@ -200,25 +200,26 @@ impl Browser {
     }
 }
 
-struct Item {
-    path: PathBuf,
-    folder: bool,
-    bytes: u64,
+pub(crate) struct Item {
+    pub path: PathBuf,
+    pub folder: bool,
+    pub bytes: u64,
 }
 
-fn scan(root: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vec<Item>, bool)> {
+pub(crate) fn scan(root: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vec<Item>, bool)> {
     let _directory = file_jobs::pin_folders(root)?;
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
+    let mut unreadable = false;
     let mut top = fs::read_dir(root)?
         .take(4_001)
-        .filter_map(Result::ok)
+        .filter_map(|entry| entry.inspect_err(|_| unreadable = true).ok())
         .map(|entry| entry.path())
         .collect::<Vec<_>>();
     top.sort_unstable();
-    let mut partial = top.len() > 4_000;
-    let mut remaining = 30_000;
+    let mut partial = unreadable || top.len() > 4_000;
+    let mut remaining = 30_000usize;
     for path in top.into_iter().take(4_000) {
         let mut pending = vec![path.clone()];
         let mut folder = false;
@@ -248,7 +249,9 @@ fn scan(root: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vec<Item>, bool)> {
                     let additions = fs::read_dir(&entry);
                     match additions {
                         Ok(entries) => {
-                            for next in entries.take(remaining.min(30_000)) {
+                            let room = remaining.saturating_sub(pending.len());
+                            for (index, next) in entries.take(room + 1).enumerate() {
+                                if index == room { partial = true; break; }
                                 if let Ok(next) = next {
                                     pending.push(next.path());
                                 } else {
@@ -283,6 +286,21 @@ fn scan(root: &Path, cancel: &AtomicBool) -> anyhow::Result<(Vec<Item>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hard_links_in_different_rows_share_one_allocation() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("a.bin");
+        let alias = root.path().join("z.bin");
+        fs::write(&original, vec![11; 8192]).unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let expected = file_jobs::allocation(&original).unwrap().2;
+        let (items, partial) = scan(root.path(), &AtomicBool::new(false)).unwrap();
+        assert!(!partial);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items.iter().map(|item| item.bytes).sum::<u64>(), expected);
+        assert_eq!(items.iter().find(|item| item.path == alias).unwrap().bytes, 0);
+    }
 
     #[test]
     #[ignore = "creates a 2,400-file repository fixture on Windows"]

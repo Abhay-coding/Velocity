@@ -1,4 +1,4 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Button, Glyph, Theme, VelocityWindow } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
 import { KindShare } from "properties.slint";
@@ -10,6 +10,8 @@ export struct CleanRow {
     on: bool, open: bool,
     count: string, place: string, files: [string], sizes: [string],
 }
+
+export struct HeavyRow { name: string, location: string, size: string, folder: bool }
 
 component Check inherits Rectangle {
     in property <bool> on;
@@ -124,13 +126,25 @@ component Line inherits Rectangle {
 }
 
 export component CleanupWindow inherits VelocityWindow {
-    title: "Clean up · Velocity";
+    title: "Free Up Space · Velocity";
     preferred-width: 640px; preferred-height: 690px;
     min-width: 460px; min-height: 420px;
     default-font-family: "Segoe UI";
     in property <bool> dark: true;
     // 0 looking, 1 looked, 2 cleaning, 3 cleaned
     in-out property <int> stage;
+    in property <int> tab;
+    in property <[HeavyRow]> heavy-rows;
+    in property <string> storage-scope;
+    in property <string> storage-note;
+    in property <string> storage-free;
+    in property <bool> storage-back;
+    in property <bool> storage-busy;
+    in-out property <int> storage-threshold;
+    in-out property <int> storage-kind;
+    in property <image> heavy-preview;
+    in property <string> heavy-preview-note;
+    callback storage-action(int, int);
     in property <float> done;
     in property <string> size;
     in property <string> note;
@@ -168,11 +182,81 @@ export component CleanupWindow inherits VelocityWindow {
                 return accept;
             }
             if event.modifiers.control && event.text == "w" { dismiss(); return accept; }
-            if event.text == Key.F5 && (stage == 1 || stage == 3) { look(); return accept; }
+            if event.text == Key.F5 && tab == 1 && !storage-busy { storage-action(2, 0); return accept; }
+            if event.text == Key.F5 && tab == 0 && (stage == 1 || stage == 3) { look(); return accept; }
             return reject;
         }
         VerticalLayout {
             padding: 16px; padding-bottom: 12px; spacing: 13px;
+            HorizontalLayout {
+                spacing: 6px;
+                for name[index] in ["Caches", "Heavy Items", "Duplicates"]: Button {
+                    text: name; quiet: true; active: tab == index; enabled: stage != 2 && !asking;
+                    clicked => { storage-action(0, index); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if tab > 0: VerticalLayout {
+                vertical-stretch: 1; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: storage-scope; color: Theme.ink; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    if storage-back && tab == 1: Button { text: "Up"; compact: true; clicked => { storage-action(10, 0); } }
+                    Button { text: "Choose folder…"; compact: true; clicked => { storage-action(1, 0); } }
+                }
+                if tab == 2: VerticalLayout {
+                    spacing: 10px; alignment: start;
+                    Text { text: "Identical files"; color: Theme.ink; font-weight: 600; }
+                    Text { text: "Compare file contents, then review which copies to recycle. Keep at least one copy in each group."; color: Theme.muted; wrap: word-wrap; }
+                    HorizontalLayout { alignment: start; Button { text: "Scan for duplicates"; primary: true; enabled: storage-scope != ""; clicked => { storage-action(8, 0); } } }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if tab == 1: VerticalLayout {
+                    vertical-stretch: 1; spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        ComboBox { accessible-label: "Minimum allocated size"; model: ["Any size", "10 MB+", "100 MB+", "1 GB+"];
+                            current-index <=> storage-threshold; selected => { storage-action(4, 0); } }
+                        ComboBox { accessible-label: "Item type"; model: ["Files and folders", "Files", "Folders"];
+                            current-index <=> storage-kind; selected => { storage-action(4, 0); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: storage-busy ? "Stop" : "Rescan"; compact: true; enabled: storage-scope != "";
+                            clicked => { storage-action(storage-busy ? 3 : 2, 0); } }
+                    }
+                    Text { text: storage-note + (storage-free == "" ? "" : " · " + storage-free); color: Theme.muted;
+                        wrap: word-wrap; accessible-live-region: polite; }
+                    if heavy-preview-note != "": HorizontalLayout {
+                        spacing: 8px;
+                        if heavy-preview.width > 0: Image { width: 78px; height: 60px; source: heavy-preview; image-fit: contain; }
+                        Text { text: heavy-preview-note; color: Theme.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    ListView {
+                        vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
+                        accessible-label: "Heavy items by allocated size";
+                        for item[index] in heavy-rows: Rectangle {
+                            height: max(42px, 36px * Theme.text-scale); background: Theme.surface;
+                            HorizontalLayout {
+                                padding: 5px; spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1;
+                                    Text { text: item.name; color: Theme.ink; overflow: elide; }
+                                    Text { text: item.location; color: Theme.muted; overflow: elide; font-size: 11px * Theme.text-scale; }
+                                }
+                                Text { text: item.size; color: Theme.ink; vertical-alignment: center; }
+                                Button { text: item.folder ? "Open" : "Preview"; compact: true; clicked => { storage-action(item.folder ? 5 : 7, index); } }
+                                Button { text: "Reveal"; accessible-name: "Reveal " + item.name; compact: true; quiet: true; clicked => { storage-action(6, index); } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Storage scans leave files in place."; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    Button { text: "Downloads"; compact: true; quiet: true; clicked => { storage-action(9, 0); } }
+                }
+            }
+            VerticalLayout {
+                visible: tab == 0; vertical-stretch: 1; spacing: 13px;
             Rectangle {
                 vertical-stretch: 0; border-radius: 14px; border-width: 1px; border-color: Theme.rim;
                 background: Theme.high-contrast ? Theme.canvas : @linear-gradient(135deg, Theme.selection 0%, Theme.surface 62%);
@@ -249,7 +333,8 @@ export component CleanupWindow inherits VelocityWindow {
             }
         }
     }
-    if asking: Rectangle {
+    }
+    if asking && tab == 0: Rectangle {
         property <bool> shown: still;
         Timer { interval: 1ms; running: !parent.shown; triggered => { parent.shown = true; } }
         background: self.shown ? Theme.scrim : transparent; animate background { duration: still ? 0ms : 160ms; }

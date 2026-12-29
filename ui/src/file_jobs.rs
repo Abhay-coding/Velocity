@@ -131,6 +131,13 @@ pub(crate) fn pin_folders(folder: &Path) -> Result<Vec<File>> {
         .collect()
 }
 
+pub(crate) fn pin_reviewed_folder(folder: &Path, expected: Identity) -> Result<Vec<File>> {
+    let handles = pin_folders(folder)?;
+    let handle = handles.last().context("Choose a destination folder")?;
+    ensure!(Identity::read(handle)?.same_object(expected), "The destination folder was replaced after review");
+    Ok(handles)
+}
+
 fn wide(path: &Path) -> Vec<u16> {
     let units: Vec<u16> = path.as_os_str().encode_wide().collect();
     let slash = u16::from(b'\\');

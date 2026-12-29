@@ -192,6 +192,7 @@ impl Browser {
         let local = !shell && !files.is_empty();
         let one = local && files.len() == 1;
         let editable = local && !ui.get_transfer_busy();
+        let source = self.active_folder().as_deref().map(super::devices::Access::folder);
         let mut rows: Vec<Row> = vec![
             (Choice::File(FileCommand::Cut), "Cut", "cut", local, false),
             (
@@ -272,6 +273,12 @@ impl Browser {
             rows.insert(9, (Choice::Command(Action::CreateShortcut), "Create shortcut", "shortcut", editable, false));
         }
         if local {
+            if source.as_ref().is_some_and(|access| access.recycle) && crate::options::recycle_shot_enabled() {
+                rows.push((Choice::Command(Action::RecycleShot), "Recycle Shot…", "delete", true, false));
+            }
+            if source.as_ref().is_some_and(|access| access.send) && !folder {
+                rows.push((Choice::Command(Action::SendToDevice), "Send to paired device…", "phone", true, false));
+            }
             rows.push((Choice::Command(Action::WindowsMenu), "More options…", "more", true, false));
         }
         if let ([path], true) = (files, folder && local) {
@@ -285,7 +292,7 @@ impl Browser {
         if single.is_some_and(|file| !folder && crate::shell_windows::can_run_as_admin(file)) {
             rows.insert(5, (Choice::Command(Action::RunAsAdmin), "Run as administrator", "shield", true, false));
         }
-        if single.is_some_and(|drive| super::devices::ejectable(drive)) {
+        if single.is_some_and(|drive| super::devices::Access::folder(drive).eject) {
             rows.insert(5, (Choice::Command(Action::Eject), "Eject", "eject", editable, false));
         }
         // One file without a known name is recognised by its content. A network file could take too long.
@@ -352,7 +359,7 @@ impl Browser {
             ];
         }
         let open = self.active_folder();
-        let folder = open.is_some();
+        let folder = open.as_deref().is_some_and(|path| super::devices::Access::folder(path).write_destination);
         let ready = folder && !ui.get_transfer_busy();
         ui.invoke_refresh_transfer_state();
         vec![

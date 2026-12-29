@@ -26,6 +26,43 @@ use windows_sys::Win32::{
 use super::{places::{Destination, Place}, Browser, Location, WorkspaceWindow};
 use crate::phones;
 
+/// Operations exposed by a location. Filesystem access and archive editing are
+/// still checked for the individual entry and destination.
+pub(super) struct Access {
+    pub list: bool,
+    pub preview: bool,
+    pub copy_out: bool,
+    pub send: bool,
+    pub write_destination: bool,
+    pub recycle: bool,
+    pub eject: bool,
+}
+
+impl Access {
+    const EXTERNAL: Self = Self { list: false, preview: false, copy_out: false, send: false, write_destination: false, recycle: false, eject: false };
+    const READABLE: Self = Self { list: true, preview: true, copy_out: true, ..Self::EXTERNAL };
+    pub fn folder(path: &Path) -> Self {
+        Self {
+            send: true,
+            write_destination: true,
+            recycle: true,
+            eject: ejectable(path),
+            ..Self::READABLE
+        }
+    }
+
+    pub fn at(location: &Location) -> Self {
+        match location {
+            Location::Folder { path } => Self::folder(path),
+            Location::Phone { .. } | Location::Archive { .. } => Self::READABLE,
+            // An indexed hit can refer to an offline or replaced file.
+            Location::Indexed | Location::Computer | Location::Namespace { .. } | Location::Tag { .. } => {
+                Self { list: true, ..Self::EXTERNAL }
+            }
+        }
+    }
+}
+
 /// What was connected at the last look.
 static THERE: Mutex<Vec<Place>> = Mutex::new(Vec::new());
 

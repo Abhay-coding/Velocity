@@ -261,7 +261,31 @@ The **Places** sidebar brings together Home, Downloads, your favorites, your tag
 
 [Windows workspace validation and benchmark results](benchmarks/2026-12-07-phase-7-workspace.md)
 
+## Web bookmarks and paired devices
+
+Open **Web bookmarks** from Places or the command palette. Add an HTTP or HTTPS address and enter a collection name to create it as you add the link. Use the collection picker or search by title, address, or collection. **Edit** can move a link between collections. Select a named collection, then choose **Manage collection** to rename it or move its links to Inbox and remove it. If Inbox already has the same URL, its existing bookmark is kept. Wide windows offer a **Grid** view with local placeholder art.
+
+**Export** writes a timestamped Velocity TOML file to a folder you choose. **Import** adds collections and new links from one of those files. The full import is validated before saving, and repeat imports skip URLs already in the same collection. Bookmarks are stored locally in `web-bookmarks.toml`. **Open** passes the link to your default browser. The bookmark view makes no web requests for artwork.
+
+**Send to paired device** is available from the Files command palette and the local file context menu. **Find devices** checks for KDE Connect on demand. If it is installed elsewhere, choose `kdeconnect-cli.exe` from its installation folder. Select a reachable paired recipient, then choose **Send selected files**. Velocity reviews the recipient and files again before handing off the send. Check KDE Connect for delivery status.
+
+**Browse paired devices** works without a file selection. Find and select a device, then choose **Browse in KDE Connect** when that action is available. The handoff uses KDE Connect’s browse capability and the storage handler set up on the PC. Pairing, authorization, connection errors, and the device’s shared storage appear there. USB phone browsing and copy to PC remain available in **This PC**.
+
+| Location | Listing and preview | Copy or send | Changes to the source |
+| --- | --- | --- | --- |
+| Local folder | Files lists and previews readable items | Copy, move, and send reviewed local files | Write and recycle where supported. Eject is available for removable drives |
+| USB phone | Browse and preview files exposed by the phone | Copy to PC | Read-only |
+| Archive | Browse and preview supported entries | Extract to a local folder | Supported archive formats can be edited. Members use archive operations |
+| Offline index entry | Saved location and name | Available after reconnecting and resolving the item | Available after reconnecting and resolving the item |
+| Paired storage | KDE Connect and the configured storage handler | Through the provider | Through the provider |
+
+## Recycle Shot
+
+Enable **Recycle Shot** in **Settings → Browsing**, then select local files or folders and choose it from the context menu or command palette. Swipe upward on the track or line up with the highlighted zone using the aim slider and choose **Take shot**. The sound toggle controls original release and landing effects for this session. Retry a miss or cancel with **Esc**. **Recycle directly** uses the reviewed selection and stays available with Windows reduced motion or high contrast. A hit follows your Recycle Bin confirmation setting. The file operation reports when recycling completes. Use **Ctrl+Z** to undo a completed recycle that Velocity can still restore.
+
 ## Indexing and settings
+
+Use **Open temporary folder search** from the command palette to open a separate Velocity session for one folder. That session keeps its index, recent searches, workspace state, Shelf and bookmarks in memory. Other applications, Windows previews and any file operations you choose retain their own normal behavior. Quit the temporary instance from its tray menu when you finish.
 
 Open **Manage folders** to add, remove, pause, resume, or retry individual locations. In the compact layout, find it under **Index actions**. Ready locations stay searchable while new ones scan or unavailable folders are retried. Pausing or rebuilding the index keeps the last published results available.
 
