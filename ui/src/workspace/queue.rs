@@ -710,6 +710,9 @@ impl Queue {
         }
         // Gone before the job counts as finished, also when the app is closing.
         drop(staging);
+        if transfer == Transfer::Move && !outcome.moved.is_empty() {
+            crate::shelf::moved_away(outcome.moved.iter().map(|(source, _)| source.clone()).collect());
+        }
         if let Some(reviewed) = reviewed.filter(|_| transfer == Transfer::Move) {
             let moved: file_jobs::Reviewed = outcome.moved.iter().filter_map(|(source, _)| {
                 reviewed.get(source).map(|identity| (source.clone(), *identity))

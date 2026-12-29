@@ -1,6 +1,6 @@
 import { TourDesk } from "tour-parts.slint";
 import { ComboBox, ListView, Palette } from "std-widgets.slint";
-import { Button, EntryIcon, Glyph, Theme, VelocityWindow } from "theme.slint";
+import { Button, EntryIcon, Glyph, Theme, VelocityWindow, Hint } from "theme.slint";
 import { PreviewContent, PreviewView, PreviewDivider, PreviewHost, Slider } from "preview.slint";
 import { CommandPalette, CommandState } from "commands.slint";
 import { UiverseInputSurface } from "uiverse-input.slint";
@@ -16,6 +16,8 @@ import { SwipeArea, SwipeArrow } from "swipe.slint";
 import { BoxDesk, EmptySpace, SelectionBox } from "box-select.slint";
 import { FileTools, SwitchLine, Tile } from "file-tools.slint";
 import { Segments } from "rows.slint";
+import { HomeDesk, HomePage, PlaceArt } from "home.slint";
+import { DockGuides, PaneArea, PaneLine, PaneStrip, PaneTab, TabChip, TabDesk, TabGap, TabGhost } from "tabs.slint";
 
 // Two tabs beside each other are one tab, and pair has both names.
 export struct WorkspaceTab { id: int, name: string, address: string, pair: string }
@@ -27,12 +29,14 @@ export struct WorkspacePane {
     photo-months: [string],
     photo-starts: [int],
     location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
-    indexed: bool, computer: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
+    indexed: bool, computer: bool, home: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
     siblings: [WorkspaceRow],
     view: FolderView,
     revision: string,
     thumbnails: [image],
+    tabs: [PaneTab],
+    tab: int,
 }
 
 component PlaceButton inherits Button {
@@ -84,26 +88,7 @@ component PlaceButton inherits Button {
         body != "" ? "" :
         "M 1 4 H 8 M 12 4 H 15 M 12 4 A 2 2 0 1 1 8 4 A 2 2 0 1 1 12 4 M 1 12 H 4 M 8 12 H 15 M 8 12 A 2 2 0 1 1 4 12 A 2 2 0 1 1 8 12";
     glyph: body + " " + detail;
-    art: kind == "home" ? @image-url("../assets/icons/home.svg") :
-        kind == "user" ? @image-url("../assets/icons/user.svg") :
-        kind == "desktop" ? @image-url("../assets/icons/desktop.svg") :
-        kind == "computer" ? @image-url("../assets/icons/computer.svg") :
-        kind == "phone" ? @image-url("../assets/icons/phone.svg") :
-        kind == "drive" ? @image-url("../assets/icons/drive.svg") :
-        kind == "usb" ? @image-url("../assets/icons/usb.svg") :
-        kind == "download" ? @image-url("../assets/icons/download.svg") :
-        kind == "document" ? @image-url("../assets/icons/documents.svg") :
-        kind == "picture" ? @image-url("../assets/icons/pictures.svg") :
-        kind == "gallery" ? @image-url("../assets/icons/gallery.svg") :
-        kind == "music" ? @image-url("../assets/icons/music.svg") :
-        kind == "video" ? @image-url("../assets/icons/videos.svg") :
-        kind == "cloud" ? @image-url("../assets/icons/cloud.svg") :
-        kind == "network" ? @image-url("../assets/icons/network.svg") :
-        kind == "library" ? @image-url("../assets/icons/library.svg") :
-        kind == "tag" ? @image-url("../assets/icons/tag.svg") :
-        kind == "trash" ? @image-url("../assets/icons/trash.svg") :
-        kind == "pin" ? @image-url("../assets/icons/folder.svg") :
-        @image-url("../assets/icons/settings.svg");
+    art: PlaceArt.of(kind);
     art-color: Theme.high-contrast ? transparent : kind == "tag" ? Theme.tag(hue) : decoration > 0 ? Theme.tag(decoration - 1) : transparent;
 }
 
@@ -297,6 +282,9 @@ component PanePanel inherits Rectangle {
         if keep && !range { select(next); } else { pick(next, false, range); }
         reveal(next);
     }
+    // Only two panes can trade places or fold into one.
+    in property <bool> foldable;
+    public pure function strip-spot(px: length, py: length) -> int { return strip.spot(px, py); }
     public function reveal(index: int) {
         let top = tiled ? floor(index / tile-columns) * tile-height : row-top(index);
         let size = tiled ? tile-height : row-height;
@@ -355,22 +343,24 @@ component PanePanel inherits Rectangle {
     VerticalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         padding: 1px;
-        if position-label != "": HorizontalLayout {
-            padding-left: 7px; padding-right: 7px; padding-top: 3px;
-            height: max(28px, 24px * Theme.text-scale);
-            spacing: 6px;
-            Button {
-                text: position-label; accessible-name: "Activate " + position-label + " pane";
-                quiet: true; active: root.active; compact: true;
+        HorizontalLayout {
+            visible: position-label != "";
+            padding-left: 5px; padding-right: 4px; padding-top: self.visible ? 2px : 0px;
+            height: self.visible ? max(32px, 27px * Theme.text-scale) : 0px;
+            spacing: 3px; vertical-stretch: 0;
+            if position-label != "": Button {
+                text: slot + 1; accessible-name: "Activate " + position-label + " pane"; tip: position-label; tip-key: "Alt+" + (slot + 1);
+                quiet: true; active: root.active; compact: true; min-width: 24px;
                 clicked => { activate(); keys.focus(); }
             }
-            Text {
-                text: pane.location == "" ? pane.scope : pane.location;
-                color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide;
-                horizontal-stretch: 1; vertical-alignment: center;
+            strip := PaneStrip {
+                visible: position-label != ""; horizontal-stretch: 1; min-width: 0px;
+                tabs: pane.tabs; shown: pane.tab; slot: root.slot; lead: root.active;
+                activate => { root.activate(); }
             }
-            if slot == 1: Button { text: "Swap"; accessible-name: "Swap the two panes"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("convert"); clicked => { swap(); } }
-            if slot == 1: Button { text: "Unsplit"; tip: "Back to one pane. Two tabs become two tabs again"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("close"); clicked => { unsplit(); } }
+            if position-label != "" && slot == 1 && foldable: Button { text: "Swap"; accessible-name: "Swap the two panes"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("convert"); clicked => { swap(); } }
+            if position-label != "" && slot == 1 && foldable: Button { text: "Unsplit"; tip: "Back to one pane. Two tabs become two tabs again"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("split"); clicked => { unsplit(); } }
+            if position-label != "": Button { text: "Close " + position-label; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("close"); clicked => { TabDesk.pane-action(slot, 0, 3); } }
         }
         HorizontalLayout {
             visible: filter-expanded || pane.indexed || pane.query != "" || pane.recursive || pane.view.category != 0;
@@ -456,7 +446,7 @@ component PanePanel inherits Rectangle {
         if pane.bin: BinBar { chosen: pane.selected >= 0; filled: pane.rows.length > 0; }
         if pane.archive.shown: ArchiveBar { view: pane.archive; slot: slot; }
         if pane.phone.shown: PhoneBar { view: pane.phone; slot: slot; }
-        if pane.view.mode == 0: Rectangle {
+        if pane.view.mode == 0 && !pane.home: Rectangle {
             height: max(30px, 26px * Theme.text-scale);
             property <length> corner: position-label == "" && !(filter-expanded || pane.indexed || pane.query != "" || pane.recursive) ? 11px : 0px;
             background: Theme.band; border-top-left-radius: self.corner; border-top-right-radius: self.corner;
@@ -505,6 +495,10 @@ component PanePanel inherits Rectangle {
             width: 0px; height: 0px;
             key-pressed(event) => {
                 if boxing { if event.text == Key.Escape { BoxDesk.end(false); } return accept; }
+                // Letters on the Home page look for something.
+                if pane.home && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && event.text.character-count == 1 && event.text != " " && !event.text.is-float() && event.text.to-lowercase() != event.text.to-uppercase() {
+                    HomeDesk.type(slot, event.text); return accept;
+                }
                 if event.text == Key.Escape && FileDesk.peek-slot == slot && FileDesk.peek-row >= 0 {
                     FileDesk.peek-folder(slot, -1, pane.revision, false);
                     return accept;
@@ -806,7 +800,7 @@ component PanePanel inherits Rectangle {
                     }
                 }
             }
-            if root.shown && pane.rows.length == 0 && !pane.loading && pane.problem == "" && pane.archive.lock == 0 && !(pane.indexed && pane.query == ""): VerticalLayout {
+            if root.shown && !pane.home && pane.rows.length == 0 && !pane.loading && pane.problem == "" && pane.archive.lock == 0 && !(pane.indexed && pane.query == ""): VerticalLayout {
                 y: max(0px, (parent.height - self.preferred-height) * 0.4); height: self.preferred-height; width: parent.width; spacing: 6px;
                 property <bool> plain: !pane.computer && !pane.bin && !pane.archive.shown && !pane.phone.shown && pane.title == "" && !pane.indexed;
                 HorizontalLayout {
@@ -844,6 +838,12 @@ component PanePanel inherits Rectangle {
                 border-width: 2px; border-color: Theme.accent; border-radius: 9px;
             }
             if pane.archive.lock > 0: ArchiveLock { view: pane.archive; slot: slot; }
+            if pane.home: TouchArea {
+                // Nothing below the page can be hit.
+                scroll-event(event) => { page.wheel(event.delta-y); return accept; }
+                clicked => { activate(); keys.focus(); }
+                page := HomePage { slot: slot; activate => { root.activate(); } leave => { keys.focus(); } }
+            }
         }
         // Without a second pane the footer of the window says it.
         if position-label != "": Rectangle { height: 1px; background: Theme.divider; }
@@ -873,6 +873,10 @@ export component WorkspaceShell inherits Rectangle {
 
     in property <[WorkspaceTab]> tabs;
     in property <int> active-tab: -1;
+    // A tab that went away from under the pointer leaves its hint behind.
+    property <bool> dragging-tab: TabDesk.dragging;
+    changed dragging-tab => { Hint.text = ""; }
+    changed active-tab => { Hint.text = ""; }
     in property <int> active-pane: 0;
     in property <bool> split;
     in property <WorkspacePane> first;
@@ -923,7 +927,7 @@ export component WorkspaceShell inherits Rectangle {
     property <bool> expand-places-when-narrow;
     property <length> places-width: 222px;
     property <bool> single-toolbar: vertical-tabs && keyboard.width >= 780px * Theme.text-scale;
-    property <bool> vertical-tabs: places-wide && window-width >= 900px && self.height >= 530px;
+    property <bool> vertical-tabs: Theme.sidebar-tabs && places-wide && window-width >= 900px && self.height >= 530px;
     property <length> vertical-tab-height: max(34px, 29px * Theme.text-scale);
     property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, tabs.length * vertical-tab-height) : 0px;
     changed vertical-room => { reveal-tab(tab-to-reveal); }
@@ -934,15 +938,14 @@ export component WorkspaceShell inherits Rectangle {
     property <length> tool-width: (tools-width - 12px) / 4;
     property <length> tab-room: max(0px, window-width - sidebar-space - 40px - new-tab-button.min-width - tabs-button.min-width -
         actions-button.min-width - workspaces-button.min-width);
-    property <int> tabs-to-fit: clamp(tabs.length, 1, 3);
-    property <length> tab-width: min(154px, 116px * Theme.text-scale + 26px,
-        max(102px, (tab-room - (tabs-to-fit - 1) * tab-gap) / tabs-to-fit));
+    property <length> tab-width: min(196px, 150px * Theme.text-scale + 40px,
+        max(112px, (tab-room - (tabs.length - 1) * tab-gap) / max(1, tabs.length)));
     property <length> tab-content-width: max(0px, tabs.length * (tab-width + tab-gap) - tab-gap);
     property <length> tab-strip-width: vertical-tabs ? 0px : min(tab-room, tab-content-width);
     property <int> tab-to-reveal: 0;
     changed tab-width => { reveal-tab(tab-to-reveal); }
     changed tab-strip-width => { reveal-tab(tab-to-reveal); }
-    out property <bool> menu-open: tab-menu || tab-choices || workspace-menu || view-menu || sort-menu;
+    out property <bool> menu-open: tab-menu || tab-choices || workspace-menu || view-menu || sort-menu || TabDesk.menu;
     out property <bool> places-wide: !Theme.sidebar-icons-only && places-expanded && (!stacked || expand-places-when-narrow);
     property <length> place-height: max((Theme.sidebar-density == 0 ? 27px : Theme.sidebar-density == 2 ? 39px : 32px), 26px * Theme.text-scale);
     property <bool> view-menu;
@@ -964,6 +967,28 @@ export component WorkspaceShell inherits Rectangle {
     out property <bool> stacked: false;
     property <length> window-width: 1080px;
     changed width => { window-width = self.width; stacked = self.width < 760px; }
+    out property <length> panes-x: content.absolute-position.x;
+    out property <length> panes-y: content.absolute-position.y;
+    out property <bool> panes-in-rows: pane-rows;
+    out property <bool> panes-compact: compact-panes;
+    // Which gap of the window's tabs a point means, or -1.
+    public pure function top-spot(px: length, py: length) -> int {
+        if vertical-tabs {
+            return px < side-tabs.absolute-position.x || px > side-tabs.absolute-position.x + side-tabs.width || py < side-tabs.absolute-position.y - tab-height || py > side-tabs.absolute-position.y + side-tabs.height + 14px ? -1 :
+                clamp(round((py - side-tabs.absolute-position.y - side-tabs.content-y) / vertical-tab-height), 0, tabs.length);
+        }
+        return py < tab-clip.absolute-position.y - 5px || py > tab-clip.absolute-position.y + tab-height + 4px || px < keyboard.absolute-position.x || px > keyboard.absolute-position.x + keyboard.width ? -1 :
+            clamp(round((px - tab-clip.absolute-position.x - tab-scroll.content-x) / (tab-width + tab-gap)), 0, tabs.length);
+    }
+    public pure function pane-spot(slot: int, px: length, py: length) -> int {
+        return slot == 3 ? quad.strip-spot(px, py) : slot == 2 ? lower.strip-spot(px, py) : slot == 1 ? right.strip-spot(px, py) : left.strip-spot(px, py);
+    }
+    // Panes that were docked, resized or chosen as a layout have their own places. An automatic split follows the window.
+    property <bool> boxed: arrangement > 0 && pane-count > 1 && !compact-panes && TabDesk.areas.length >= pane-count;
+    pure function box-x(slot: int) -> length { return round(TabDesk.areas[slot].x * (content.width + 9px) / 1phx) * 1phx; }
+    pure function box-y(slot: int) -> length { return round(TabDesk.areas[slot].y * (content.height + 9px) / 1phx) * 1phx; }
+    pure function box-width(slot: int) -> length { return max(0px, round(TabDesk.areas[slot].width * (content.width + 9px) / 1phx) * 1phx - 9px); }
+    pure function box-height(slot: int) -> length { return max(0px, round(TabDesk.areas[slot].height * (content.height + 9px) / 1phx) * 1phx - 9px); }
     out property <length> pane-content-height: content.height;
     out property <length> pane-content-width: content.width;
     out property <length> first-pane-top: left.y;
@@ -1015,6 +1040,9 @@ export component WorkspaceShell inherits Rectangle {
     callback toggle-split();
     callback select-arrangement(int);
     callback swap-panes();
+    // Copies the active pane to its right side, or below it.
+    callback split-beside(bool);
+    callback go-home-page();
     // Shows another tab beside the open one.
     callback join-tab(int);
     // The part of the left or upper pane.
@@ -1080,7 +1108,7 @@ export component WorkspaceShell inherits Rectangle {
     property <length> bar-menu-x;
     property <length> bar-menu-width;
     function bar-run(id: string) { close-menus(); focus-list(); BarDesk.run(id); }
-    function close-menus() { tab-menu = false; tab-choices = false; workspace-menu = false; view-menu = false; sort-menu = false; }
+    function close-menus() { tab-menu = false; tab-choices = false; workspace-menu = false; view-menu = false; sort-menu = false; TabDesk.menu = false; }
     public function focus-filter() { if active-pane == 3 { quad.focus-filter(); } else if active-pane == 2 { lower.focus-filter(); } else if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
     public function edit-address() { editing-address = true; address.focus(); address.select-all(); }
     function remember-command-focus() {
@@ -1187,25 +1215,16 @@ export component WorkspaceShell inherits Rectangle {
                 height: vertical-room; visible: vertical-tabs;
                 content-height: tabs.length * vertical-tab-height; content-width: self.width;
                 accessible-role: tab-list; accessible-label: "Open tabs";
-                for tab[i] in tabs: Rectangle {
+                interactive: false;
+                for tab[i] in tabs: TabChip {
                     x: 0px; y: i * vertical-tab-height; width: side-tabs.width; height: vertical-tab-height - 2px;
-                    background: browsing && tab.id == active-tab ? Theme.selection : transparent;
-                    border-radius: 7px;
-                    HorizontalLayout {
-                        Button {
-                            text: tab.pair != "" ? tab.pair : tab.name; accessible-name: tab.address;
-                            accessible-role: AccessibleRole.tab; accessible-item-selected: browsing && tab.id == active-tab;
-                            glyph: tab.pair != "" ? FileIcon.path("split") : "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; art: tab.pair != "" ? @image-url("") : @image-url("../assets/icons/folder.svg");
-                            tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
-                            horizontal-stretch: 1; active: browsing && tab.id == active-tab;
-                            clicked => { close-menus(); activate-tab(tab.id); }
-                            context(x, y) => { choose-tab(tab.id, x, y); }
-                        }
-                        Button { text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
-                            clicked => { close-menus(); close-tab(tab.id); } }
-                    }
-                    if FileDesk.dropping: DropSpot { kind: 3; index: tab.id; }
+                    name: tab.pair != "" ? tab.pair : tab.name; address: tab.address; split: tab.pair != "";
+                    active: browsing && tab.id == active-tab; id: tab.id; index: i;
+                    show => { close-menus(); activate-tab(tab.id); }
+                    close => { close-menus(); close-tab(tab.id); }
+                    menu(mx, my) => { choose-tab(tab.id, mx, my); }
                 }
+                if TabDesk.dragging && TabDesk.strip == -1: Rectangle { x: 0px; y: clamp(TabDesk.gap * vertical-tab-height - 2px, 0px, max(0px, side-tabs.content-height - 3px)); width: side-tabs.width; height: 3px; border-radius: 1.5px; background: Theme.accent; }
             }
             if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
                 kind: "settings"; text: "Settings"; hide-caption: !places-wide;
@@ -1225,10 +1244,31 @@ export component WorkspaceShell inherits Rectangle {
     keyboard := FocusScope {
         visible: browsing;
         x: sidebar-space; y: header-height; width: parent.width - self.x; height: parent.height - self.y;
+        capture-key-pressed(event) => {
+            if TabDesk.dragging {
+                if event.text == Key.Escape { TabDesk.cancel(); return accept; }
+                return reject;
+            }
+            // A list would take these for its own.
+            if commands-open || confirm-recycle || FileDesk.question != "" || renaming || editing-address || event.modifiers.meta || event.modifiers.alt || !event.modifiers.control { return reject; }
+            if event.modifiers.shift {
+                if event.text == Key.PageUp { close-menus(); move-tab(true); return accept; }
+                if event.text == Key.PageDown { close-menus(); move-tab(false); return accept; }
+                return reject;
+            }
+            let number = event.text == "1" ? 1 : event.text == "2" ? 2 : event.text == "3" ? 3 : event.text == "4" ? 4 : event.text == "5" ? 5 :
+                event.text == "6" ? 6 : event.text == "7" ? 7 : event.text == "8" ? 8 : event.text == "9" ? tabs.length : 0;
+            if number > 0 && number <= tabs.length { close-menus(); activate-tab(tabs[number - 1].id); return accept; }
+            return reject;
+        }
         key-pressed(event) => {
             if !commands-open && !confirm-recycle && FileDesk.question == "" &&
                 event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta {
                 if event.modifiers.shift {
+                    if event.text == Key.Home { close-menus(); go-home-page(); return accept; }
+                    if event.text == Key.RightArrow { close-menus(); split-beside(false); return accept; }
+                    if event.text == Key.DownArrow { close-menus(); split-beside(true); return accept; }
+                    if (event.text == "w" || event.text == "W") && split { close-menus(); TabDesk.pane-action(active-pane, 0, 3); return accept; }
                     let key = event.text;
                     let choice = (key == "u" || key == "U") ? -1 :
                         (key == "v" || key == "V") ? 1 : (key == "h" || key == "H") ? 2 :
@@ -1297,31 +1337,18 @@ export component WorkspaceShell inherits Rectangle {
                             x: 0px; y: 0px; width: parent.width; height: tab-height;
                             accessible-role: tab-list; accessible-label: "Workspace tabs";
                             content-width: max(self.width, tab-content-width); content-height: tab-height;
-                            HorizontalLayout {
-                                x: 0px; y: 0px; width: tab-content-width; height: tab-height;
-                                spacing: tab-gap; alignment: start;
-                                for tab in tabs: Rectangle {
-                                    width: tab-width; height: tab-height; border-radius: 5px;
-                                    background: tab.id == active-tab ? Theme.surface : transparent;
-                                    border-width: 1px; border-color: tab.id == active-tab ? Theme.rim : transparent;
-                                    HorizontalLayout {
-                                        padding-left: 2px; padding-right: 2px; spacing: 1px;
-                                        Button {
-                                            text: tab.pair != "" ? tab.pair : tab.name; accessible-name: tab.address;
-                                            accessible-role: AccessibleRole.tab; accessible-item-selected: tab.id == active-tab;
-                                            glyph: tab.pair != "" ? FileIcon.path("split") : "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; art: tab.pair != "" ? @image-url("") : @image-url("../assets/icons/folder.svg");
-                                            tab-style: true; compact: true; quiet: true; fill-width: true; align-left: true;
-                                            horizontal-stretch: 1; active: tab.id == active-tab;
-                                            clicked => { close-menus(); activate-tab(tab.id); }
-                            context(x, y) => { choose-tab(tab.id, x, y); }
-                                        }
-                                        Button {
-                                            text: "×"; accessible-name: "Close " + tab.name; quiet: true; compact: true;
-                                            clicked => { close-menus(); close-tab(tab.id); }
-                                        }
-                                    }
-                                    if FileDesk.dropping: DropSpot { kind: 3; index: tab.id; }
-                                }
+                            interactive: false;
+                            for tab[i] in tabs: TabChip {
+                                x: i * (tab-width + tab-gap); y: 0px; width: tab-width; height: tab-height;
+                                animate x { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
+                                name: tab.pair != "" ? tab.pair : tab.name; address: tab.address; split: tab.pair != "";
+                                active: tab.id == active-tab; id: tab.id; index: i;
+                                show => { close-menus(); activate-tab(tab.id); }
+                                close => { close-menus(); close-tab(tab.id); }
+                                menu(mx, my) => { choose-tab(tab.id, mx, my); }
+                            }
+                            if TabDesk.dragging && TabDesk.strip == -1: TabGap {
+                                x: clamp(TabDesk.gap * (tab-width + tab-gap) - 3px, 0px, max(0px, tab-content-width - 3px)); y: 3px; height: tab-height - 6px;
                             }
                         }
                     }
@@ -1382,7 +1409,7 @@ export component WorkspaceShell inherits Rectangle {
                                 clicked => { enter-crumb(crumbs.length - 2); }
                             }
                             Text {
-                                text: current.title != "" ? current.title : crumbs.length == 0 ? current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
                                 color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
                                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                             }
@@ -1478,8 +1505,8 @@ export component WorkspaceShell inherits Rectangle {
                     clip: true;
                 left := PanePanel {
                     visible: pane-count > 0 && (!compact-panes || active-pane == 0); shown: self.visible;
-                    x: 0px; y: 0px;
-                    width: compact-panes || pane-count == 1 || (pane-count == 2 && pane-rows) ? parent.width : (parent.width - 9px) * split-share; height: compact-panes || pane-count == 1 || pane-count == 3 || (pane-count == 2 && !pane-rows) ? parent.height : (parent.height - 9px) * (pane-count == 2 ? split-share : 0.5);
+                    x: boxed ? box-x(0) : 0px; y: boxed ? box-y(0) : 0px;
+                    width: boxed ? box-width(0) : compact-panes || pane-count == 1 || (pane-count == 2 && pane-rows) ? parent.width : (parent.width - 9px) * split-share; height: boxed ? box-height(0) : compact-panes || pane-count == 1 || pane-count == 3 || (pane-count == 2 && !pane-rows) ? parent.height : (parent.height - 9px) * (pane-count == 2 ? split-share : 0.5);
                     pane: first; slot: 0; active: active-pane == 0; position-label: split ? "Pane 1" : "";
                     activate => { activate-pane(0); }
                     select(index) => { activate-pane(0); select-row(index); }
@@ -1505,9 +1532,9 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 right := PanePanel {
                     visible: pane-count > 1 && (!compact-panes || active-pane == 1); shown: self.visible;
-                    x: compact-panes || (pane-count == 2 && pane-rows) ? 0px : left.width + 9px; y: pane-count == 2 && pane-rows ? left.height + 9px : 0px;
-                    width: parent.width - self.x; height: pane-count == 2 || compact-panes ? parent.height - self.y : (parent.height - 9px) / 2;
-                    pane: second; slot: 1; active: active-pane == 1; position-label: split ? "Pane 2" : "";
+                    x: boxed ? box-x(1) : compact-panes || (pane-count == 2 && pane-rows) ? 0px : left.width + 9px; y: boxed ? box-y(1) : pane-count == 2 && pane-rows ? left.height + 9px : 0px;
+                    width: boxed ? box-width(1) : parent.width - self.x; height: boxed ? box-height(1) : pane-count == 2 || compact-panes ? parent.height - self.y : (parent.height - 9px) / 2;
+                    pane: second; slot: 1; foldable: pane-count == 2; active: active-pane == 1; position-label: split ? "Pane 2" : "";
                     activate => { activate-pane(1); }
                     select(index) => { activate-pane(1); select-row(index); }
                     open(index) => { activate-pane(1); open-row(index); }
@@ -1534,8 +1561,8 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 lower := PanePanel {
                     visible: pane-count > 2 && (!compact-panes || active-pane == 2); shown: self.visible;
-                    x: pane-count == 3 && !compact-panes ? right.x : 0px; y: compact-panes ? 0px : right.height + 9px;
-                    width: pane-count == 3 ? parent.width - self.x : compact-panes ? parent.width : left.width; height: parent.height - self.y;
+                    x: boxed ? box-x(2) : pane-count == 3 && !compact-panes ? right.x : 0px; y: boxed ? box-y(2) : compact-panes ? 0px : right.height + 9px;
+                    width: boxed ? box-width(2) : pane-count == 3 ? parent.width - self.x : compact-panes ? parent.width : left.width; height: boxed ? box-height(2) : parent.height - self.y;
                     pane: third; slot: 2; active: active-pane == 2; position-label: split ? "Pane 3" : "";
                     activate => { activate-pane(2); }
                     select(index) => { activate-pane(2); select-row(index); }
@@ -1561,8 +1588,8 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 quad := PanePanel {
                     visible: pane-count > 3 && (!compact-panes || active-pane == 3); shown: self.visible;
-                    x: compact-panes ? 0px : right.x; y: compact-panes ? 0px : right.height + 9px;
-                    width: parent.width - self.x; height: parent.height - self.y;
+                    x: boxed ? box-x(3) : compact-panes ? 0px : right.x; y: boxed ? box-y(3) : compact-panes ? 0px : right.height + 9px;
+                    width: boxed ? box-width(3) : parent.width - self.x; height: boxed ? box-height(3) : parent.height - self.y;
                     pane: fourth; slot: 3; active: active-pane == 3; position-label: split ? "Pane 4" : "";
                     activate => { activate-pane(3); }
                     select(index) => { activate-pane(3); select-row(index); }
@@ -1586,7 +1613,17 @@ export component WorkspaceShell inherits Rectangle {
                     resize-tiles(size) => { activate-pane(3); change-view(6, size); }
                     thumbnails(start, end) => { request-thumbnails(3, start, end); }
                 }
-                if pane-count == 2: PreviewDivider {
+                for line[i] in TabDesk.lines: PreviewDivider {
+                    property <length> wide: content.width + 9px;
+                    property <length> high: content.height + 9px;
+                    name: "Resize the panes"; stacked: !line.upright; visible: boxed;
+                    x: line.upright ? line.at * wide - 9px : line.from * wide; y: line.upright ? line.from * high : line.at * high - 9px;
+                    width: line.upright ? 9px : max(0px, (line.to - line.from) * wide - 9px); height: line.upright ? max(0px, (line.to - line.from) * high - 9px) : 9px;
+                    extent: (1 - line.at) * (line.upright ? wide : high);
+                    default-extent: (line.upright ? wide : high) / 2;
+                    resize(value, done) => { TabDesk.slide(i, 1 - value / (line.upright ? wide : high), done); }
+                }
+                if pane-count == 2 && !boxed: PreviewDivider {
                     name: "Resize the two panes"; stacked: root.pane-rows;
                     x: root.pane-rows ? 0px : left.width; y: root.pane-rows ? left.height : 0px;
                     width: root.pane-rows ? parent.width : 9px; height: root.pane-rows ? 9px : parent.height;
@@ -1594,6 +1631,7 @@ export component WorkspaceShell inherits Rectangle {
                     default-extent: ((root.pane-rows ? parent.height : parent.width) - 9px) / 2;
                     resize(value, done) => { split-share = clamp(1 - value / (2 * self.default-extent), 0.2, 0.8); }
                 }
+                if TabDesk.dragging: DockGuides { width: 100%; height: 100%; }
                 }
                 if preview-shown: PreviewDivider {
                     stacked: root.stacked;
@@ -1694,8 +1732,9 @@ export component WorkspaceShell inherits Rectangle {
             }
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             if FileDesk.shelf-available: Drawer {
-                destination: current.location != "" && !current.archive.shown && !current.phone.shown && !current.bin && !current.computer;
+                destination: !current.home && current.location != "" && !current.archive.shown && !current.phone.shown && !current.bin && !current.computer;
                 can-add: self.destination && current.selected >= 0;
+                leave => { focus-list(); }
             }
             HorizontalLayout {
                 spacing: 4px;
@@ -1735,7 +1774,20 @@ export component WorkspaceShell inherits Rectangle {
             x: (parent.width - self.width) / 2; y: parent.height - self.height - 54px;
         }
         if FileDesk.dropping && FileDesk.drop-count > 1: DragStack {
-            x: (parent.width - self.width) / 2; y: parent.height - 91px - self.height;
+            x: (parent.width - self.width) / 2; y: parent.height - 91px - self.height - FileDesk.shelf-height;
+        }
+        // A dragged tab scrolls the strip from its two ends.
+        Timer {
+            property <length> into: TabDesk.x - tab-clip.absolute-position.x;
+            interval: 16ms; running: TabDesk.dragging && TabDesk.strip == -1 && !vertical-tabs && tab-content-width > tab-clip.width;
+            triggered => {
+                let step = self.into < 26px ? 7px : self.into > tab-clip.width - 26px ? -7px : 0px;
+                tab-scroll.content-x = clamp(tab-scroll.content-x + step, min(0px, tab-clip.width - tab-content-width), 0px);
+            }
+        }
+        if TabDesk.dragging: TabGhost {
+            x: clamp(TabDesk.x - keyboard.absolute-position.x + 15px, 0px, max(0px, keyboard.width - self.width - 6px));
+            y: clamp(TabDesk.y - keyboard.absolute-position.y + 17px, 0px, max(0px, keyboard.height - self.height - 6px));
         }
         for item in FileDesk.cascade-leaving: CascadePopup { panel: item; leaving: true; shift-x: keyboard.absolute-position.x; shift-y: keyboard.absolute-position.y; }
         for item in FileDesk.cascade-panels: CascadePopup { panel: item; shift-x: keyboard.absolute-position.x; shift-y: keyboard.absolute-position.y; }
@@ -1790,6 +1842,23 @@ export component WorkspaceShell inherits Rectangle {
                 MenuButton { text: "Reopen closed tab"; glyph: FileIcon.path("undo"); enabled: can-reopen; clicked => { close-menus(); reopen-tab(); } }
                 Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.divider; } }
                 MenuButton { text: "Close"; glyph: FileIcon.path("close"); clicked => { close-menus(); close-tab(tab-chosen); } }
+                MenuButton { text: "Close the other tabs"; enabled: tabs.length > 1; clicked => { close-menus(); TabDesk.tab-action(tab-chosen, 0); } }
+                MenuButton { text: "Close the tabs on the right"; enabled: tabs.length > 1 && tabs[tabs.length - 1].id != tab-chosen; clicked => { close-menus(); TabDesk.tab-action(tab-chosen, 1); } }
+            }
+        }
+        // A right click on a tab of a pane.
+        if TabDesk.menu: WorkspaceMenu {
+            x: clamp(TabDesk.menu-x - keyboard.absolute-position.x, 8px, max(8px, keyboard.width - self.width - 8px));
+            y: clamp(TabDesk.menu-y - keyboard.absolute-position.y, 4px, max(4px, keyboard.height - self.height - 8px));
+            width: max(238px, 206px * Theme.text-scale); height: pane-choices.preferred-height;
+            pane-choices := VerticalLayout {
+                padding: 6px;
+                MenuButton { text: "Duplicate"; glyph: FileIcon.path("copy"); init => { self.focus-button(); } clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 4); } }
+                MenuButton { text: "Move to the tabs of the window"; glyph: FileIcon.path("open"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 5); } }
+                MenuButton { text: "Open in its own window"; glyph: FileIcon.path("reveal"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 6); } }
+                Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.divider; } }
+                MenuButton { text: "Close"; glyph: FileIcon.path("close"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 1); } }
+                MenuButton { text: "Close the pane"; clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, 0, 3); } }
             }
         }
         if workspace-menu: WorkspaceMenu {

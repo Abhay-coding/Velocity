@@ -21,6 +21,9 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
+export { HomeBlock, HomeDesk, HomeItem } from "home.slint";
+export { Hint } from "theme.slint";
+export { PaneArea, PaneLine, PaneTab, TabDesk } from "tabs.slint";
 export { CascadePanel, CascadeRow, FileDesk, TransferRow } from "files.slint";
 import { BoxCatcher, BoxDesk } from "box-select.slint";
 export { BoxDesk, BoxReach } from "box-select.slint";
@@ -556,6 +559,14 @@ export component SearchBar inherits VelocityWindow {
     callback select-arrangement <=> shell.select-arrangement;
     callback swap-panes <=> shell.swap-panes;
     callback join-tab <=> shell.join-tab;
+    callback split-beside <=> shell.split-beside;
+    callback go-home-page <=> shell.go-home-page;
+    out property <length> panes-x <=> shell.panes-x;
+    out property <length> panes-y <=> shell.panes-y;
+    out property <bool> panes-in-rows <=> shell.panes-in-rows;
+    out property <bool> panes-compact <=> shell.panes-compact;
+    public pure function top-spot(x: length, y: length) -> int { return shell.top-spot(x, y); }
+    public pure function pane-spot(slot: int, x: length, y: length) -> int { return shell.pane-spot(slot, x, y); }
     callback show-other <=> shell.show-other;
     callback apply-filter <=> shell.apply-filter;
     callback clear-filter <=> shell.clear-filter;

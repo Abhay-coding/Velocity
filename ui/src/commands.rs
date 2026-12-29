@@ -34,6 +34,9 @@ pub(crate) enum Action {
     ReopenTab,
     DuplicateTab,
     DetachTab,
+    NewWindow,
+    ClosePane,
+    PinHome,
     MoveTabLeft,
     MoveTabRight,
     Reveal,
@@ -84,7 +87,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 66] = [
+    pub(crate) const ALL: [Self; 69] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -101,6 +104,9 @@ impl Action {
         Self::ReopenTab,
         Self::DuplicateTab,
         Self::DetachTab,
+        Self::NewWindow,
+        Self::ClosePane,
+        Self::PinHome,
         Self::MoveTabLeft,
         Self::MoveTabRight,
         Self::Reveal,
@@ -174,6 +180,9 @@ impl Action {
             Self::ReopenTab => "Reopen closed tab",
             Self::DuplicateTab => "Duplicate tab",
             Self::DetachTab => "Detach tab",
+            Self::NewWindow => "New window here",
+            Self::ClosePane => "Close pane",
+            Self::PinHome => "Pin to Overview",
             Self::MoveTabLeft => "Move tab left",
             Self::MoveTabRight => "Move tab right",
             Self::Reveal => "Show in other pane",
@@ -294,13 +303,13 @@ impl Action {
             Self::HiddenItems => "eye",
             Self::CopyPath | Self::Bookmarks => "link",
             Self::SendToDevice | Self::PairedDevices => "phone",
-            Self::OpenContaining | Self::DetachTab | Self::Reveal => "reveal",
+            Self::OpenContaining | Self::DetachTab | Self::NewWindow | Self::Reveal => "reveal",
             Self::Split => "split",
             Self::NewTab => "plus",
-            Self::CloseTab => "close",
+            Self::CloseTab | Self::ClosePane => "close",
             Self::FolderSize | Self::Properties => "properties",
             Self::Tags => "tag",
-            Self::Favorite => "favorite",
+            Self::Favorite | Self::PinHome => "favorite",
             Self::AddToShelf | Self::Shelf | Self::Downloads => "shelf",
             Self::Shortcuts => "keyboard",
             Self::RunAsAdmin => "shield",
@@ -319,7 +328,7 @@ impl Action {
             Self::OpenWith | Self::RunAsAdmin | Self::WindowsMenu => (1, false),
             Self::CreateShortcut => (1, true),
             Self::Properties => (2, false),
-            Self::Cut | Self::Copy | Self::Delete | Self::Notepad | Self::Reveal | Self::FolderSize | Self::Tags => (1, false),
+            Self::Cut | Self::Copy | Self::Delete | Self::Notepad | Self::Reveal | Self::FolderSize | Self::Tags | Self::PinHome => (1, false),
             action if action.file() => (1, false),
             Self::Paste | Self::Terminal | Self::PowerShell | Self::FindCopies | Self::Favorite => (2, false),
             _ => (0, false),
@@ -376,6 +385,8 @@ impl Action {
             Self::OpenContaining => "Alt+O",
             Self::Tags => "Alt+T",
             Self::NewTab => "Ctrl+T",
+            Self::NewWindow => "Ctrl+N",
+            Self::AddToShelf => "Ctrl+Alt+B",
             Self::CloseTab => "Ctrl+W",
             Self::ReopenTab => "Ctrl+Shift+T",
             Self::Cut => "Ctrl+X",
@@ -512,12 +523,28 @@ impl Commands {
         self.0.borrow_mut().global = key.to_owned();
     }
 
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        self.0.borrow().folders.clone()
+    }
+
     pub(crate) fn visit(&self, path: &Path) {
         let mut settings = self.0.borrow_mut();
         settings.folders.retain(|prior| prior != path);
         settings.folders.insert(0, path.to_path_buf());
         settings.folders.truncate(100);
     }
+}
+
+/// Second keys that people know from other file managers. A key that the user gave to something else keeps it.
+fn also(chord: &str) -> Option<Action> {
+    Some(match chord {
+        "Ctrl+Alt+W" => Action::ReopenTab,
+        "Ctrl+Shift+Z" => Action::Redo,
+        "F4" => Action::Terminal,
+        "F11" => Action::Preview,
+        "F3" => Action::Split,
+        _ => return None,
+    })
 }
 
 const RESERVED: &[&str] = &[
@@ -593,6 +620,7 @@ impl Context {
             Action::Terminal | Action::PowerShell | Action::FindCopies => self.local_folder,
             Action::Notepad => self.editable_file,
             Action::Tags => self.workspace && self.files,
+            Action::PinHome => self.files,
             Action::Favorite => self.local_folder || self.folder,
             Action::OpenWorkspace => !self.workspace,
             Action::Shortcuts | Action::VisitedFolders | Action::Shelf | Action::Bookmarks | Action::TemporarySearch | Action::Downloads | Action::Discovery | Action::ExplorerMenu | Action::Settings | Action::CleanUp | Action::Tour => true,
@@ -604,7 +632,9 @@ impl Context {
             Action::RunAsAdmin => self.files && !self.folder && (!self.workspace || self.editable_file),
             Action::CreateShortcut | Action::WindowsMenu => self.files,
             Action::NewTextFile => self.local_folder,
-            Action::SwitchPane => self.split,
+            // With nothing selected the key goes to what the drawer holds.
+            Action::AddToShelf => self.files || (self.workspace && !crate::shelf::is_empty()),
+            Action::SwitchPane | Action::ClosePane => self.split,
             Action::Preview => self.preview,
             // Search results take these too. The rest needs a folder.
             Action::Cut | Action::Copy | Action::Rename | Action::Delete | Action::Undo => self.workspace || self.files,
@@ -934,6 +964,8 @@ pub(crate) fn wire<T: ComponentHandle + 'static>(
                 && (!typing || !(action.edits() || (control && alt)))
                 && config.binding(action) == chord
         });
+        let taken = || Action::ALL.into_iter().any(|action| config.binding(action) == chord);
+        let action = action.or_else(|| also(&chord).filter(|&action| !taken() && options.allows(action) && !(typing && (action.edits() || (control && alt)))));
         drop(config);
         if let Some(action) = action {
             invoke(&ui, Target::Action(action));

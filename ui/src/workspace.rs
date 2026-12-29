@@ -45,10 +45,12 @@ mod duplicates;
 #[cfg(test)]
 mod explorer_habits;
 mod favorites;
+mod home;
 mod file_commands;
 mod found;
 mod handed;
 mod model;
+mod panes;
 mod phones;
 mod peek;
 mod recycle_shot;
@@ -71,6 +73,7 @@ mod resume;
 mod sessions;
 mod shelf;
 mod sizes;
+mod tab_drag;
 mod tags;
 pub(crate) use tags::moved;
 mod toolbar;
@@ -227,6 +230,8 @@ impl Browser {
         browser.wire_drag(ui);
         browser.wire_peek(ui);
         browser.wire_shelf(ui);
+        browser.wire_tab_drag(ui);
+        browser.wire_home(ui);
         browser.wire_archives(ui);
         browser.wire_phones(ui);
         browser.wire_questions(ui);
@@ -496,9 +501,12 @@ impl Browser {
             }
             paint_tab(ui, tab);
             self.visit_active(tab);
-            ui.set_tabs(ModelRc::new(VecModel::from(
-                state.tabs.iter().map(tab_label).collect::<Vec<_>>(),
-            )));
+            if tab.panes.iter().take(count).any(|pane| pane.view().location == Location::Home) {
+                self.refresh_home(ui);
+            }
+            // Tabs that stay are kept, or one that is dragged right now would lose the pointer.
+            let labels = state.tabs.iter().map(tab_label).collect();
+            ui.set_tabs(crate::models::with_rows(ui.get_tabs(), |model| crate::models::sync(model, labels, |old: &WorkspaceTab, new| old.id == new.id)));
             ui.invoke_reveal_tab(index as i32);
             ui.set_can_reopen(!state.closed.is_empty());
             self.dock.update(ui, &state, &self.services.runtime);
@@ -628,7 +636,8 @@ impl Browser {
                 .unwrap()
                 .active()
                 .map(|tab| tab.active().view().location.clone())
-                .unwrap_or(Location::Indexed);
+                .filter(|_| !crate::options::home().in_new_tabs)
+                .unwrap_or(Location::Home);
             this.add_tab(&ui, TabSnapshot::at(location));
         });
         handle!(on_new_search, |this, ui| {
@@ -688,6 +697,9 @@ impl Browser {
             this.edit(&ui, |state| state.arrange(choice));
             this.present(&ui, None);
             ui.invoke_focus_list();
+        });
+        handle!(on_split_beside, |this, ui, below| {
+            this.split_beside(&ui, below);
         });
         handle!(on_join_tab, |this, ui, id| {
             this.edit(&ui, |state| state.join(id));
@@ -995,6 +1007,7 @@ impl Browser {
                 ui.set_device_places(places.iter().filter(|place| matches!(place.glyph.as_str(), "phone" | "drive" | "usb")).count() as i32);
                 *state.lock().unwrap() = places;
                 ui.set_places(ModelRc::new(VecModel::from(rows)));
+                ui.global::<crate::HomeDesk>().invoke_refresh();
             });
         });
     }
@@ -1161,6 +1174,13 @@ impl Browser {
                 Action::ReopenTab => ui.invoke_reopen_tab(),
                 Action::DuplicateTab => ui.invoke_duplicate_tab(),
                 Action::DetachTab => ui.invoke_detach_tab(),
+                Action::NewWindow => {
+                    let id = self.state.lock().unwrap().active().map(|tab| tab.id);
+                    if let Some(id) = id {
+                        self.send_to_new_window(ui, model::Grip::Tab(id), true);
+                    }
+                }
+                Action::ClosePane => ui.global::<crate::TabDesk>().invoke_pane_action(ui.get_active_pane(), 0, 3),
                 Action::MoveTabLeft => ui.invoke_move_tab(true),
                 Action::MoveTabRight => ui.invoke_move_tab(false),
                 Action::Reveal => ui.invoke_show_other(),
@@ -1211,14 +1231,23 @@ impl Browser {
                 }
                 Action::AddToShelf | Action::Tags if self.in_archive() => self.keep_member(ui, action),
                 Action::Tags => self.edit_tags(ui, self.selected_files()),
+                Action::PinHome => self.pin_home(ui, self.selected_files()),
                 Action::Favorite => {
                     if let Some(path) = self.favorite_target() {
                         self.toggle_favorite(path);
                     }
                 }
                 Action::AddToShelf => {
-                    crate::shelf::add(self.selected_files(), None);
-                    ui.global::<crate::FileDesk>().set_shelf_open(true);
+                    let desk = ui.global::<crate::FileDesk>();
+                    let files = self.selected_files();
+                    desk.set_shelf_open(true);
+                    if files.is_empty() {
+                        // Nothing to add, so the keyboard goes to the first card.
+                        desk.set_shelf_focus_at(0);
+                        desk.set_shelf_focus(desk.get_shelf_focus() + 1);
+                    } else {
+                        crate::shelf::add(files, None);
+                    }
                 }
                 Action::Shelf => crate::shelf::show(ui.get_dark()),
                 Action::Bookmarks => crate::bookmarks::open(ui.get_dark()),
@@ -1317,18 +1346,22 @@ impl Browser {
     }
 
     fn detach(&self, ui: &WorkspaceWindow) {
+        let id = self.state.lock().unwrap().active().map(|tab| tab.id);
+        if let Some(id) = id {
+            self.send_to_new_window(ui, model::Grip::Tab(id), false);
+        }
+    }
+
+    /// Opens a window with one tab, taken from here or copied.
+    fn send_to_new_window(&self, ui: &WorkspaceWindow, grip: model::Grip, copy: bool) -> Option<WorkspaceWindow> {
         let new = match WorkspaceWindow::new() {
             Ok(window) => window,
             Err(error) => {
                 self.problem(ui, format!("Could not open a window · {error}"));
-                return;
+                return None;
             }
         };
-        let tab = self.edit(ui, |state| {
-            let id = state.active()?.id;
-            state.remove(id)
-        });
-        let Some(tab) = tab else { return };
+        let tab = self.edit(ui, |state| state.release(grip, copy))?;
         let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
         let primary = self.primary.clone();
         let browser = Self::create(
@@ -1349,9 +1382,11 @@ impl Browser {
         self.present(ui, None);
         browser.show_window(&new);
         new.invoke_focus_list();
+        let shown = new.clone_strong();
         DETACHED.with_borrow_mut(|windows| {
             windows.insert(id, new);
         });
+        Some(shown)
     }
 
     fn show_other(&self, ui: &WorkspaceWindow) {
@@ -1446,10 +1481,11 @@ impl Browser {
             });
             return;
         }
-        let (weak, state) = (ui.as_weak(), self.state.clone());
+        let (weak, state, primary) = (ui.as_weak(), self.state.clone(), self.primary.clone());
         self.services.runtime.spawn_blocking(move || {
             let problem = match open_from_worker(&path) {
                 Ok(()) => {
+                    remember(&primary, &path);
                     #[cfg(feature = "desktop-acceptance")]
                     crate::desktop_acceptance::record_open(&path);
                     return;
@@ -1512,6 +1548,15 @@ impl Browser {
     }
 }
 
+/// Tells the list of recent files, which only keeps it if the user turned that on.
+fn remember(primary: &slint::Weak<WorkspaceWindow>, path: &Path) {
+    let path = display(path);
+    let _ = primary.upgrade_in_event_loop(move |ui| {
+        ui.invoke_recent_opened(path.into());
+        ui.global::<crate::HomeDesk>().invoke_refresh();
+    });
+}
+
 pub(crate) fn open_from_worker(path: &Path) -> Result<(), OpenError> {
     with_apartment(|| open_path(path))
 }
@@ -1563,6 +1608,7 @@ fn pane_label(pane: &model::Pane) -> (String, String) {
         ),
         Location::Phone { path } => (folder_name(path), crate::phones::display(path)),
         Location::Computer => ("This PC".into(), "This PC".into()),
+        Location::Home => ("Overview".into(), "Overview".into()),
         Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
         Location::Indexed => (
             visit.query.clone(),
@@ -1587,6 +1633,7 @@ fn crumbs(path: &Path) -> Vec<&Path> {
 
 fn paint_tab(ui: &WorkspaceWindow, tab: &model::Tab) {
     paint_navigation(ui, tab);
+    tab_drag::paint_areas(ui, tab);
     for (slot, pane) in tab.panes.iter().take(tab.visible()).enumerate() {
         paint_pane(ui, pane, slot, true);
     }
@@ -1619,6 +1666,7 @@ fn scope_name(visit: &model::Visit) -> &'static str {
     match &visit.location {
         Location::Indexed => "Indexed search",
         Location::Computer => "Drives and devices",
+        Location::Home => "Overview",
         location if location.is_bin() => "Recycle Bin",
         Location::Namespace { .. } => "Windows collection",
         Location::Tag { .. } => "Tagged items",
@@ -1635,6 +1683,9 @@ fn scope_name(visit: &model::Visit) -> &'static str {
 fn status_text(pane: &Pane, (marked, bytes): (usize, u64)) -> String {
     let visit = pane.view();
     let scope = scope_name(visit);
+    if visit.location == Location::Home {
+        return String::new();
+    }
     if pane.loading() {
         let action = if pane.entries.is_empty() {
             "Loading…"
@@ -1731,6 +1782,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
+        home: visit.location == Location::Home,
         bin: visit.location.is_bin(),
         phone: visit.location.phone().map_or_else(Default::default, |path| PhoneView {
             shown: true,
@@ -1758,6 +1810,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         selected: selected.map_or(-1, |index| index as i32),
         revision,
         thumbnails: images,
+        tabs: tab_drag::pane_tabs(previous.tabs, pane),
+        tab: pane.place.min(pane.behind.len()) as i32,
         view: FolderView {
             mode: pane.layout.mode.number(),
             tile: pane.layout.tile as i32,

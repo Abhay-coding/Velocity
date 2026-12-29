@@ -82,6 +82,23 @@ pub(crate) fn change_favorites(
     Ok(message)
 }
 
+/// The last files opened here, if they are kept at all.
+pub(crate) fn recent() -> Vec<PathBuf> {
+    let Some(owner) = OWNER.with_borrow(Weak::upgrade) else { return Vec::new() };
+    let history = owner.history.borrow();
+    if history.recent_enabled { history.recent.clone() } else { Vec::new() }
+}
+
+/// Forgets one recent file, or all of them.
+pub(crate) fn forget_recent(ui: &SearchBar, path: Option<&Path>) {
+    let Some(owner) = OWNER.with_borrow(Weak::upgrade) else { return };
+    let mut next = owner.history.borrow().clone();
+    next.recent.retain(|recent| path.is_some_and(|path| recent != path));
+    if owner.persist(ui, next) {
+        owner.refresh(ui, true);
+    }
+}
+
 impl History {
     fn favorites(&self) -> Vec<Favorite> {
         self.pins

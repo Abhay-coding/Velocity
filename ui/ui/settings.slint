@@ -25,6 +25,8 @@ export global SettingsDesk {
     in property <bool> sidebar-dividers: true;
     in property <bool> dock-devices;
     in property <bool> sidebar-icons-only;
+    in property <bool> sidebar-tabs;
+    in property <bool> home-tabs;
     in-out property <string> style-accent;
     in-out property <string> style-tint;
     in-out property <int> style-strength;
@@ -305,7 +307,9 @@ export component SettingsSheet inherits Sheet {
                         SwitchRow { icon: FileIcon.path("tag"); title: "Show tags"; on: SettingsDesk.sidebar-tags; turn(on) => { SettingsDesk.turn("sidebar-tags", on); } }
                         SwitchRow { icon: FileIcon.path("drive"); title: "Dock devices at the bottom"; on: SettingsDesk.dock-devices; turn(on) => { SettingsDesk.turn("dock-devices", on); } }
                         SwitchRow { icon: FileIcon.path("view"); title: "Show section dividers"; on: SettingsDesk.sidebar-dividers; turn(on) => { SettingsDesk.turn("sidebar-dividers", on); } }
-                        SwitchRow { icon: FileIcon.path("folder"); title: "Icons only"; on: SettingsDesk.sidebar-icons-only; last: true; turn(on) => { SettingsDesk.turn("sidebar-icons-only", on); } }
+                        SwitchRow { icon: FileIcon.path("folder"); title: "Icons only"; on: SettingsDesk.sidebar-icons-only; turn(on) => { SettingsDesk.turn("sidebar-icons-only", on); } }
+                        SwitchRow { icon: FileIcon.path("view"); title: "Tabs in the sidebar"; note: "Off shows open tabs above the files"; on: SettingsDesk.sidebar-tabs; turn(on) => { SettingsDesk.turn("sidebar-tabs", on); } }
+                        SwitchRow { icon: FileIcon.path("open"); title: "New tabs open the overview"; note: "Your pins, folders, drives and tags on one page. Off opens the folder you are in"; on: SettingsDesk.home-tabs; last: true; turn(on) => { SettingsDesk.turn("home-tabs", on); } }
                     }
                     Group {
                         title: "Moving around";

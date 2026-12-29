@@ -17,7 +17,9 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use crate::phones::Room;
 use crate::{commands::Marks, format_bytes, format_timestamp, WorkspaceRow};
 
-use super::archive::{Lock, Summary};
+use super::{archive::{Lock, Summary}, panes::{self, Aim, Area}};
+#[cfg(test)]
+use super::panes::Side;
 
 /// More rows than this are cut off, and the pane says so.
 pub(super) const MAX_ITEMS: usize = 100_000;
@@ -37,6 +39,8 @@ pub(super) enum Location {
     Folder { path: PathBuf },
     Indexed,
     Computer,
+    /// The page with pins, recent places and drives.
+    Home,
     Namespace { name: String, address: String },
     Tag { id: u32, name: String },
     /// A folder inside an archive. `inside` goes on through archives in the archive.
@@ -52,7 +56,7 @@ impl Location {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Folder { path } => Some(path),
-            Self::Indexed | Self::Computer | Self::Namespace { .. } | Self::Tag { .. } | Self::Archive { .. } | Self::Phone { .. } => None,
+            Self::Indexed | Self::Computer | Self::Home | Self::Namespace { .. } | Self::Tag { .. } | Self::Archive { .. } | Self::Phone { .. } => None,
         }
     }
 
@@ -277,6 +281,11 @@ pub(super) struct PaneSnapshot {
     pub descending: bool,
     #[serde(default)]
     pub layout: ViewSettings,
+    /// The other tabs of this pane, and where the shown one stands among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<PaneSnapshot>,
+    #[serde(default)]
+    pub place: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -289,6 +298,9 @@ pub(super) struct TabSnapshot {
     pub joined: bool,
     #[serde(default)]
     pub arrangement: PaneLayout,
+    /// Where the panes are after they were docked or resized. Empty while the arrangement says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Area>,
 }
 
 pub(super) const MAX_PANES: usize = 4;
@@ -352,6 +364,9 @@ pub(super) struct Pane {
     pub arrival: Option<bool>,
     /// The folder is being read since before new items arrived, so that list may lack some of them.
     outdated: bool,
+    /// The other tabs of this pane, and where this one stands among them.
+    pub behind: Vec<Pane>,
+    pub place: usize,
 }
 
 impl Pane {
@@ -378,7 +393,29 @@ impl Pane {
             anchor: None,
             arrival: None,
             outdated: false,
+            behind: vec![],
+            place: snapshot.place,
         }
+    }
+
+    /// Every tab of this pane in order, and which one is shown.
+    fn spread(mut self) -> (Vec<Pane>, usize) {
+        let mut all = std::mem::take(&mut self.behind);
+        let shown = self.place.min(all.len());
+        all.insert(shown, self);
+        (all, shown)
+    }
+
+    fn stack(mut all: Vec<Pane>, shown: usize) -> Pane {
+        let mut front = all.remove(shown);
+        all.iter_mut().for_each(Pane::reread);
+        (front.behind, front.place) = (all, shown);
+        front
+    }
+
+    pub fn tabs(&self) -> impl Iterator<Item = &Pane> {
+        let place = self.place.min(self.behind.len());
+        self.behind[..place].iter().chain(std::iter::once(self)).chain(&self.behind[place..])
     }
 
     pub fn snapshot(&self) -> PaneSnapshot {
@@ -387,6 +424,8 @@ impl Pane {
             current: self.current,
             descending: self.descending,
             layout: self.layout.clone(),
+            behind: self.behind.iter().map(Pane::snapshot).collect(),
+            place: self.place,
         }
     }
 
@@ -406,6 +445,8 @@ impl Pane {
             current: self.current - first,
             descending: self.descending,
             layout: self.layout.clone(),
+            behind: self.behind.iter().map(Pane::brief).collect(),
+            place: self.place,
         }
     }
 
@@ -445,6 +486,10 @@ impl Pane {
 
     pub fn highlight(&mut self, path: PathBuf) {
         self.history[self.current].selected = Some(path);
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn scroll(&self) -> f32 {
@@ -781,11 +826,63 @@ pub(super) struct Tab {
     pub split: bool,
     pub joined: bool,
     pub arrangement: PaneLayout,
+    pub areas: Vec<Area>,
 }
 
 impl Tab {
     pub fn visible(&self) -> usize {
         self.arrangement.count(self.split)
+    }
+
+    /// Where the panes are. `rows` says which way an automatic split goes now.
+    pub fn areas(&self, rows: bool) -> Vec<Area> {
+        let count = self.visible();
+        if self.areas.len() == count {
+            return self.areas.clone();
+        }
+        let (half, beside) = (0.5, [[0., 0., 0.5, 1.], [0.5, 0., 0.5, 1.]]);
+        match self.arrangement {
+            _ if count == 1 => vec![panes::WHOLE],
+            PaneLayout::Three => vec![beside[0], [half, 0., half, half], [half, half, half, half]],
+            PaneLayout::Quad => vec![[0., 0., half, half], [half, 0., half, half], [0., half, half, half], [half, half, half, half]],
+            PaneLayout::Rows => vec![[0., 0., 1., half], [0., half, 1., half]],
+            PaneLayout::Automatic if rows => vec![[0., 0., 1., half], [0., half, 1., half]],
+            _ => beside.to_vec(),
+        }
+    }
+
+    /// Puts the panes in the order they are read in and keeps the active one.
+    fn arrange_as(&mut self, areas: Vec<Area>) {
+        let order = panes::order(&areas);
+        let mut panes: Vec<_> = self.panes.drain(..).map(Some).collect();
+        self.panes = order.iter().filter_map(|&slot| panes.get_mut(slot)?.take()).collect();
+        self.active = order.iter().position(|&slot| slot == self.active).unwrap_or(0);
+        self.areas = order.into_iter().map(|slot| areas[slot]).collect();
+        self.split = true;
+        self.arrangement = match self.areas.len() {
+            4 => PaneLayout::Quad,
+            3 => PaneLayout::Three,
+            _ if self.areas[1][1] > 0.01 => PaneLayout::Rows,
+            _ => PaneLayout::Columns,
+        };
+    }
+
+    /// Takes a whole pane out of a split. One that stays alone is no split any more.
+    fn take_pane(&mut self, slot: usize) -> Pane {
+        self.panes.truncate(self.visible());
+        let areas = panes::close(&self.areas(false), slot);
+        let pane = self.panes.remove(slot);
+        if self.active > slot || self.active == self.panes.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if self.panes.len() > 1 {
+            self.arrange_as(areas);
+        } else {
+            (self.active, self.split, self.joined) = (0, false, false);
+            self.areas.clear();
+            self.arrangement = PaneLayout::Automatic;
+        }
+        pane
     }
 
     pub fn active(&self) -> &Pane {
@@ -801,6 +898,7 @@ impl Tab {
             active: self.active,
             joined: self.joined,
             arrangement: self.arrangement,
+            areas: self.areas.clone(),
         }
     }
 }
@@ -813,6 +911,7 @@ impl Tab {
             active: self.active,
             joined: self.joined,
             arrangement: self.arrangement,
+            areas: self.areas.clone(),
         }
     }
 }
@@ -827,13 +926,31 @@ impl TabSnapshot {
                 current: 0,
                 descending,
                 layout: ViewSettings { sort, ..ViewSettings::default() },
+                behind: vec![],
+                place: 0,
             }],
             split: false,
             active: 0,
             joined: false,
             arrangement: PaneLayout::Automatic,
+            areas: vec![],
         }
     }
+}
+
+/// What is dragged: a tab of the window, or one tab of a pane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Grip {
+    Tab(i32),
+    Pane { slot: usize, index: usize },
+}
+
+/// Where it is dropped: among the tabs of the window, among those of a pane, or on the panes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Spot {
+    Top(usize),
+    Strip(usize, usize),
+    At(Aim),
 }
 
 #[derive(Default)]
@@ -852,7 +969,7 @@ impl Workspace {
 
     /// Every archive that a tab shows or can go back to.
     pub fn archives(&self) -> impl Iterator<Item = &Path> {
-        let panes = self.tabs.iter().flat_map(|tab| &tab.panes);
+        let panes = self.tabs.iter().flat_map(|tab| &tab.panes).flat_map(Pane::tabs);
         panes.flat_map(|pane| &pane.history).filter_map(|visit| Some(visit.location.archive()?.0))
     }
 
@@ -872,12 +989,9 @@ impl Workspace {
 
     pub fn new_tab(&mut self, snapshot: TabSnapshot) {
         let id = self.id() as i32;
-        let panes = snapshot
-            .panes
-            .into_iter()
-            .map(|pane| Pane::restore(self.id(), pane))
-            .collect();
+        let panes = snapshot.panes.into_iter().map(|pane| self.pane(pane)).collect();
         self.tabs.push(Tab {
+            areas: snapshot.areas,
             id,
             panes,
             split: snapshot.split,
@@ -886,6 +1000,13 @@ impl Workspace {
             arrangement: snapshot.arrangement,
         });
         self.active = self.tabs.len() - 1;
+    }
+
+    fn pane(&mut self, mut snapshot: PaneSnapshot) -> Pane {
+        let behind = std::mem::take(&mut snapshot.behind);
+        let mut pane = Pane::restore(self.id(), snapshot);
+        pane.behind = behind.into_iter().map(|tab| self.pane(tab)).collect();
+        pane
     }
 
     pub fn activate(&mut self, id: i32) {
@@ -941,11 +1062,31 @@ impl Workspace {
         self.closed.drain(..oldest);
     }
 
-    /// A tab with one pane, right after the one at `index`.
-    fn insert_after(&mut self, index: usize, mut pane: Pane) {
-        pane.reread();
-        let id = self.id() as i32;
-        self.tabs.insert(index + 1, Tab { id, panes: vec![pane], active: 0, split: false, joined: false, arrangement: PaneLayout::Automatic });
+    /// The tabs of a pane as tabs of the window, from `index` on.
+    fn insert_at(&mut self, index: usize, pane: Pane) {
+        for (step, mut pane) in pane.spread().0.into_iter().enumerate() {
+            pane.reread();
+            let id = self.id() as i32;
+            self.tabs.insert(index + step, Tab { id, panes: vec![pane], active: 0, split: false, joined: false, arrangement: PaneLayout::Automatic, areas: vec![] });
+        }
+    }
+
+    /// The tabs of a pane that is alone stand at the top of the window.
+    fn loosen(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index).filter(|tab| !tab.split && !tab.panes[0].behind.is_empty()) else { return };
+        let (mut all, shown) = tab.panes.remove(0).spread();
+        let after = all.split_off(shown + 1);
+        tab.panes.insert(0, all.pop().unwrap());
+        for pane in after.into_iter().rev() {
+            self.insert_at(index + 1, pane);
+        }
+        let count = all.len();
+        for pane in all.into_iter().rev() {
+            self.insert_at(index, pane);
+        }
+        if self.active >= index {
+            self.active += count;
+        }
     }
 
     /// Shows another tab beside the active one. A pane that has to make room becomes a tab.
@@ -955,15 +1096,13 @@ impl Workspace {
         if self.tabs[other].panes.len() > 2 || self.active().is_some_and(|tab| tab.panes.len() > 2) {
             return false;
         }
-        let mut moved = {
-            let tab = &mut self.tabs[other];
-            let pane = tab.panes.remove(tab.active);
-            if tab.split {
-                (tab.active, tab.split, tab.joined) = (0, false, false);
-            } else {
-                self.tabs.remove(other);
-            }
+        let mut moved = if self.tabs[other].split {
+            let slot = self.tabs[other].active;
+            let pane = self.tabs[other].take_pane(slot);
+            self.loosen(other);
             pane
+        } else {
+            self.tabs.remove(other).panes.remove(0)
         };
         moved.reread();
         self.activate(target);
@@ -973,8 +1112,9 @@ impl Workspace {
         tab.panes.push(moved);
         (tab.active, tab.split, tab.joined) = (1, true, true);
         tab.arrangement = PaneLayout::Automatic;
+        tab.areas.clear();
         if let Some(pane) = displaced {
-            self.insert_after(index, pane);
+            self.insert_at(index + 1, pane);
         }
         true
     }
@@ -983,14 +1123,311 @@ impl Workspace {
     pub fn unsplit(&mut self) {
         let index = self.active;
         let Some(tab) = self.tabs.get_mut(index).filter(|tab| tab.split) else { return };
-        let right = tab.active == 1;
+        let (shown, visible) = (tab.active, tab.visible());
         (tab.split, tab.active) = (false, 0);
-        if std::mem::take(&mut tab.joined) {
-            if tab.panes.len() > 1 {
-                let pane = tab.panes.remove(1);
-                self.insert_after(index, pane);
-                self.active += usize::from(right);
+        tab.areas.clear();
+        if !std::mem::take(&mut tab.joined) && tab.panes.iter().all(|pane| pane.behind.is_empty()) {
+            return;
+        }
+        tab.panes.truncate(visible);
+        let others = tab.panes.split_off(1);
+        let id = others.get(shown.wrapping_sub(1)).map(|pane| pane.id);
+        for pane in others.into_iter().rev() {
+            self.insert_at(index + 1, pane);
+        }
+        self.loosen(index);
+        if let Some(at) = id.and_then(|id| self.tabs.iter().position(|tab| tab.panes[0].id == id)) {
+            self.active = at;
+        }
+    }
+
+    /// The tab that takes in what is dragged, or none if it cannot go there.
+    fn host(&self, grip: Grip, copy: bool) -> Option<(usize, bool)> {
+        match grip {
+            Grip::Tab(id) if self.active()?.id == id => {
+                let tab = self.active()?;
+                if tab.split { return None; }
+                // The tab leaves what is on the screen, so its neighbor shows up beside it.
+                if copy || self.tabs.len() == 1 { return Some((self.active, true)); }
+                Some((if self.active > 0 { self.active - 1 } else { 1 }, false))
             }
+            _ => Some((self.active, copy)),
+        }
+    }
+
+    /// Where the panes would be after a drop, and where the dragged one would be among them. Nothing changes yet.
+    pub fn plan(&self, grip: Grip, aim: Aim, copy: bool, rows: bool) -> Option<Vec<Area>> {
+        let (host, copy) = self.host(grip, copy)?;
+        let tab = self.tabs.get(host)?;
+        let mut areas = tab.areas(rows);
+        let mut aim = aim;
+        if host != self.active || matches!(grip, Grip::Tab(id) if id == tab.id) {
+            aim = match aim {
+                Aim::Beside(_, side) | Aim::Along(side) => Aim::Along(side),
+                Aim::Into(_) => return None,
+            };
+        }
+        if let Aim::Into(slot) = aim {
+            return (slot < areas.len() && !matches!(grip, Grip::Pane { slot: from, .. } if from == slot)).then_some(areas);
+        }
+        if let Grip::Pane { slot, .. } = grip {
+            if !copy && tab.panes.get(slot)?.behind.is_empty() {
+                aim = match aim {
+                    Aim::Beside(at, _) if at == slot => return None,
+                    aim => aim,
+                };
+                // The other panes are counted anew once this one is gone.
+                let closed = panes::close(&areas, slot);
+                let order = panes::order(&closed);
+                if let Aim::Beside(at, side) = aim {
+                    let at = if at > slot { at - 1 } else { at };
+                    aim = Aim::Beside(order.iter().position(|&old| old == at)?, side);
+                }
+                areas = order.into_iter().map(|old| closed[old]).collect();
+            }
+        }
+        panes::cut(&areas, aim).filter(|areas| areas.len() <= MAX_PANES)
+    }
+
+    /// Takes the dragged tab out of its place, or copies it.
+    fn lift(&mut self, grip: Grip, copy: bool) -> Option<Pane> {
+        let (at, slot, index) = match grip {
+            Grip::Tab(id) => {
+                let at = self.tabs.iter().position(|tab| tab.id == id)?;
+                if !copy && !self.tabs[at].split {
+                    let pane = self.tabs.remove(at).panes.remove(0);
+                    if at < self.active || self.active == self.tabs.len() {
+                        self.active = self.active.saturating_sub(1);
+                    }
+                    return Some(pane);
+                }
+                (at, self.tabs[at].active, None)
+            }
+            Grip::Pane { slot, index } => (self.active, slot, Some(index)),
+        };
+        let pane = self.tabs.get(at)?.panes.get(slot)?;
+        if copy {
+            let mut snapshot = match index {
+                Some(index) => pane.tabs().nth(index)?.snapshot(),
+                None => pane.snapshot(),
+            };
+            if index.is_some() {
+                snapshot.behind.clear();
+            }
+            return Some(self.pane(snapshot));
+        }
+        let more = !pane.behind.is_empty();
+        let tab = &mut self.tabs[at];
+        match index {
+            Some(index) if more => {
+                let (mut all, shown) = tab.panes.remove(slot).spread();
+                if index >= all.len() {
+                    tab.panes.insert(slot, Pane::stack(all, shown));
+                    return None;
+                }
+                let taken = all.remove(index);
+                let shown = if index < shown { shown - 1 } else { shown.min(all.len() - 1) };
+                tab.panes.insert(slot, Pane::stack(all, shown));
+                Some(taken)
+            }
+            _ => {
+                let pane = tab.take_pane(slot);
+                if index.is_none() {
+                    self.loosen(at);
+                }
+                Some(pane)
+            }
+        }
+    }
+
+    /// Puts a tab among those of a pane and shows it.
+    fn put_into(&mut self, slot: usize, index: Option<usize>, mut moved: Pane) {
+        moved.reread();
+        let Some(tab) = self.active_mut().filter(|tab| slot < tab.panes.len()) else { return };
+        let (mut all, shown) = tab.panes.remove(slot).spread();
+        let at = index.unwrap_or(shown + 1).min(all.len());
+        let (moved, front) = moved.spread();
+        all.splice(at..at, moved);
+        tab.panes.insert(slot, Pane::stack(all, at + front));
+        (tab.active, tab.joined) = (slot, true);
+    }
+
+    /// Moves or copies a tab to where it was dropped.
+    pub fn drop_tab(&mut self, grip: Grip, spot: Spot, copy: bool, rows: bool) -> bool {
+        match (spot, grip) {
+            (Spot::Top(to), Grip::Tab(id)) => {
+                let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
+                let to = to.min(self.tabs.len());
+                if copy {
+                    let snapshot = self.tabs[from].snapshot();
+                    self.new_tab(snapshot);
+                    let tab = self.tabs.pop().unwrap();
+                    self.tabs.insert(to, tab);
+                    self.active = to;
+                    return true;
+                }
+                let shown = self.active().map(|tab| tab.id);
+                let tab = self.tabs.remove(from);
+                let to = if to > from { to - 1 } else { to };
+                self.tabs.insert(to, tab);
+                self.activate(shown.unwrap_or(id));
+                to != from
+            }
+            (Spot::Top(to), Grip::Pane { .. }) => {
+                let host = self.active;
+                let Some(pane) = self.lift(grip, copy) else { return false };
+                self.loosen(host);
+                let (to, id) = (to.min(self.tabs.len()), pane.id);
+                self.insert_at(to, pane);
+                self.active = self.tabs.iter().position(|tab| tab.panes[0].id == id).unwrap_or(to);
+                true
+            }
+            (Spot::Strip(slot, to), Grip::Pane { slot: from, index }) if slot == from && !copy => {
+                let Some(tab) = self.active_mut().filter(|tab| slot < tab.visible()) else { return false };
+                let (mut all, shown) = tab.panes.remove(slot).spread();
+                let id = all[shown].id;
+                let to = (if to > index { to - 1 } else { to }).min(all.len() - 1);
+                if index < all.len() {
+                    let pane = all.remove(index);
+                    all.insert(to, pane);
+                }
+                let shown = all.iter().position(|pane| pane.id == id).unwrap_or(0);
+                tab.panes.insert(slot, Pane::stack(all, shown));
+                to != index
+            }
+            (Spot::Strip(slot, to), _) => self.into_pane(grip, slot, Some(to), copy),
+            (Spot::At(Aim::Into(slot)), _) => self.into_pane(grip, slot, None, copy),
+            (Spot::At(aim), _) => {
+                let Some(areas) = self.plan(grip, aim, copy, rows) else { return false };
+                let Some((host, copy)) = self.host(grip, copy) else { return false };
+                let host = self.tabs[host].id;
+                // Panes that are not shown would otherwise take the place of the new one.
+                self.activate(host);
+                let tab = self.active_mut().unwrap();
+                tab.panes.truncate(tab.visible());
+                let Some(mut pane) = self.lift(grip, copy) else { return false };
+                pane.reread();
+                self.activate(host);
+                let tab = self.active_mut().unwrap();
+                tab.panes.push(pane);
+                (tab.active, tab.joined) = (tab.panes.len() - 1, true);
+                tab.arrange_as(areas);
+                true
+            }
+        }
+    }
+
+    fn into_pane(&mut self, grip: Grip, slot: usize, index: Option<usize>, copy: bool) -> bool {
+        let Some(host) = self.active().filter(|tab| tab.split && slot < tab.visible()) else { return false };
+        let (host, shown) = (host.id, host.panes[slot].id);
+        if matches!(grip, Grip::Tab(id) if id == host) || (matches!(grip, Grip::Pane { slot: from, .. } if from == slot) && index.is_none()) {
+            return false;
+        }
+        let Some(pane) = self.lift(grip, copy) else { return false };
+        self.activate(host);
+        let tab = self.active_mut().unwrap();
+        // A pane that is gone changes the numbers of the others.
+        let slot = tab.panes.iter().position(|pane| pane.id == shown).unwrap_or(0);
+        if !tab.split {
+            // Only two panes were there, and both are one now.
+            let at = self.active;
+            let id = pane.id;
+            let behind = self.tabs[at].panes[0].behind.len();
+            self.loosen(at);
+            let to = index.map_or(at + 1, |index| at + index.min(behind + 1));
+            self.insert_at(to, pane);
+            self.active = self.tabs.iter().position(|tab| tab.panes[0].id == id).unwrap_or(at);
+            return true;
+        }
+        self.put_into(slot, index, pane);
+        true
+    }
+
+    /// What goes to another window. With one tab left, only a copy can go.
+    pub fn release(&mut self, grip: Grip, copy: bool) -> Option<TabSnapshot> {
+        if let Grip::Tab(id) = grip {
+            return if copy { Some(self.tabs.iter().find(|tab| tab.id == id)?.snapshot()) } else { self.remove(id) };
+        }
+        let host = self.active;
+        let pane = self.lift(grip, copy)?;
+        self.loosen(host);
+        Some(TabSnapshot { panes: vec![pane.snapshot()], ..TabSnapshot::at(Location::Computer) })
+    }
+
+    /// Takes a tab from another window. Where it cannot be docked it becomes a tab of its own.
+    pub fn take_in(&mut self, snapshot: TabSnapshot, spot: Spot, rows: bool) {
+        let shown = self.active().map(|tab| tab.id);
+        self.new_tab(snapshot);
+        let id = self.tabs[self.active].id;
+        if let Some(shown) = shown {
+            self.activate(shown);
+            let done = self.drop_tab(Grip::Tab(id), spot, false, rows);
+            if done && !matches!(spot, Spot::Top(_)) {
+                return;
+            }
+            self.activate(id);
+        }
+        self.loosen(self.active);
+    }
+
+    /// Shows one tab of a pane.
+    pub fn show_in_pane(&mut self, slot: usize, index: usize) {
+        let Some(tab) = self.active_mut().filter(|tab| slot < tab.visible()) else { return };
+        tab.active = slot;
+        let (all, shown) = tab.panes.remove(slot).spread();
+        let shown = if index < all.len() { index } else { shown };
+        tab.panes.insert(slot, Pane::stack(all, shown));
+    }
+
+    /// A new tab in one pane, right after the one that is shown.
+    pub fn add_to_pane(&mut self, slot: usize, location: Location) {
+        if self.active().is_some_and(|tab| tab.split && slot < tab.visible()) {
+            let pane = TabSnapshot::at(location).panes.remove(0);
+            let pane = self.pane(pane);
+            self.put_into(slot, None, pane);
+        }
+    }
+
+    fn remember(&mut self, pane: &Pane) {
+        for tab in pane.tabs() {
+            let mut snapshot = tab.snapshot();
+            snapshot.behind.clear();
+            self.closed.push(TabSnapshot { panes: vec![snapshot], ..TabSnapshot::at(Location::Computer) });
+        }
+        self.trim_closed();
+    }
+
+    /// Closes one tab of a pane. The last one takes the pane along.
+    pub fn close_in_pane(&mut self, slot: usize, index: usize) {
+        if !self.active().is_some_and(|tab| tab.split && slot < tab.visible()) { return; }
+        let host = self.active;
+        if let Some(mut pane) = self.lift(Grip::Pane { slot, index }, false) {
+            pane.reread();
+            self.remember(&pane);
+            self.loosen(host);
+        }
+    }
+
+    pub fn close_pane(&mut self, slot: usize) {
+        let host = self.active;
+        let Some(tab) = self.active_mut().filter(|tab| tab.split && slot < tab.visible()) else { return };
+        let pane = tab.take_pane(slot);
+        self.remember(&pane);
+        self.loosen(host);
+    }
+
+    pub fn close_others(&mut self, id: i32, only_right: bool) {
+        let Some(at) = self.tabs.iter().position(|tab| tab.id == id) else { return };
+        let gone: Vec<_> = self.tabs.iter().enumerate().filter(|&(index, _)| index > at || (!only_right && index != at)).map(|(_, tab)| tab.id).collect();
+        gone.into_iter().for_each(|id| self.close(id));
+        self.activate(id);
+    }
+
+    pub fn slide(&mut self, line: usize, to: f32) {
+        let Some(tab) = self.active_mut().filter(|tab| tab.split && tab.arrangement != PaneLayout::Automatic) else { return };
+        let areas = tab.areas(false);
+        if let Some(line) = panes::lines(&areas).get(line) {
+            tab.areas = panes::slide(&areas, *line, to);
         }
     }
 
@@ -1019,10 +1456,25 @@ impl Workspace {
         }
         let (Some(arrangement), Some(tab)) = (PaneLayout::from_choice(choice), self.active()) else { return };
         let count = arrangement.count(true);
-        let extra = vec![tab.active().snapshot(); count.saturating_sub(tab.panes.len())];
-        for pane in extra {
-            let id = self.id();
-            self.active_mut().unwrap().panes.push(Pane::restore(id, pane));
+        let copied = PaneSnapshot { behind: vec![], ..tab.active().snapshot() };
+        for _ in tab.panes.len()..count {
+            let pane = self.pane(copied.clone());
+            self.active_mut().unwrap().panes.push(pane);
+        }
+        let index = self.active;
+        let tab = self.active_mut().unwrap();
+        tab.areas.clear();
+        // Panes that were tabs before become tabs again where there is no room for them.
+        if tab.joined && tab.panes.len() > count {
+            let mut shown = tab.active;
+            if shown >= count {
+                tab.panes.swap(shown, count - 1);
+                shown = count - 1;
+            }
+            tab.active = shown;
+            for pane in tab.panes.split_off(count).into_iter().rev() {
+                self.insert_at(index + 1, pane);
+            }
         }
         let tab = self.active_mut().unwrap();
         tab.arrangement = arrangement;
@@ -1056,6 +1508,7 @@ impl Workspace {
     /// Every folder is read again when it is shown next.
     pub fn forget_folders(&mut self) {
         for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+            pane.behind.iter_mut().for_each(|tab| tab.started = false);
             if !matches!(pane.view().location, Location::Folder { .. }) {
                 continue;
             }
@@ -1182,6 +1635,141 @@ mod tests {
         let photos = list(&pane.read(id)).unwrap();
         assert_eq!(photos.entries.len(), 65);
         assert!(!photos.entries[0].row.date_group.is_empty());
+    }
+
+    fn folders(names: &[&str]) -> Workspace {
+        let mut workspace = Workspace::default();
+        names.iter().for_each(|name| workspace.new_tab(TabSnapshot::at(Location::folder(Path::new(r"C:\").join(name)))));
+        workspace
+    }
+
+    /// Every tab with its panes, and the tabs of each pane. A star stands before the shown one.
+    fn picture(workspace: &Workspace) -> String {
+        let tab = |tab: &Tab| {
+            let pane = |pane: &Pane| {
+                let name = |one: &Pane| format!("{}{}", if one.id == pane.id && !pane.behind.is_empty() { "*" } else { "" }, one.view().location.path().unwrap().file_name().unwrap().to_string_lossy());
+                pane.tabs().map(name).collect::<Vec<_>>().join("+")
+            };
+            tab.panes[..tab.visible()].iter().map(pane).collect::<Vec<_>>().join("|")
+        };
+        let all: Vec<_> = workspace.tabs.iter().enumerate().map(|(index, one)| format!("{}{}", if index == workspace.active { ">" } else { "" }, tab(one))).collect();
+        all.join(" ")
+    }
+
+    fn saved(workspace: &mut Workspace) {
+        let snapshot: Snapshot = toml::from_str(&toml::to_string(&workspace.snapshot()).unwrap()).unwrap();
+        assert!(super::super::sessions::valid(&snapshot), "{snapshot:?}");
+        let before = picture(workspace);
+        workspace.restore(snapshot);
+        assert_eq!(picture(workspace), before);
+    }
+
+    #[test]
+    fn a_dragged_tab_becomes_a_pane_on_any_side_and_a_tab_again() {
+        use Side::{Bottom, Left, Right};
+        let mut workspace = folders(&["a", "b", "c", "d", "e"]);
+        let ids: Vec<_> = workspace.tabs.iter().map(|tab| tab.id).collect();
+        // The open tab goes beside the one next to it.
+        assert!(workspace.drop_tab(Grip::Tab(ids[4]), Spot::At(Aim::Beside(0, Left)), false, false));
+        assert_eq!(picture(&workspace), "a b c >e|d");
+        assert!(!workspace.drop_tab(Grip::Tab(ids[3]), Spot::At(Aim::Beside(0, Left)), false, false), "A split tab does not dock on itself");
+        assert!(workspace.drop_tab(Grip::Tab(ids[0]), Spot::At(Aim::Beside(0, Bottom)), false, false));
+        assert_eq!(picture(&workspace), "b c >e|d|a");
+        assert_eq!(workspace.active().unwrap().areas(false), [[0., 0., 0.5, 0.5], [0.5, 0., 0.5, 1.], [0., 0.5, 0.5, 0.5]]);
+        assert!(workspace.drop_tab(Grip::Tab(ids[1]), Spot::At(Aim::Along(Right)), false, false));
+        assert_eq!((picture(&workspace).as_str(), workspace.active().unwrap().active), ("c >e|d|b|a", 2));
+        saved(&mut workspace);
+        // A fifth pane has no room, and nothing is lost by trying.
+        let other = workspace.tabs[0].id;
+        assert!(!workspace.drop_tab(Grip::Tab(other), Spot::At(Aim::Along(Right)), false, false));
+        assert!(workspace.drop_tab(Grip::Tab(other), Spot::At(Aim::Into(1)), false, false));
+        assert_eq!(picture(&workspace), ">e|d+*c|b|a");
+        saved(&mut workspace);
+        // A pane that moves gives up its old place first.
+        assert!(workspace.drop_tab(Grip::Pane { slot: 0, index: 0 }, Spot::At(Aim::Along(Bottom)), false, false));
+        assert_eq!(workspace.active().unwrap().visible(), 4);
+        workspace.unsplit();
+        assert_eq!(workspace.tabs.len(), 5);
+        assert_eq!(workspace.active().unwrap().active().view().location.path(), Some(Path::new(r"C:\e")));
+    }
+
+    #[test]
+    fn panes_have_tabs_of_their_own() {
+        let mut workspace = folders(&["a", "b", "c", "d"]);
+        let ids: Vec<_> = workspace.tabs.iter().map(|tab| tab.id).collect();
+        workspace.drop_tab(Grip::Tab(ids[2]), Spot::At(Aim::Beside(0, Side::Right)), false, false);
+        workspace.drop_tab(Grip::Tab(ids[1]), Spot::Strip(1, 0), false, false);
+        assert_eq!(picture(&workspace), "a >d|*b+c");
+        workspace.show_in_pane(1, 1);
+        assert_eq!(picture(&workspace), "a >d|b+*c");
+        assert!(workspace.drop_tab(Grip::Pane { slot: 1, index: 1 }, Spot::Strip(1, 0), false, false));
+        assert_eq!(picture(&workspace), "a >d|*c+b");
+        workspace.add_to_pane(0, Location::folder(r"C:\n".into()));
+        assert_eq!(picture(&workspace), "a >d+*n|*c+b");
+        workspace.close_in_pane(0, 1);
+        assert_eq!((picture(&workspace).as_str(), workspace.closed.len()), ("a >d|*c+b", 1));
+        // Out to the top, and a copy to the other pane.
+        assert!(workspace.drop_tab(Grip::Pane { slot: 1, index: 1 }, Spot::Top(0), false, false));
+        assert_eq!(picture(&workspace), ">b a d|c");
+        workspace.activate(ids[3]);
+        assert!(workspace.drop_tab(Grip::Pane { slot: 0, index: 0 }, Spot::At(Aim::Into(1)), true, false));
+        assert_eq!(picture(&workspace), "b a >d|c+*d");
+        saved(&mut workspace);
+        // The pane goes with its last tab, and the tabs of the other one move to the top.
+        workspace.close_in_pane(0, 0);
+        assert_eq!(picture(&workspace), "b a c >d");
+        assert!(workspace.closed.last().unwrap().panes[0].behind.is_empty());
+        let id = workspace.tabs[1].id;
+        assert!(workspace.drop_tab(Grip::Tab(id), Spot::At(Aim::Beside(0, Side::Left)), false, false));
+        workspace.close_pane(1);
+        assert_eq!(picture(&workspace), "b c >a");
+    }
+
+    #[test]
+    fn joining_the_only_two_panes_gives_two_tabs() {
+        let mut workspace = folders(&["a", "b"]);
+        let id = workspace.tabs[0].id;
+        workspace.drop_tab(Grip::Tab(id), Spot::At(Aim::Beside(0, Side::Right)), false, false);
+        assert_eq!(picture(&workspace), ">b|a");
+        assert!(workspace.drop_tab(Grip::Pane { slot: 1, index: 0 }, Spot::At(Aim::Into(0)), false, false));
+        assert_eq!(picture(&workspace), "b >a");
+    }
+
+    #[test]
+    fn tabs_are_sorted_copied_and_sent_to_another_window() {
+        let mut workspace = folders(&["a", "b", "c"]);
+        let ids: Vec<_> = workspace.tabs.iter().map(|tab| tab.id).collect();
+        assert!(workspace.drop_tab(Grip::Tab(ids[0]), Spot::Top(3), false, false));
+        assert_eq!(picture(&workspace), "b >c a", "The open tab stays open");
+        assert!(!workspace.drop_tab(Grip::Tab(ids[1]), Spot::Top(1), false, false), "Dropped where it was");
+        assert!(workspace.drop_tab(Grip::Tab(ids[1]), Spot::Top(3), true, false));
+        assert_eq!(picture(&workspace), "b c a >b");
+        let mut other = folders(&["x"]);
+        let sent = workspace.release(Grip::Tab(ids[2]), false).unwrap();
+        other.take_in(sent, Spot::At(Aim::Beside(0, Side::Bottom)), false);
+        assert_eq!((picture(&workspace), picture(&other)), ("b a >b".into(), ">x|c".into()));
+        let copy = other.release(Grip::Pane { slot: 1, index: 0 }, true).unwrap();
+        workspace.take_in(copy, Spot::Top(1), false);
+        assert_eq!((picture(&workspace), picture(&other)), ("b >c a b".into(), ">x|c".into()));
+        let last = other.release(Grip::Pane { slot: 1, index: 0 }, false).unwrap();
+        assert_eq!((picture(&other), last.panes.len()), (">x".into(), 1));
+        workspace.close_others(ids[1], true);
+        assert_eq!((picture(&workspace).as_str(), workspace.closed.len()), (">b", 3));
+        // A tab that is alone shows its own copy beside itself.
+        let id = workspace.tabs[0].id;
+        assert!(workspace.drop_tab(Grip::Tab(id), Spot::At(Aim::Beside(0, Side::Right)), false, false));
+        assert_eq!(picture(&workspace), ">b|b");
+    }
+
+    #[test]
+    fn a_line_between_docked_panes_moves_and_stays_after_a_restart() {
+        let mut workspace = folders(&["a"]);
+        workspace.arrange(3);
+        workspace.slide(0, 0.7);
+        saved(&mut workspace);
+        assert_eq!(workspace.active().unwrap().areas(false)[0], [0., 0., 0.7, 1.]);
+        workspace.arrange(4);
+        assert_eq!(workspace.active().unwrap().areas(false)[0], [0., 0., 0.5, 0.5], "A chosen layout starts even");
     }
 
     fn empty() -> io::Result<Listing> {
@@ -1502,6 +2090,9 @@ pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
 }
 
 pub(super) fn list_progressive(request: &ReadRequest, publish: impl Fn(Vec<Entry>)) -> io::Result<Listing> {
+    if request.view.location == Location::Home {
+        return Ok(Listing::default());
+    }
     if request.view.location.is_bin() {
         return super::recycle_bin::list(request);
     }

@@ -30,6 +30,20 @@ component Cavity inherits Rectangle {
     }
     Slab { width: 100%; height: 100%; top-left: 30; top-right: 37; bottom-right: 15; bottom-left: 8; fill: plain ? Theme.line : Theme.dark ? #000000c8 : #1a1a3038; }
     Slab { width: 100%; height: 100%; top-left: wide - 37; top-right: wide - 30; bottom-right: wide - 8; bottom-left: wide - 15; fill: plain ? Theme.line : Theme.dark ? #000000c8 : #1a1a3038; }
+    // The runners it slides on.
+    if !plain: Path {
+        width: 100%; height: 100%; viewbox-width: self.width / 1px; viewbox-height: self.height / 1px;
+        stroke: Theme.dark ? #ffffff2e : #ffffffc0; stroke-width: 2px; fill: transparent;
+        MoveTo { x: 33; y: 3; }
+        LineTo { x: 12; y: root.height / 1px; }
+        MoveTo { x: wide - 33; y: 3; }
+        LineTo { x: wide - 12; y: root.height / 1px; }
+    }
+    // The front throws its shadow back onto the floor.
+    if !plain: Rectangle {
+        x: 12px; y: parent.height - 22px; width: parent.width - 24px; height: 22px;
+        background: Theme.dark ? @linear-gradient(0deg, #00000078, #00000000) : @linear-gradient(0deg, #1a1a302a, #1a1a3000);
+    }
     // The cabinet shades the back.
     if !plain: Rectangle {
         x: 30px; y: 0px; width: parent.width - 60px; height: 16px;
@@ -50,8 +64,18 @@ component Card inherits Rectangle {
     in property <ShelfRow> item;
     // The floor below it is highlighted.
     in property <bool> lit;
+    in property <int> index;
+    in property <int> count;
     callback remove();
     callback reveal();
+    callback carry();
+    callback leave();
+    // Things in a drawer never stand quite straight.
+    property <angle> tilt: Theme.reduce-motion || Theme.high-contrast || touch.has-hover || keys.has-focus ? 0deg : (mod(index * 7, 5) - 2) * 0.9deg;
+    animate tilt { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
+    property <int> asked: FileDesk.shelf-focus;
+    changed asked => { if FileDesk.shelf-focus-at == index { keys.focus(); } }
+    function step(to: int) { if to >= 0 && to < count { FileDesk.shelf-focus-at = to; FileDesk.shelf-focus += 1; } }
     property <float> scale: Theme.text-scale;
     property <bool> here;
     property <float> risen: here || Theme.reduce-motion ? 1 : 0;
@@ -70,7 +94,8 @@ component Card inherits Rectangle {
         width: 60px * scale; height: self.width; x: (parent.width - self.width) / 2;
         y: 22px * scale - lift + (1 - risen) * 42px * scale;
         border-radius: 7px; border-width: keys.has-focus ? 2px : 1px; border-color: keys.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
-        drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 5px + lift * 2; drop-shadow-offset-y: 2px + lift / 2; drop-shadow-color: Theme.shadow;
+        transform-rotation: tilt;
         if item.picture.width > 0: Image {
             x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
             source: item.picture; image-fit: contain; vertical-alignment: top; opacity: item.unresolved ? 0.45 : 1;
@@ -89,14 +114,26 @@ component Card inherits Rectangle {
             accessible-role: button; accessible-label: "Show " + item.name + " in its folder";
             accessible-action-default => { if !item.unresolved { reveal(); } }
             key-pressed(event) => {
-                if event.text == Key.Delete { remove(); return accept; }
+                if event.text == Key.Delete { step(index + 1 < count ? index + 1 : index - 1); if count == 1 { leave(); } remove(); return accept; }
+                if event.text == Key.Escape { leave(); return accept; }
+                if event.text == Key.LeftArrow { step(index - 1); return accept; }
+                if event.text == Key.RightArrow { step(index + 1); return accept; }
                 if (event.text == Key.Return || event.text == Key.Space) && !item.unresolved { reveal(); return accept; }
                 return reject;
             }
         }
         touch := TouchArea {
             mouse-cursor: item.unresolved ? default : pointer;
-            clicked => { if !item.unresolved { reveal(); } }
+            property <length> from-x;
+            property <length> from-y;
+            property <bool> carried;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { from-x = self.mouse-x; from-y = self.mouse-y; carried = false; }
+                if event.kind == PointerEventKind.move && self.pressed && !carried && !item.unresolved && !FileDesk.dropping && (abs(self.mouse-x - from-x) > 6px || abs(self.mouse-y - from-y) > 6px) {
+                    carried = true; Hint.text = ""; carry();
+                }
+            }
+            clicked => { if !item.unresolved && !carried { reveal(); } }
             changed has-hover => {
                 if self.has-hover {
                     Hint.x = self.absolute-position.x; Hint.y = self.absolute-position.y - 28px * scale;
@@ -119,6 +156,22 @@ component Card inherits Rectangle {
 export component Drawer inherits Rectangle {
     in property <bool> destination;
     in property <bool> can-add;
+    callback leave();
+    changed height => { FileDesk.shelf-height = self.height; }
+    init => { FileDesk.shelf-height = self.height; }
+    // What lands in it gives it a small push.
+    property <length> push;
+    animate push { duration: Theme.reduce-motion ? 0ms : 110ms; easing: ease-out; }
+    Timer { interval: 100ms; running: push > 0px; triggered => { push = 0px; } }
+    function scroll(delta-x: length, delta-y: length) {
+        let step = abs(delta-x) > abs(delta-y) ? delta-x : delta-y;
+        strip.content-x = clamp(strip.content-x + step, min(0px, strip.width - strip.content-width), 0px);
+    }
+    property <int> asked: FileDesk.shelf-focus;
+    changed asked => {
+        let left = FileDesk.shelf-focus-at * 104px * scale;
+        strip.content-x = clamp(strip.content-x, min(0px, strip.width - left - 104px * scale), -left);
+    }
     property <int> count: FileDesk.shelf-rows.length;
     property <bool> invited: FileDesk.dropping && FileDesk.shelf-invites;
     property <bool> shown: FileDesk.shelf-open || invited;
@@ -127,11 +180,11 @@ export component Drawer inherits Rectangle {
     property <bool> slim;
     property <float> scale: Theme.text-scale;
     property <length> inside: (count == 0 ? 46px : 64px) * scale;
-    property <length> front: (slim ? 24px : 48px) * scale;
+    property <length> front: (slim ? 24px : 52px) * scale;
     animate inside, front { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
     // How far it is out. The height follows at once, or it would trail behind the parts that move by themselves.
     property <float> reveal: shown ? 1 : 0;
-    animate reveal { duration: Theme.reduce-motion ? 0ms : shown ? 180ms : 120ms; easing: ease-out; }
+    animate reveal { duration: Theme.reduce-motion ? 0ms : shown ? 240ms : 150ms; easing: cubic-bezier(0.2, 0.8, 0.25, 1); }
     height: (inside + front) * reveal;
     visible: self.height > 0px;
     clip: true;
@@ -139,7 +192,7 @@ export component Drawer inherits Rectangle {
     // What it looks like does not change while it slides away.
     function shape() { if shown { slim = count == 0 && !FileDesk.shelf-open; } }
     changed shown => { shape(); }
-    changed count => { shape(); if count > cards { strip.content-x = min(0px, strip.width - strip.content-width); } cards = count; }
+    changed count => { shape(); if count > cards && !Theme.reduce-motion { push = 4px; } if count > cards { strip.content-x = min(0px, strip.width - strip.content-width); } cards = count; }
     property <int> cards;
     property <bool> open: FileDesk.shelf-open;
     changed open => { shape(); }
@@ -147,8 +200,7 @@ export component Drawer inherits Rectangle {
     wheel := TouchArea {
         y: 0px; width: parent.width; height: root.inside;
         scroll-event(event) => {
-            let step = abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : event.delta-y;
-            strip.content-x = clamp(strip.content-x + step, min(0px, strip.width - strip.content-width), 0px);
+            root.scroll(event.delta-x, event.delta-y);
             return accept;
         }
         Cavity { width: 100%; height: 100%; lit: root.over; }
@@ -165,7 +217,9 @@ export component Drawer inherits Rectangle {
             for item[index] in FileDesk.shelf-rows: Card {
                 x: index * 104px * scale + 4px; y: 8px * scale; width: 96px * scale; height: 84px * scale;
                 animate x { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
-                item: item; lit: root.over;
+                item: item; lit: root.over; index: index; count: root.count;
+                carry => { FileDesk.shelf-action(8, index); }
+                leave => { root.leave(); }
                 remove => { FileDesk.shelf-action(2, index); }
                 reveal => { FileDesk.shelf-action(6, index); }
             }
@@ -179,24 +233,59 @@ export component Drawer inherits Rectangle {
             background: Theme.dark ? @linear-gradient(270deg, #000000b0, #00000000) : @linear-gradient(270deg, #1a1a3030, #1a1a3000);
         }
     }
-    Rectangle {
-        y: root.inside; width: parent.width; height: root.front;
-        border-radius: 7px; border-width: 1px; border-color: root.over ? Theme.accent : Theme.line; background: Theme.chrome;
-        drop-shadow-blur: 8px; drop-shadow-offset-y: -1px; drop-shadow-color: Theme.shadow;
+    face := Rectangle {
+        property <bool> plain: Theme.high-contrast;
+        y: root.inside + push; width: parent.width; height: root.front;
+        border-radius: 8px; border-width: 1px; border-color: root.over ? Theme.accent : Theme.line; clip: true;
+        background: plain ? Theme.canvas : Theme.dark ? @linear-gradient(180deg, #33363f 0%, #262932 12%, #1d1f27 78%, #16181e 100%) : @linear-gradient(180deg, #ffffff 0%, #f4f4f9 14%, #e9e9f1 80%, #dcdce7 100%);
+        // Light falls on the upper edge.
+        if !plain: Rectangle { x: 6px; y: 1px; width: parent.width - 12px; height: 1px; background: Theme.dark ? #ffffff3c : #ffffff; }
+        if !plain: Rectangle { x: 7px; y: 6px; width: parent.width - 14px; height: parent.height - 12px; border-radius: 5px; border-width: 1px; border-color: Theme.dark ? #ffffff0f : #1a1a3012; }
         handle := TouchArea {
-            y: 0px; height: root.slim ? parent.height : 13px; mouse-cursor: pointer;
-            clicked => { FileDesk.shelf-open = false; }
-            Rectangle { y: root.slim ? (parent.height - 5px) / 2 : 5px; width: 52px; height: 5px; border-radius: 2.5px; background: handle.has-hover ? Theme.action-hover : Theme.accent; }
+            property <length> from-x;
+            property <length> from-y;
+            property <bool> carried;
+            mouse-cursor: count > 0 ? grab : pointer;
+            scroll-event(event) => { root.scroll(event.delta-x, event.delta-y); return accept; }
+            // The whole set comes along with the front.
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { from-x = self.mouse-x; from-y = self.mouse-y; carried = false; }
+                if event.kind == PointerEventKind.move && self.pressed && !carried && count > 0 && !FileDesk.dropping && (abs(self.mouse-x - from-x) > 6px || abs(self.mouse-y - from-y) > 6px) {
+                    carried = true; FileDesk.shelf-action(8, -1);
+                }
+            }
+            clicked => { if !carried && self.mouse-y < 17px && !root.slim { FileDesk.shelf-open = false; } }
+            // A pull set into the front.
+            Rectangle {
+                y: root.slim ? (parent.height - self.height) / 2 : 4px; width: 78px; height: 11px; border-radius: 5.5px;
+                background: plain ? transparent : Theme.dark ? @linear-gradient(180deg, #08090c, #2b2e37) : @linear-gradient(180deg, #b9b9c8, #f7f7fb);
+                Rectangle {
+                    y: 2px; width: parent.width - 8px; height: 6px; border-radius: 3px;
+                    background: plain ? Theme.accent : handle.has-hover ? Theme.action-hover : Theme.accent;
+                    Rectangle { x: 3px; y: 1px; width: parent.width - 6px; height: 1px; border-radius: 0.5px; background: plain ? transparent : #ffffff78; }
+                }
+            }
         }
         if !root.slim: HorizontalLayout {
-            x: 10px; y: 12px; width: parent.width - 16px; height: parent.height - 16px; spacing: 5px;
-            VerticalLayout { alignment: center; Glyph { commands: "M 2 3 H 14 V 13 H 2 Z M 2 8 H 14 M 6.4 5.5 H 9.6 M 6.4 10.5 H 9.6"; tint: Theme.accent; } }
-            Text { text: "Shelf"; color: Theme.ink; font-size: 13px * scale; font-weight: 600; vertical-alignment: center; }
+            x: 12px; y: 15px; width: parent.width - 20px; height: parent.height - 20px; spacing: 5px;
+            // The label in its holder.
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: max(20px * scale, tally.preferred-width + 10px); height: 18px * scale; border-radius: self.height / 2; background: Theme.accent;
-                    tally := Text { text: count; color: Theme.action-ink; font-size: 11px * scale; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                    height: 24px * scale; width: holder.preferred-width; border-radius: 4px; border-width: 1px;
+                    border-color: Theme.high-contrast ? Theme.line : Theme.dark ? #ffffff30 : #1a1a3030; background: Theme.surface;
+                    drop-shadow-blur: 3px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow;
+                    holder := HorizontalLayout {
+                        padding-left: 8px; padding-right: 5px; spacing: 6px;
+                        Text { text: "Shelf"; color: Theme.ink; font-size: 12.5px * scale; font-weight: 600; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: max(18px * scale, tally.preferred-width + 10px); height: 16px * scale; border-radius: self.height / 2; background: Theme.accent;
+                                tally := Text { text: count; color: Theme.action-ink; font-size: 10.5px * scale; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
                 }
             }
             Text { text: FileDesk.shelf-message; color: Theme.muted; font-size: 12px * scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-live-region: polite; }

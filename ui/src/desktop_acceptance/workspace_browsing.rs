@@ -180,7 +180,7 @@ pub(super) async fn verify(
         .to_string_lossy()
         .into_owned();
     on_ui(workspace, move |ui| {
-        ui.invoke_new_tab();
+        ui.invoke_duplicate_tab();
         ui.invoke_enter_address(missing.into());
         shortcut(&ui, "w");
     })

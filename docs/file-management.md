@@ -21,6 +21,8 @@ Rest on a folder during a drag to see what is inside, and go on from folder to f
 
 The **Shelf** rises from the bottom of the window when you start to drag files. Drop files from several folders there, open the folder where you want them, and choose **Copy here** or **Move here**. The files stay where they are until then. The **Shelf** button below the files opens and closes it, and taking a card off never deletes the file.
 
+Drag a card out of the drawer to put that item somewhere, or drag the front of the drawer to take everything along. The drag moves the items on the same drive, and <kbd>Ctrl</kbd> copies them. What was moved leaves the drawer by itself. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>B</kbd> adds the selected items; with nothing selected it goes to the first card, where the arrow keys walk through the cards, <kbd>Enter</kbd> shows an item in its folder, <kbd>Delete</kbd> takes it off, and <kbd>Esc</kbd> returns to the files. **Move here** leaves out items that are in the folder already.
+
 **New text file** in the menu of a folder makes an empty file and lets you type its name. **Open with…** shows the Windows list of apps for a file. Both also work for search results. **Open with…** is not offered for items inside archives, on phones or in the Recycle Bin.
 
 ## Properties

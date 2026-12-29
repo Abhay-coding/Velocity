@@ -339,7 +339,7 @@ async fn verify_slow_listing(
     }
     let release = Restore;
     on_ui(ui, move |ui| {
-        ui.invoke_new_tab();
+        ui.invoke_duplicate_tab();
         ui.invoke_enter_address(slow_path.into());
     })
     .await?;
@@ -350,7 +350,7 @@ async fn verify_slow_listing(
     let started = Instant::now();
     let project = project.to_owned();
     on_ui(ui, move |ui| {
-        ui.invoke_new_tab();
+        ui.invoke_duplicate_tab();
         ui.invoke_enter_address(project.into());
     })
     .await?;
@@ -407,7 +407,7 @@ async fn measure_tab_memory(ui: &Weak<WorkspaceWindow>, stage: &Path) -> Velocit
     tokio::time::sleep(Duration::from_millis(400)).await;
     let before = private_bytes();
     for _ in 0..8 {
-        on_ui(ui, |ui| ui.invoke_new_tab()).await?;
+        on_ui(ui, |ui| ui.invoke_duplicate_tab()).await?;
         wait(ui, "cached Projects tab for memory sample", |ui| {
             ui.get_items().row_count() == 800 && !ui.get_first().loading
         })

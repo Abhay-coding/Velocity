@@ -183,7 +183,7 @@ impl Tour<'_> {
         ensure(hint.is_empty() && work.join("Clients").is_dir(), "A folder was dropped into itself")?;
 
         // Resting on a tab opens it.
-        on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+        on_ui(self.ui, |ui| ui.invoke_duplicate_tab()).await?;
         self.go(work.join("Archive")).await?;
         let (first, now) = on_ui(self.ui, |ui| (ui.get_tabs().row_data(0).unwrap().id, ui.get_active_tab())).await?;
         ensure(first != now, "The second tab did not open")?;
@@ -551,7 +551,7 @@ impl Tour<'_> {
             }
         }
         self.go(drafts.clone()).await?;
-        on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+        on_ui(self.ui, |ui| ui.invoke_duplicate_tab()).await?;
         self.go(final_.clone()).await?;
         let tabs = |ui: SearchBar| ui.get_tabs().iter().map(|tab| if tab.pair.is_empty() { tab.name.to_string() } else { tab.pair.to_string() }).collect::<Vec<_>>();
         let first = on_ui(self.ui, |ui| ui.get_tabs().iter().find(|tab| tab.name == "Drafts").unwrap().id).await?;
@@ -1192,7 +1192,7 @@ impl Tour<'_> {
             ui_wait(self.ui, "the pictures", |ui| ui.get_first().rows.row_count() == 40).await.map_err(|error| failure(&format!("Round {round}: {error}")))?;
             self.pick("Picture 3.png").await?;
             on_ui(self.ui, |ui| {
-                ui.invoke_new_tab();
+                ui.invoke_duplicate_tab();
                 ui.global::<SettingsDesk>().invoke_show();
             })
             .await?;
@@ -1956,7 +1956,7 @@ impl Tour<'_> {
         for name in ["Photos", "Studio", "Library"] {
             let folder = self.root.join(name);
             std::fs::create_dir_all(&folder)?;
-            on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+            on_ui(self.ui, |ui| ui.invoke_duplicate_tab()).await?;
             self.go(folder).await?;
         }
         on_ui(self.ui, |ui| ui.invoke_toggle_split()).await?;

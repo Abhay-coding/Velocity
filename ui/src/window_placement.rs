@@ -90,6 +90,23 @@ pub fn position(window: &slint::Window, foreground: usize, preference: SearchPla
     }
 }
 
+/// Moves a window so that this point of the screen lies on its upper left part.
+pub fn beside(window: &slint::Window, x: i32, y: i32) {
+    let Some(hwnd) = window_handle(window) else { return };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut bounds = RECT::default();
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(hwnd, &mut bounds) == 0 {
+            return;
+        }
+        let (dx, dy) = (x - 120 - bounds.left, y - 24 - bounds.top);
+        let moved = RECT { left: bounds.left + dx, right: bounds.right + dx, top: bounds.top + dy, bottom: bounds.bottom + dy };
+        let (x, y, width, height) = fit(moved, info.rcWork, false);
+        SetWindowPos(hwnd, null_mut(), x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+}
+
 fn active_monitor(foreground: HWND, search: HWND) -> HMONITOR {
     unsafe {
         let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL);

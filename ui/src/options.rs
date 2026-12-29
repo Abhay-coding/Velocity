@@ -60,6 +60,7 @@ struct Saved {
     recycle_shot: bool,
     style: style::Style,
     sidebar: Sidebar,
+    home: Home,
     /// A place in the list of text sizes.
     text_size: usize,
     /// Two fingers sideways on the touchpad go back and forward.
@@ -75,7 +76,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
     }
 }
 
@@ -113,11 +114,39 @@ struct Sidebar {
     dividers: bool,
     dock_devices: bool,
     icons_only: bool,
+    tabs: bool,
 }
 
 impl Default for Sidebar {
     fn default() -> Self {
-        Self { density: 1, tags: true, dividers: true, dock_devices: false, icons_only: false }
+        Self { density: 1, tags: true, dividers: true, dock_devices: false, icons_only: false, tabs: false }
+    }
+}
+
+/// The page that new tabs show.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct Home {
+    pub(crate) in_new_tabs: bool,
+    /// Blocks by their names, first to last. Unknown names do no harm.
+    pub(crate) order: Vec<String>,
+    pub(crate) hidden: Vec<String>,
+    pub(crate) pins: Vec<PathBuf>,
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self { in_new_tabs: true, order: Vec::new(), hidden: Vec::new(), pins: Vec::new() }
+    }
+}
+
+pub(crate) fn home() -> Home {
+    desk().map(|desk| desk.saved.borrow().home.clone()).unwrap_or_default()
+}
+
+pub(crate) fn change_home(change: impl FnOnce(&mut Home)) {
+    if let Some(desk) = desk() {
+        desk.change(|saved| change(&mut saved.home));
     }
 }
 
@@ -162,6 +191,7 @@ impl Desk {
             theme.set_sidebar_dividers(saved.sidebar.dividers);
             theme.set_dock_devices(saved.sidebar.dock_devices);
             theme.set_sidebar_icons_only(saved.sidebar.icons_only);
+            theme.set_sidebar_tabs(saved.sidebar.tabs);
             theme.set_windows_accent(saved.windows_accent);
             theme.set_animations(saved.animations);
             theme.set_hover_folder_peeks(saved.hover_folder_peeks);
@@ -186,6 +216,8 @@ impl Desk {
             sheet.set_sidebar_dividers(saved.sidebar.dividers);
             sheet.set_dock_devices(saved.sidebar.dock_devices);
             sheet.set_sidebar_icons_only(saved.sidebar.icons_only);
+            sheet.set_sidebar_tabs(saved.sidebar.tabs);
+            sheet.set_home_tabs(saved.home.in_new_tabs);
             // Who already uses Velocity gets a line on Home and no window.
             ui.global::<TourDesk>().set_offered(saved.welcomed && !saved.toured);
             if let Some(problem) = problem {
@@ -238,6 +270,7 @@ pub(crate) fn mirror(source: &Theme, target: &Theme) {
     target.set_sidebar_dividers(source.get_sidebar_dividers());
     target.set_dock_devices(source.get_dock_devices());
     target.set_sidebar_icons_only(source.get_sidebar_icons_only());
+    target.set_sidebar_tabs(source.get_sidebar_tabs());
     target.set_high_contrast(source.get_high_contrast());
     target.set_windows_reduce_motion(source.get_windows_reduce_motion());
     target.set_animations(source.get_animations());
@@ -374,6 +407,8 @@ pub(crate) fn wire(ui: &SearchBar) {
             "sidebar-tags" => saved.sidebar.tags = on,
             "sidebar-dividers" => saved.sidebar.dividers = on,
             "dock-devices" => saved.sidebar.dock_devices = on,
+            "home-tabs" => saved.home.in_new_tabs = on,
+            "sidebar-tabs" => saved.sidebar.tabs = on,
             "sidebar-icons-only" => saved.sidebar.icons_only = on,
             "swipe" => saved.swipe = on,
             "ask-delete" => saved.ask_before_deleting = on,

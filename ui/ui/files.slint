@@ -30,6 +30,11 @@ export global FileDesk {
     in property <string> shelf-revision;
     in property <string> shelf-message;
     callback shelf-action(int, int);
+    // Counts requests to put the keyboard on a card.
+    in-out property <int> shelf-focus;
+    in-out property <int> shelf-focus-at;
+    // How much room the drawer takes right now.
+    in-out property <length> shelf-height;
     in property <bool> job-running;
     in property <[TransferRow]> transfers;
     in property <int> transfers-active;
@@ -219,10 +224,12 @@ export component TransferPanel inherits Rectangle {
 // Lets a tab or a place receive dragged files.
 export component DropSpot inherits TouchArea {
     in property <int> kind;
+    in property <int> slot;
     in property <int> index;
-    pointer-event(event) => { if event.kind == PointerEventKind.move { FileDesk.drop-at(kind, 0, index); } }
+    pointer-event(event) => { if event.kind == PointerEventKind.move { FileDesk.drop-at(kind, slot, index); } }
     Rectangle {
-        visible: FileDesk.drop-ok && FileDesk.drop-kind == kind && FileDesk.drop-index == index;
+        // A tab of a pane only opens. Its folder is not on the screen, so nothing is dropped into it.
+        visible: (FileDesk.drop-ok || kind == 6) && FileDesk.drop-kind == kind && FileDesk.drop-slot == slot && FileDesk.drop-index == index;
         border-radius: 7px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
     }
 }

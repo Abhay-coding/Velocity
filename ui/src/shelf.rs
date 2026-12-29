@@ -35,6 +35,11 @@ impl Reference {
         })
     }
 
+    /// A real file or folder, and not a part of an archive.
+    pub(crate) fn file(self) -> Option<PathBuf> {
+        self.member.is_none().then_some(self.path)
+    }
+
     fn title(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         match &self.member {
@@ -95,6 +100,52 @@ pub(crate) fn refresh() {
     }
 }
 
+pub(crate) fn is_empty() -> bool {
+    SHELF.with_borrow(|slot| slot.as_ref().is_none_or(|(_, shelf)| shelf.store.lock().unwrap().items.entries.is_empty()))
+}
+
+/// Everything in the hand lies on the Shelf already.
+pub(crate) fn holds(paths: &[PathBuf]) -> bool {
+    SHELF.with_borrow(|slot| {
+        slot.as_ref().is_some_and(|(_, shelf)| {
+            let store = shelf.store.lock().unwrap();
+            paths.iter().all(|path| store.items.entries.iter().any(|entry| entry.member.is_none() && entry.path == *path))
+        })
+    })
+}
+
+/// The picture on the card of this file.
+pub(crate) fn picture_of(path: &Path) -> Option<Image> {
+    let (ui, _) = shelf_window()?;
+    let location = path.display().to_string();
+    ui.get_rows().iter().find(|row| row.location == location.as_str()).map(|row| row.picture)
+}
+
+/// Lets go of files that a move took to another folder, also when they were dragged there.
+pub(crate) fn moved_away(sources: Vec<PathBuf>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some((ui, shelf)) = shelf_window() else { return };
+        let mut store = shelf.store.lock().unwrap();
+        let gone = |entry: &Reference| gone(&entry.path, &sources);
+        if !store.items.entries.iter().any(gone) {
+            return;
+        }
+        let result = store.change(|items| items.entries.retain(|entry| !gone(entry)));
+        let emptied = store.items.entries.is_empty();
+        drop(store);
+        match result {
+            Err(error) => announce(&error.to_string()),
+            Ok(()) if emptied => return shelf.empty_out(&ui),
+            Ok(()) => {}
+        }
+        shelf.refresh(&ui);
+    });
+}
+
+fn gone(path: &Path, sources: &[PathBuf]) -> bool {
+    sources.iter().any(|source| path.starts_with(source)) && path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn shelf_window() -> Option<(ShelfWindow, Shelf)> {
     SHELF.with_borrow(|slot| slot.as_ref().map(|(ui, shelf)| (ui.clone_strong(), shelf.clone())))
 }
@@ -151,6 +202,8 @@ pub(crate) struct Review {
     pub sources: file_jobs::Reviewed,
     pub destination: Identity,
     pub unavailable: usize,
+    /// Items that are in the destination already, so nothing happens to them.
+    pub settled: usize,
 }
 
 pub(crate) fn review(
@@ -165,7 +218,17 @@ pub(crate) fn review(
     let mut checked = file_jobs::Reviewed::new();
     let mut paths = Vec::new();
     let mut unavailable = Vec::new();
+    let mut settled = 0;
+    // A folder takes along what is inside it.
+    let folders: Vec<PathBuf> = if moving {
+        entries.iter().filter(|entry| entry.member.is_none() && entry.online() && entry.path.is_dir()).map(|entry| entry.path.clone()).collect()
+    } else {
+        Vec::new()
+    };
     for entry in entries {
+        if folders.iter().any(|folder| entry.path != *folder && entry.path.starts_with(folder)) {
+            continue;
+        }
         let valid = entry.identity.and_then(|expected| {
             let actual = file_jobs::file_identity(&entry.path).ok()?;
             (entry.member.is_none() && expected.same_object(actual)).then_some(actual)
@@ -183,10 +246,10 @@ pub(crate) fn review(
             !destination.starts_with(&source),
             "A folder cannot be transferred into itself"
         );
-        anyhow::ensure!(
-            !moving || source.parent() != Some(destination.as_path()),
-            "One or more items are already in this folder"
-        );
+        if moving && source.parent() == Some(destination.as_path()) {
+            settled += 1;
+            continue;
+        }
         anyhow::ensure!(
             !paths
                 .iter()
@@ -197,6 +260,7 @@ pub(crate) fn review(
         checked.insert(entry.path, identity);
     }
     if checked.is_empty() {
+        anyhow::ensure!(settled == 0, "Everything on the Shelf is in this folder already");
         if let Some(first) = unavailable.first() {
             anyhow::bail!("None of these Shelf references can be transferred. Check {first}");
         }
@@ -206,6 +270,7 @@ pub(crate) fn review(
         sources: checked,
         destination: target,
         unavailable: unavailable.len(),
+        settled,
     })
 }
 
@@ -580,5 +645,32 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         assert!(review(vec![reference(source.clone())], &nested, false).is_err());
         assert!(review(vec![reference(source), reference(nested)], &outside, false).is_err());
+    }
+
+    #[test]
+    fn a_move_leaves_out_what_is_there_already_or_inside_a_moved_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let (folder, there) = (root.path().join("album"), root.path().join("there"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir(&there).unwrap();
+        let (inside, settled) = (folder.join("cover.png"), there.join("done.png"));
+        fs::write(&inside, "x").unwrap();
+        fs::write(&settled, "x").unwrap();
+        let entries = [&folder, &inside, &settled].map(|path| reference(path.clone())).to_vec();
+        let checked = review(entries, &there, true).unwrap();
+        assert_eq!((checked.sources.len(), checked.settled), (1, 1));
+        assert!(checked.sources.contains_key(&folder));
+        let error = review(vec![reference(settled)], &there, true).err().unwrap();
+        assert!(error.to_string().contains("already"), "{error}");
+    }
+
+    #[test]
+    fn only_files_that_really_left_come_off_the_shelf() {
+        let root = tempfile::tempdir().unwrap();
+        let (stays, left) = (root.path().join("stays.txt"), root.path().join("left"));
+        fs::write(&stays, "x").unwrap();
+        assert!(!gone(&stays, &[stays.clone()]));
+        assert!(gone(&left.join("inner.txt"), &[left.clone()]));
+        assert!(!gone(&left, &[stays]));
     }
 }

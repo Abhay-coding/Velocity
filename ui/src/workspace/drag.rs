@@ -109,7 +109,7 @@ struct Over {
     paths: Vec<PathBuf>,
     own: bool,
     origin: Option<Origin>,
-    tab: Option<(i32, Instant)>,
+    tab: Option<((i32, i32), Instant)>,
     /// The files may disappear right after the drop.
     temporary: bool,
     cascade: Arc<Mutex<Cascade>>,
@@ -250,6 +250,8 @@ impl Target_Impl {
             Hit::Blocked => { desk.set_drop_kind(0); None }
             Hit::Folder(folder, identity) => { desk.set_drop_kind(0); Some(Spot::Cascade(folder, identity)) }
         };
+        // What is dragged out of the drawer can go back, but not twice.
+        let spot = spot.filter(|spot| !matches!(spot, Spot::Shelf) || !crate::shelf::holds(&over.paths));
         let effect = spot.as_ref().map_or(DROPEFFECT_NONE, |spot| {
             match (&over.origin, spot) {
                 (Some(_), Spot::Folder(_)) => DROPEFFECT_COPY,
@@ -469,7 +471,7 @@ impl Browser {
         }
         paths.iter().take(3).map(|path| {
             pane.entries.iter().position(|entry| entry.path == *path)
-                .and_then(|row| shown.thumbnails.row_data(row)).unwrap_or_default()
+                .and_then(|row| shown.thumbnails.row_data(row)).or_else(|| crate::shelf::picture_of(path)).unwrap_or_default()
         }).collect()
     }
 
@@ -493,21 +495,28 @@ impl Browser {
     }
 
     /// Moves Slint's pointer, so whatever lies below reports itself.
-    fn drag_over(&self, ui: &WorkspaceWindow, position: LogicalPosition, waiting: &mut Option<(i32, Instant)>) {
+    fn drag_over(&self, ui: &WorkspaceWindow, position: LogicalPosition, waiting: &mut Option<((i32, i32), Instant)>) {
         let desk = ui.global::<FileDesk>();
         desk.set_drop_kind(0);
         desk.set_drop_y(position.y);
         let _ = ui.window().dispatch_event_with_result(WindowEvent::PointerMoved { position });
-        if desk.get_drop_kind() != 3 {
-            *waiting = None;
-            return;
-        }
+        let slot = match desk.get_drop_kind() {
+            3 => -1,
+            6 => desk.get_drop_slot(),
+            _ => {
+                *waiting = None;
+                return;
+            }
+        };
         // Resting on a tab opens it, so files can go into one of its folders.
-        let tab = desk.get_drop_index();
+        let tab = (slot, desk.get_drop_index());
         match waiting {
             Some((id, since)) if *id == tab => {
-                if since.elapsed() > OPEN_TAB_AFTER && ui.get_active_tab() != tab {
-                    ui.invoke_activate_tab(tab);
+                if since.elapsed() <= OPEN_TAB_AFTER {
+                } else if slot < 0 {
+                    if ui.get_active_tab() != tab.1 { ui.invoke_activate_tab(tab.1); }
+                } else if super::pane_model(ui, slot as usize).tab != tab.1 {
+                    ui.global::<crate::TabDesk>().invoke_pane_action(slot, tab.1, 0);
                 }
             }
             _ => *waiting = Some((tab, Instant::now())),

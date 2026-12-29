@@ -60,8 +60,14 @@ export component CascadePopup inherits Rectangle {
         x: 13px; y: 4px; height: 26px; width: parent.width - 26px; text: panel.status; visible: due;
         color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
     }
+    // A paged list keeps its height, so the page is not lost from under the pointer. The words fill what the rows leave.
+    if panel.page != "": Rectangle {
+        x: 10px; y: 5px + panel.rows.length * 26px; width: parent.width - 20px; height: 1px; background: Theme.divider;
+        animate y { duration: pace * 120; easing: ease-out; }
+    }
     if panel.page != "": Text {
-        y: parent.height - 27px; height: 25px; width: parent.width; text: panel.page;
+        y: 5px + panel.rows.length * 26px; height: max(20px, parent.height - self.y - 2px); width: parent.width; text: panel.page;
+        animate y { duration: pace * 120; easing: ease-out; }
         color: Theme.high-contrast ? (panel.target ? Theme.selection-ink : Theme.ink) : Theme.accent; font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
     }
 }

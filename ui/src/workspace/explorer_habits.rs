@@ -1559,15 +1559,22 @@ impl Platform for Apart {
     }
 }
 
+/// Slint gives the event loop to one test of a process, so each of these gets a process of its own.
+fn alone(test: &str) -> bool {
+    const ALONE: &str = "VELOCITY_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let name = format!("workspace::explorer_habits::{test}");
+    let run = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env(ALONE, "1").output().unwrap();
+    let told = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&run.stderr));
+    true
+}
+
 #[test]
 fn the_drawer_and_the_folder_lists_follow_a_drag() {
-    // Slint gives the event loop to one test of a process, so this one gets a process of its own.
-    const ALONE: &str = "VELOCITY_TEST_DRAWER_ALONE";
-    if std::env::var_os(ALONE).is_none() {
-        let name = "workspace::explorer_habits::the_drawer_and_the_folder_lists_follow_a_drag";
-        let run = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).env(ALONE, "1").output().unwrap();
-        let told = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&run.stderr));
+    if alone("the_drawer_and_the_folder_lists_follow_a_drag") {
         return;
     }
     use super::cascade::{Cascade, Hit};
@@ -1827,4 +1834,187 @@ fn the_drawer_and_the_folder_lists_follow_a_drag() {
     click(716., 679.);
     assert!(!files.get_shelf_open());
     assert_eq!(rows().row_count(), 12);
+}
+
+#[test]
+fn a_tab_is_dragged_to_a_place_a_pane_and_back() {
+    if alone("a_tab_is_dragged_to_a_place_a_pane_and_back") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let folders = ["Portraits", "Vinyl", "Holidays"].map(|name| root.path().join(name));
+    for folder in &folders {
+        fs::create_dir_all(folder.join("Inside")).unwrap();
+        fs::write(folder.join("notes.txt"), "x").unwrap();
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let tasks = Arc::default();
+    let headless = Headless { window: window.clone(), started: Instant::now(), tasks: Arc::clone(&tasks) };
+    slint::platform::set_platform(Box::new(Apart(headless, Default::default(), Default::default()))).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ui = WorkspaceWindow::new().unwrap();
+    let native = Arc::new(velocity_native::FolderProvider::new(vec![], &[]).unwrap());
+    let browser = Browser::new(&ui, runtime.handle().clone(), native, None, Commands::new(None), (false, 4));
+    browser.wire_commands(&ui);
+    window.set_size(PhysicalSize::new(1200, 760));
+    ui.show().unwrap();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for folder in &folders {
+        assert!(browser.open_tab(&ui, folder.clone(), true));
+    }
+    ui.invoke_begin_browsing();
+    let desk = Desk { ui, window, tasks };
+    desk.open(&folders[2]);
+    let rest = |time: u64| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(time) {
+            std::thread::sleep(Duration::from_millis(5));
+            desk.turn();
+        }
+    };
+    rest(300);
+    let ui = &desk.ui;
+    let tabs = || ui.get_tabs().iter().map(|tab| if tab.pair.is_empty() { tab.name } else { tab.pair }.to_string()).collect::<Vec<_>>();
+    let strip = |slot: i32| {
+        let shown = super::pane_model(ui, slot as usize);
+        shown.tabs.iter().map(|tab| tab.name.to_string()).collect::<Vec<_>>()
+    };
+    let start = tabs().len() - 3;
+    assert_eq!(tabs()[start..], ["Portraits", "Vinyl", "Holidays"]);
+    picture(&desk, "20-tabs-on-top");
+    let drag = ui.global::<crate::TabDesk>();
+    let button = PointerEventButton::Left;
+    let to = |x: f32, y: f32| {
+        desk.window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
+        desk.turn();
+    };
+    let down = |x: f32, y: f32| {
+        to(x, y);
+        desk.window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(x, y), button });
+        desk.turn();
+        to(x + 5., y + 3.);
+        to(x + 12., y + 3.);
+        assert!(drag.get_dragging(), "The drag starts at {x} {y}");
+    };
+    let up = |x: f32, y: f32| {
+        to(x, y);
+        desk.window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(x, y), button });
+        desk.turn();
+        rest(250);
+        assert!(!drag.get_dragging());
+    };
+    // The middle of a tab, found by the gaps on both of its sides.
+    let middle = |slot: i32, index: i32| {
+        let gap = |x: f32, y: f32| if slot < 0 { ui.invoke_top_spot(x, y) } else { ui.invoke_pane_spot(slot, x, y) };
+        let rows = (0..700).map(|y| y as f32).filter(|&y| (0..60).any(|x| gap(x as f32 * 20., y) >= 0)).collect::<Vec<_>>();
+        let y = rows[rows.len() / 2];
+        let edge = |to: i32| (0..1200).map(|x| x as f32).find(|&x| gap(x, y) >= to).unwrap();
+        // The gap changes at the middle of each tab.
+        ((edge(index + 1)), y)
+    };
+    let first = start as i32;
+
+    // Along the strip.
+    let (x, y) = middle(-1, first + 2);
+    let (left, _) = middle(-1, first);
+    down(x, y);
+    to(left - 20., y);
+    assert_eq!((drag.get_strip(), drag.get_gap()), (-1, first));
+    picture(&desk, "21-along-the-strip");
+    up(left - 20., y);
+    assert_eq!(tabs()[start..], ["Holidays", "Portraits", "Vinyl"]);
+
+    // Escape puts it back.
+    let (x, y) = middle(-1, first + 1);
+    down(x, y);
+    to(left - 20., y);
+    desk.press(&[], Key::Escape);
+    assert!(!drag.get_dragging());
+    desk.window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(left - 20., y), button });
+    rest(50);
+    assert_eq!(tabs()[start..], ["Holidays", "Portraits", "Vinyl"]);
+
+    // Onto the right half of the files: guides and a preview, then two panes.
+    ui.invoke_activate_tab(ui.get_tabs().row_data(start).unwrap().id);
+    rest(100);
+    let place = |x: f32, y: f32| (ui.get_panes_x() + ui.get_pane_content_width() * x, ui.get_panes_y() + ui.get_pane_content_height() * y);
+    let (x, y) = middle(-1, first + 1);
+    down(x, y);
+    let (cx, cy) = place(0.5, 0.5);
+    to(cx + 44., cy);
+    assert_eq!((drag.get_guide(), drag.get_aimed(), drag.get_lit()), (0, true, 2));
+    assert!((drag.get_goal().x - 0.5).abs() < 0.01 && drag.get_label().starts_with("Move"));
+    rest(200);
+    picture(&desk, "22-guides");
+    up(cx + 44., cy);
+    assert_eq!((ui.get_pane_count(), tabs().len()), (2, start + 2));
+    assert_eq!((strip(0), strip(1)), (vec!["Holidays".to_string()], vec!["Portraits".to_string()]));
+    picture(&desk, "23-two-panes");
+
+    // Copied below the second pane, then a tab of its own in the strip of the first.
+    let (x, y) = middle(1, 0);
+    down(x, y);
+    desk.window.dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    let (cx, cy) = place(0.75, 0.5);
+    to(cx, cy + 44.);
+    assert!(drag.get_copy() && drag.get_label().starts_with("Copy"), "{}", drag.get_label());
+    rest(150);
+    picture(&desk, "24-copy-below");
+    up(cx, cy + 44.);
+    desk.window.dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert_eq!(ui.get_pane_count(), 3);
+    let (x, y) = middle(2, 0);
+    let (sx, sy) = middle(0, 0);
+    down(x, y);
+    to(sx + 30., sy);
+    assert_eq!((drag.get_strip(), drag.get_gap()), (0, 1));
+    up(sx + 30., sy);
+    assert_eq!((ui.get_pane_count(), strip(0)), (2, vec!["Holidays".to_string(), "Portraits".to_string()]));
+    picture(&desk, "25-tabs-in-a-pane");
+
+    // A pane's tab goes back up to the window's tabs.
+    let (x, y) = middle(0, 1);
+    down(x, y);
+    let (left, top) = middle(-1, first);
+    up(left - 20., top);
+    assert_eq!((tabs().len(), strip(0).len()), (start + 3, 1));
+
+    // The same without a mouse.
+    let active = || ui.get_active_tab();
+    let id = |at: usize| ui.get_tabs().row_data(at).unwrap().id;
+    desk.press(&[Key::Control], "1");
+    assert_eq!(active(), id(0));
+    desk.press(&[Key::Control], "9");
+    assert_eq!(active(), id(tabs().len() - 1));
+    let moved = active();
+    desk.press(&[Key::Control, Key::Shift], Key::PageUp);
+    assert_eq!(id(tabs().len() - 2), moved);
+    let panes = ui.get_pane_count();
+    desk.press(&[Key::Alt, Key::Shift], Key::RightArrow);
+    assert_eq!(ui.get_pane_count(), panes + 1);
+    desk.press(&[Key::Alt, Key::Shift], "W");
+    assert_eq!(ui.get_pane_count(), panes);
+    ui.global::<crate::Theme>().set_dark(false);
+    rest(150);
+    picture(&desk, "26-light");
+    ui.global::<crate::Theme>().set_dark(true);
+
+    // A new tab shows the overview, and a folder opens from it.
+    ui.invoke_new_tab();
+    let page = ui.global::<crate::HomeDesk>();
+    desk.until("the overview", |ui| ui.get_first().home && page.get_blocks().row_count() > 0);
+    assert_eq!(tabs().last().unwrap(), "Overview");
+    assert!(page.get_blocks().iter().any(|block| block.id == "folders" && block.items.iter().any(|item| item.name == "Vinyl")));
+    rest(150);
+    assert_eq!(ui.global::<crate::Hint>().get_text(), "", "No hint stays behind");
+    picture(&desk, "28-overview");
+    page.invoke_open(0, "folders".into(), folders[1].display().to_string().into(), false);
+    desk.until("the folder from the overview", |ui| !ui.get_first().home && !ui.get_first().loading && desk.names().len() == 2);
+    ui.invoke_go_back();
+    desk.until("the overview again", |ui| ui.get_first().home);
+    page.invoke_search(0, folders[0].display().to_string().into());
+    desk.until("the typed folder", |ui| ui.get_first().location.ends_with("Portraits"));
+    ui.global::<crate::Theme>().set_sidebar_tabs(true);
+    rest(150);
+    picture(&desk, "27-tabs-in-the-sidebar");
 }

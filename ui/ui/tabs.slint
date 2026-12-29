@@ -1,0 +1,256 @@
+import { Button, Glyph, Hint, Theme } from "theme.slint";
+import { DropSpot, FileDesk } from "files.slint";
+import { FileIcon } from "file-menu.slint";
+import { PlaceArt } from "home.slint";
+
+// One tab of a pane. The id stays the same wherever it goes.
+export struct PaneTab { id: int, name: string, address: string }
+// Parts of the room for the panes, from 0 to 1.
+export struct PaneArea { x: float, y: float, width: float, height: float }
+export struct PaneLine { upright: bool, at: float, from: float, to: float }
+
+// Tabs on their way to another place, and where the panes are.
+export global TabDesk {
+    in property <[PaneArea]> areas;
+    in property <[PaneLine]> lines;
+    in-out property <bool> dragging;
+    in-out property <int> held: -1;
+    in-out property <string> title;
+    in-out property <string> label;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> copy;
+    // The room that the tab would get.
+    in-out property <bool> aimed;
+    in-out property <PaneArea> goal;
+    // The pane below the pointer, and which of its buttons is meant: middle, left, right, top, bottom.
+    in-out property <int> guide: -1;
+    in-out property <PaneArea> guide-area;
+    in-out property <bool> guide-middle;
+    in-out property <bool> guide-sides;
+    in-out property <int> lit: -1;
+    in-out property <int> rim: -1;
+    // The strip and the gap where it would stand. -1 is the strip of the window, -2 is none.
+    in-out property <int> strip: -2;
+    in-out property <int> gap;
+    // -1 is a tab of the window with its id, and any other number a pane with the place of its tab.
+    callback begin(int, int, int, string);
+    callback moved(length, length, bool);
+    callback finish(bool);
+    callback cancel();
+    // 0 shows, 1 closes, 2 opens a new one, 3 closes the pane, 4 copies, 5 moves to the window, 6 to its own window.
+    callback pane-action(int, int, int);
+    // 0 closes the others, 1 those on the right.
+    callback tab-action(int, int);
+    callback slide(int, float, bool);
+    in-out property <bool> menu;
+    in-out property <int> menu-slot;
+    in-out property <int> menu-index;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+}
+
+// A tab that can be pressed, closed and dragged.
+export component TabChip inherits Rectangle {
+    in property <string> name;
+    in property <string> address;
+    in property <bool> split;
+    in property <bool> active;
+    // Its pane is the one in use.
+    in property <bool> lead: true;
+    in property <int> slot: -1;
+    in property <int> id;
+    in property <int> index;
+    callback show();
+    callback close();
+    callback menu(length, length);
+    property <bool> carried: TabDesk.dragging && TabDesk.held == id && touch.pressed;
+    property <bool> warm: touch.has-hover || cross.has-hover;
+    property <bool> roomy: self.width >= 78px * Theme.text-scale;
+    border-top-left-radius: 8px; border-top-right-radius: 8px; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px;
+    background: active ? (Theme.high-contrast ? Theme.selection : Theme.surface) : warm ? Theme.hover : transparent;
+    border-width: 1px; border-color: keys.has-focus ? Theme.accent : active || Theme.high-contrast ? Theme.line : transparent;
+    opacity: carried ? 0.45 : 1;
+    animate background, opacity { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 110ms; }
+    accessible-role: tab; accessible-label: address; accessible-item-selected: active;
+    accessible-item-index: index;
+    accessible-action-default => { show(); }
+    forward-focus: keys;
+
+    if active && !Theme.high-contrast: Rectangle {
+        x: 9px; y: parent.height - self.height; width: parent.width - 18px; height: 2px; border-radius: 1px;
+        background: lead ? Theme.accent : Theme.line;
+    }
+    keys := FocusScope {
+        focus-on-click: false; width: 0px; height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { show(); return accept; }
+            if event.text == Key.Delete { close(); return accept; }
+            if event.text == Key.Menu { menu(root.absolute-position.x, root.absolute-position.y + root.height); return accept; }
+            return reject;
+        }
+    }
+    if !Theme.high-contrast && !split: Image {
+        x: 9px; y: (parent.height - self.height) / 2; width: 17px; height: 17px; source: PlaceArt.of(address == "Overview" ? "desktop" : address == "This PC" ? "computer" : address == "shell:RecycleBinFolder" ? "trash" : "pin");
+    }
+    if Theme.high-contrast || split: Glyph {
+        x: 9px; y: (parent.height - self.height) / 2;
+        commands: split ? FileIcon.path("split") : "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; tint: active ? Theme.ink : Theme.icon;
+    }
+    Text {
+        x: 31px; width: max(0px, parent.width - self.x - (roomy ? 27px : 6px)); height: parent.height;
+        text: name; color: active && Theme.high-contrast ? Theme.selection-ink : active ? Theme.ink : Theme.muted; font-size: 12px * Theme.text-scale; font-weight: active ? 600 : 500;
+        vertical-alignment: center; overflow: elide; accessible-role: none;
+    }
+    touch := TouchArea {
+        property <length> from-x;
+        property <length> from-y;
+        property <bool> moving;
+        property <bool> down;
+        // The tab moves along while its strip scrolls, so places are measured from the window.
+        property <length> at-x: self.absolute-position.x + self.mouse-x;
+        property <length> at-y: self.absolute-position.y + self.mouse-y;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                from-x = at-x; from-y = at-y; moving = false; down = true; Hint.text = "";
+            } else if event.kind == PointerEventKind.move && down {
+                if !moving && (abs(at-x - from-x) > 7px || abs(at-y - from-y) > 7px) {
+                    moving = true;
+                    TabDesk.begin(slot, id, index, name);
+                }
+                if moving && TabDesk.dragging { TabDesk.moved(at-x, at-y, event.modifiers.control); }
+            } else if event.kind == PointerEventKind.up {
+                if event.button == PointerEventButton.left && down {
+                    down = false;
+                    if moving { if TabDesk.dragging { TabDesk.finish(event.modifiers.control); } }
+                    else if self.has-hover { show(); }
+                    moving = false;
+                }
+                if event.button == PointerEventButton.middle && self.has-hover { close(); }
+                if event.button == PointerEventButton.right && self.has-hover { menu(at-x, at-y); }
+            } else if event.kind == PointerEventKind.cancel && down {
+                down = false;
+                if moving { moving = false; TabDesk.cancel(); }
+            }
+        }
+        changed has-hover => {
+            if self.has-hover && !TabDesk.dragging {
+                Hint.x = root.absolute-position.x; Hint.y = root.absolute-position.y; Hint.width = root.width; Hint.height = root.height;
+                Hint.key = ""; Hint.text = address;
+            } else if Hint.text == address { Hint.text = ""; }
+        }
+    }
+    if roomy: Rectangle {
+        x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; border-radius: 6px;
+        background: cross.has-hover ? Theme.pressed : transparent; opacity: active || warm ? 1 : 0;
+        accessible-role: button; accessible-label: "Close " + name; accessible-action-default => { close(); }
+        Glyph { x: 4px; y: 4px; width: 12px; height: 12px; commands: FileIcon.path("close"); tint: cross.has-hover ? Theme.ink : Theme.muted; }
+    }
+    cross := TouchArea {
+        x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; width: roomy ? 20px : 0px; height: 20px;
+        clicked => { close(); }
+    }
+    // Resting on a tab with files opens it.
+    if FileDesk.dropping: DropSpot { kind: slot < 0 ? 3 : 6; slot: max(0, root.slot); index: slot < 0 ? id : root.index; }
+}
+
+// The place between two tabs where the dragged one would stand.
+export component TabGap inherits Rectangle {
+    width: 3px; border-radius: 1.5px; background: Theme.accent;
+    animate x { duration: Theme.reduce-motion ? 0ms : 90ms; easing: ease-out; }
+}
+
+component GuideButton inherits Rectangle {
+    in property <int> side;
+    property <bool> lit: TabDesk.lit == side;
+    width: 38px; height: 38px; border-radius: 9px;
+    background: lit ? Theme.accent : Theme.chrome; border-width: 1px; border-color: lit ? Theme.accent : Theme.line;
+    drop-shadow-blur: 9px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
+    animate background { duration: Theme.reduce-motion ? 0ms : 90ms; }
+    property <color> ink: lit ? Theme.action-ink : Theme.ink;
+    Rectangle {
+        width: 20px; height: 18px; border-radius: 3px; border-width: 1.5px; border-color: ink; clip: true;
+        Rectangle {
+            x: side == 2 ? 10px : 0px; y: side == 4 ? 9px : 0px;
+            width: side == 1 || side == 2 ? 10px : 20px; height: side == 3 || side == 4 ? 9px : 18px;
+            background: ink.with-alpha(side == 0 ? 0.35 : 0.85);
+        }
+    }
+}
+
+// Shows where a dragged tab would go. It lies on the panes and lets the pointer through.
+export component DockGuides inherits Rectangle {
+    in property <length> between: 9px;
+    property <length> wide: self.width + between;
+    property <length> high: self.height + between;
+    Rectangle {
+        x: TabDesk.goal.x * wide; y: TabDesk.goal.y * high;
+        width: max(0px, TabDesk.goal.width * wide - between); height: max(0px, TabDesk.goal.height * high - between);
+        border-radius: 12px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(Theme.high-contrast ? 0 : 0.17);
+        opacity: TabDesk.aimed ? 1 : 0;
+        animate x, y, width, height, opacity { duration: Theme.reduce-motion ? 0ms : 130ms; easing: ease-out; }
+    }
+    if TabDesk.guide >= 0: Rectangle {
+        x: TabDesk.guide-area.x * wide + (TabDesk.guide-area.width * wide - between - self.width) / 2;
+        y: TabDesk.guide-area.y * high + (TabDesk.guide-area.height * high - between - self.height) / 2;
+        width: 126px; height: 126px;
+        if TabDesk.guide-middle: GuideButton { x: 44px; y: 44px; side: 0; }
+        if TabDesk.guide-sides: GuideButton { x: 0px; y: 44px; side: 1; }
+        if TabDesk.guide-sides: GuideButton { x: 88px; y: 44px; side: 2; }
+        if TabDesk.guide-sides: GuideButton { x: 44px; y: 0px; side: 3; }
+        if TabDesk.guide-sides: GuideButton { x: 44px; y: 88px; side: 4; }
+    }
+    if TabDesk.guide >= 0 && TabDesk.guide-sides && TabDesk.areas.length > 1: Rectangle {
+        for side in 4: Rectangle {
+            property <bool> upright: side < 2;
+            x: side == 0 ? 5px : side == 1 ? parent.width - self.width - 5px : (parent.width - self.width) / 2;
+            y: side == 2 ? 5px : side == 3 ? parent.height - self.height - 5px : (parent.height - self.height) / 2;
+            width: upright ? 7px : 56px; height: upright ? 56px : 7px; border-radius: 3.5px;
+            background: TabDesk.rim == side ? Theme.accent : Theme.chrome; border-width: 1px; border-color: TabDesk.rim == side ? Theme.accent : Theme.line;
+        }
+    }
+}
+
+// The dragged tab beside the pointer.
+export component TabGhost inherits Rectangle {
+    property <float> scale: Theme.text-scale;
+    width: min(300px * scale, max(name.preferred-width, note.preferred-width) + 48px); height: 44px * scale; border-radius: 10px;
+    background: Theme.chrome; border-width: 1px; border-color: Theme.accent;
+    drop-shadow-blur: 16px; drop-shadow-offset-y: 5px; drop-shadow-color: Theme.shadow;
+    Image { x: 10px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; source: @image-url("../assets/icons/folder.svg"); }
+    name := Text { x: 38px; y: 5px * scale; width: parent.width - 48px; text: TabDesk.title; color: Theme.ink; font-size: 12.5px * scale; font-weight: 600; overflow: elide; }
+    note := Text { x: 38px; y: 23px * scale; width: parent.width - 48px; text: TabDesk.label; color: Theme.muted; font-size: 11px * scale; overflow: elide; accessible-live-region: polite; }
+}
+
+// The tabs of one pane, above its files.
+export component PaneStrip inherits Rectangle {
+    in property <[PaneTab]> tabs;
+    in property <int> shown;
+    in property <int> slot;
+    in property <bool> lead;
+    callback activate();
+    property <length> gap: 2px;
+    property <length> room: max(0px, self.width - 28px);
+    property <length> pitch: min(178px * Theme.text-scale, max(46px, (room + gap) / max(1, tabs.length)));
+    // Which gap a point means, or -1 beside the strip.
+    public pure function spot(px: length, py: length) -> int {
+        return !self.visible || py < self.absolute-position.y || py > self.absolute-position.y + self.height || px < self.absolute-position.x || px > self.absolute-position.x + self.width ? -1 :
+            clamp(round((px - self.absolute-position.x) / pitch), 0, tabs.length);
+    }
+    clip: true;
+    accessible-role: tab-list; accessible-label: "Tabs of pane " + (slot + 1);
+    for tab[i] in tabs: TabChip {
+        x: i * pitch; y: 2px; width: pitch - gap; height: parent.height - 2px;
+        name: tab.name; address: tab.address; active: i == shown; lead: root.lead;
+        slot: root.slot; id: tab.id; index: i;
+        show => { TabDesk.pane-action(slot, i, 0); }
+        close => { TabDesk.pane-action(slot, i, 1); }
+        menu(mx, my) => { activate(); TabDesk.menu-slot = slot; TabDesk.menu-index = i; TabDesk.menu-x = mx; TabDesk.menu-y = my; TabDesk.menu = true; }
+    }
+    Button {
+        x: min(tabs.length * pitch, parent.width - self.width); y: (parent.height - self.height) / 2; width: 26px; height: 26px;
+        text: "New tab in pane " + (slot + 1); hide-caption: true; quiet: true; compact: true; glyph: "M 8 3 V 13 M 3 8 H 13";
+        clicked => { TabDesk.pane-action(slot, 0, 2); }
+    }
+    if TabDesk.dragging && TabDesk.strip == slot: TabGap { x: clamp(TabDesk.gap * pitch - 2px, 0px, parent.width - 3px); y: 3px; height: parent.height - 6px; }
+}

@@ -279,6 +279,7 @@ impl Browser {
             if source.as_ref().is_some_and(|access| access.send) && !folder {
                 rows.push((Choice::Command(Action::SendToDevice), "Send to paired device…", "phone", true, false));
             }
+            rows.push((Choice::Command(Action::PinHome), super::home::pin_label(files), "favorite", true, false));
             rows.push((Choice::Command(Action::WindowsMenu), "More options…", "more", true, false));
         }
         if let ([path], true) = (files, folder && local) {

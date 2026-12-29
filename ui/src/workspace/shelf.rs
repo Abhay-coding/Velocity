@@ -1,4 +1,4 @@
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use super::{
     queue::{Kind, Request},
@@ -20,6 +20,14 @@ impl Browser {
                     2 => crate::shelf::remove(desk.get_shelf_revision().as_str(), index as usize),
                     3 | 4 => browser.review_shelf(&ui, action == 4),
                     5 => crate::shelf::show(ui.get_dark()),
+                    8 => {
+                        // A card, or all of them with the front.
+                        let entries = crate::shelf::snapshot(desk.get_shelf_revision().as_str()).unwrap_or_default();
+                        let rows = desk.get_shelf_rows();
+                        let taken = entries.into_iter().enumerate().filter(|&(at, _)| index < 0 || at == index as usize);
+                        let paths: Vec<_> = taken.filter(|&(at, _)| rows.row_data(at).is_some_and(|row| !row.unresolved)).filter_map(|(_, entry)| entry.file()).collect();
+                        super::drag::begin(&ui, paths);
+                    }
                     7 => crate::shelf::clear(desk.get_shelf_revision().as_str()),
                     6 => {
                         if let Some(entry) =
@@ -83,6 +91,9 @@ impl Browser {
                     " {} unavailable or unsupported reference(s) will stay on the Shelf.",
                     reviewed.unavailable
                 ));
+            }
+            if reviewed.settled > 0 {
+                prompt.push_str(&format!(" {} already here.", crate::plural(reviewed.settled, "item")));
             }
             browser.offer(&ui, &prompt, verb, move |browser, ui| {
                 if ui.global::<FileDesk>().get_shelf_revision() != revision

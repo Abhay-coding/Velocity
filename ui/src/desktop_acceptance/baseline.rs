@@ -237,7 +237,7 @@ impl Bench<'_> {
             let original = on_ui(self.ui, |ui| ui.get_active_tab()).await?;
             let count = on_ui(self.ui, |ui| ui.get_tabs().row_count()).await?;
             for _ in 0..2 {
-                on_ui(self.ui, |ui| ui.invoke_new_tab()).await?;
+                on_ui(self.ui, |ui| ui.invoke_duplicate_tab()).await?;
                 let opened = on_ui(self.ui, |ui| ui.get_active_tab()).await?;
                 check(opened != original, "Could not create an endurance tab")?;
                 self.open(&samples, rows).await?;

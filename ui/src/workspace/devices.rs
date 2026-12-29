@@ -55,6 +55,7 @@ impl Access {
         match location {
             Location::Folder { path } => Self::folder(path),
             Location::Phone { .. } | Location::Archive { .. } => Self::READABLE,
+            Location::Home => Self::EXTERNAL,
             // An indexed hit can refer to an offline or replaced file.
             Location::Indexed | Location::Computer | Location::Namespace { .. } | Location::Tag { .. } => {
                 Self { list: true, ..Self::EXTERNAL }

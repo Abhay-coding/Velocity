@@ -1,0 +1,208 @@
+import { Button, EntryIcon, Theme } from "theme.slint";
+
+export struct HomeItem {
+    name: string,
+    note: string,
+    address: string,
+    glyph: string,
+    folder: bool,
+    category: string,
+    color: int,
+    // The part of a drive that is in use, or -1.
+    used: float,
+    // It was there once, but not now.
+    missing: bool,
+}
+export struct HomeBlock { id: string, title: string, items: [HomeItem] }
+
+// What a new tab shows: the places somebody goes back to.
+export global HomeDesk {
+    in property <[HomeBlock]> blocks;
+    in property <[HomeBlock]> hidden;
+    in property <string> message;
+    callback open(slot: int, block: string, address: string, new-tab: bool);
+    callback search(slot: int, text: string);
+    // Takes one pin or one recent file off the page. The file itself stays.
+    callback forget(block: string, address: string);
+    callback clear-recent();
+    callback refresh();
+    // -1 up, 1 down, 0 hide, 2 show again.
+    callback arrange(block: string, change: int);
+    // Letters typed on the page go into its field.
+    in-out property <int> asked;
+    in-out property <int> asked-slot;
+    in-out property <string> typed;
+    public function type(slot: int, text: string) { typed = text; asked-slot = slot; asked += 1; }
+}
+
+// The drawing of a place in the sidebar and on the page.
+export global PlaceArt {
+    public pure function of(kind: string) -> image {
+        return kind == "home" ? @image-url("../assets/icons/home.svg") :
+            kind == "user" ? @image-url("../assets/icons/user.svg") :
+            kind == "desktop" ? @image-url("../assets/icons/desktop.svg") :
+            kind == "computer" ? @image-url("../assets/icons/computer.svg") :
+            kind == "phone" ? @image-url("../assets/icons/phone.svg") :
+            kind == "drive" ? @image-url("../assets/icons/drive.svg") :
+            kind == "usb" ? @image-url("../assets/icons/usb.svg") :
+            kind == "download" ? @image-url("../assets/icons/download.svg") :
+            kind == "document" ? @image-url("../assets/icons/documents.svg") :
+            kind == "picture" ? @image-url("../assets/icons/pictures.svg") :
+            kind == "gallery" ? @image-url("../assets/icons/gallery.svg") :
+            kind == "music" ? @image-url("../assets/icons/music.svg") :
+            kind == "video" ? @image-url("../assets/icons/videos.svg") :
+            kind == "cloud" ? @image-url("../assets/icons/cloud.svg") :
+            kind == "network" ? @image-url("../assets/icons/network.svg") :
+            kind == "library" ? @image-url("../assets/icons/library.svg") :
+            kind == "tag" ? @image-url("../assets/icons/tag.svg") :
+            kind == "trash" ? @image-url("../assets/icons/trash.svg") :
+            kind == "pin" ? @image-url("../assets/icons/folder.svg") :
+            @image-url("../assets/icons/settings.svg");
+    }
+}
+
+component HomeTile inherits Rectangle {
+    in property <HomeItem> item;
+    in property <bool> removable;
+    callback open(new-tab: bool);
+    callback remove();
+    property <length> scale: 1px * Theme.text-scale;
+    border-radius: 9px; border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent : touch.has-hover ? Theme.line : Theme.divider;
+    background: touch.has-hover && !item.missing ? Theme.hover : Theme.surface;
+    animate background { duration: Theme.reduce-motion ? 0ms : 90ms; }
+    opacity: item.missing ? 0.55 : 1;
+    accessible-role: button; accessible-label: item.name + (item.note == "" ? "" : ", " + item.note);
+    accessible-enabled: !item.missing;
+    accessible-action-default => { if !item.missing { open(false); } }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") && !item.missing { open(event.modifiers.control); return accept; }
+            if event.text == Key.Delete && removable { remove(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: item.missing ? default : pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.middle && self.has-hover && !item.missing { open(true); }
+        }
+        clicked => { if !item.missing { open(false); } }
+    }
+    HorizontalLayout {
+        padding-left: 11px; padding-right: 8px; spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            if item.glyph == "": EntryIcon { width: round(26 * scale / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; }
+            if item.glyph != "": Rectangle {
+                width: 26 * scale; height: 26 * scale;
+                if item.glyph == "tag": Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.tag(item.color); }
+                if item.glyph != "tag": Image { width: 24 * scale; height: 24 * scale; source: PlaceArt.of(item.glyph); }
+            }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 2px; horizontal-stretch: 1;
+            Text { text: item.name; color: Theme.ink; font-size: 13 * scale; font-weight: 500; overflow: elide; horizontal-stretch: 1; }
+            if item.used >= 0: Rectangle {
+                height: 5px; border-radius: 2.5px; background: Theme.divider;
+                Rectangle { x: 0px; width: parent.width * clamp(item.used, 0, 1); height: 100%; border-radius: 2.5px; background: item.used > 0.9 ? Theme.danger : Theme.accent; }
+            }
+            if item.note != "" || item.missing: Text { text: item.missing ? "Not available" : item.note; color: Theme.muted; font-size: 11 * scale; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center; visible: removable; width: removable ? 22px : 0px;
+            off := TouchArea {
+                width: 22px; height: 22px; mouse-cursor: pointer;
+                accessible-role: button; accessible-label: "Take " + item.name + " off this page";
+                accessible-action-default => { remove(); }
+                clicked => { remove(); }
+                Rectangle {
+                    border-radius: 6px; background: off.has-hover ? Theme.divider : transparent;
+                    Path { opacity: touch.has-hover || keys.has-focus || off.has-hover ? 1 : 0; width: 9px; height: 9px; viewbox-width: 9; viewbox-height: 9; commands: "M 1 1 L 8 8 M 8 1 L 1 8"; stroke: Theme.muted; stroke-width: 1.4px; }
+                }
+            }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <int> slot;
+    callback activate();
+    callback leave();
+    property <length> scale: 1px * Theme.text-scale;
+    property <length> side: root.width < 520px ? 14px : 30px;
+    property <length> room: max(120px, min(root.width - 2 * side, 1080px));
+    property <int> across: max(1, floor((room + 10px) / (212 * scale + 10px)));
+    property <bool> editing;
+    property <int> asked: HomeDesk.asked;
+    changed asked => {
+        if HomeDesk.asked-slot == slot { field.text += HomeDesk.typed; field.focus(); field.set-selection-offsets(10000, 10000); }
+    }
+    clip: true;
+    page := Flickable {
+        interactive: false; width: 100%; height: 100%;
+        content-width: self.width; content-height: max(self.height, body.preferred-height);
+        // The wheel works between the blocks as well.
+        body := VerticalLayout {
+            x: (page.width - room) / 2; width: room; padding-top: 22px; padding-bottom: 26px; spacing: 20px; alignment: start;
+            Rectangle {
+                height: 42 * scale; border-radius: 11px; border-width: field.has-focus ? 2px : 1px;
+                border-color: field.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
+                TouchArea { mouse-cursor: text; clicked => { activate(); field.focus(); } }
+                Path { x: 14px; y: (parent.height - self.height) / 2; width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16; commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15"; stroke: field.has-focus ? Theme.accent : Theme.muted; stroke-width: 1.5px; }
+                Text { x: 40px; height: 100%; width: parent.width - 54px; visible: field.text == ""; text: "Search this PC or type a folder"; color: Theme.muted; font-size: 13.5 * scale; vertical-alignment: center; overflow: elide; }
+                field := TextInput {
+                    x: 40px; height: 100%; width: parent.width - 54px; single-line: true; vertical-alignment: center;
+                    color: Theme.ink; font-size: 13.5 * scale; selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                    accessible-role: text-input; accessible-label: "Search this PC or type a folder";
+                    accepted => { if self.text != "" { activate(); HomeDesk.search(slot, self.text); } }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape { if self.text != "" { self.text = ""; } else { leave(); } return accept; }
+                        return reject;
+                    }
+                }
+            }
+            if HomeDesk.message != "": Text { text: HomeDesk.message; color: Theme.danger; font-size: 12 * scale; wrap: word-wrap; accessible-live-region: polite; }
+            for block[index] in HomeDesk.blocks: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    height: 26 * scale; spacing: 2px;
+                    Text { text: block.title; color: Theme.ink; font-size: 13.5 * scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
+                    if block.id == "files" && editing: Button { text: "Clear"; accessible-name: "Clear recent files"; quiet: true; compact: true; clicked => { HomeDesk.clear-recent(); } }
+                    if editing: Button { text: "Up"; accessible-name: "Move " + block.title + " up"; quiet: true; compact: true; enabled: index > 0; clicked => { HomeDesk.arrange(block.id, -1); } }
+                    if editing: Button { text: "Down"; accessible-name: "Move " + block.title + " down"; quiet: true; compact: true; enabled: index + 1 < HomeDesk.blocks.length; clicked => { HomeDesk.arrange(block.id, 1); } }
+                    if editing: Button { text: "Hide"; accessible-name: "Hide " + block.title; quiet: true; compact: true; clicked => { HomeDesk.arrange(block.id, 0); } }
+                }
+                Rectangle {
+                    property <length> wide: (room - (across - 1) * 10px) / across;
+                    property <length> high: (block.id == "drives" ? 62 : 52) * scale;
+                    height: ceil(block.items.length / across) * (high + 10px) - 10px;
+                    for item[at] in block.items: HomeTile {
+                        x: mod(at, across) * (parent.wide + 10px); y: floor(at / across) * (parent.high + 10px); width: parent.wide; height: parent.high;
+                        item: item; removable: block.id == "pins" || block.id == "files";
+                        open(new-tab) => { activate(); HomeDesk.open(slot, block.id, item.address, new-tab); }
+                        remove => { HomeDesk.forget(block.id, item.address); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: start; spacing: 6px; height: 28 * scale;
+                Button { text: editing ? "Done" : "Customize this page"; quiet: true; compact: true; clicked => { editing = !editing; } }
+                if editing: HorizontalLayout {
+                    spacing: 6px;
+                    for block in HomeDesk.hidden: Button { text: "Show " + block.title; compact: true; clicked => { HomeDesk.arrange(block.id, 2); } }
+                }
+            }
+        }
+    }
+    if page.content-height > page.height: TouchArea {
+        x: parent.width - 10px; width: 10px;
+        moved => { if self.pressed { page.content-y = clamp(-(self.mouse-y / self.height) * (page.content-height - page.height), page.height - page.content-height, 0px); } }
+        Rectangle {
+            x: 3px; width: 4px; border-radius: 2px; background: parent.has-hover ? Theme.muted : Theme.line;
+            height: max(28px, page.height * (page.height / page.content-height));
+            y: -page.content-y / (page.content-height - page.height) * (parent.height - self.height);
+        }
+    }
+    public function wheel(delta: length) { page.content-y = clamp(page.content-y + delta, min(0px, page.height - page.content-height), 0px); }
+}
