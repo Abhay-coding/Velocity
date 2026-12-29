@@ -39,6 +39,7 @@ mod disk_usage;
 mod downloads;
 mod explorer_menu;
 mod file_jobs;
+mod folder_key;
 mod folder_setup;
 mod settings_write;
 mod glass;
@@ -1763,6 +1764,14 @@ fn main() -> VelocityResult<()> {
         app_icon::begin(portable);
         default_explorer::repair();
         browser.take_orders(&ui);
+        let (weak, browser) = (ui.as_weak(), browser.clone());
+        default_explorer::answer_key(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            // Before the window asks for the keyboard, or the tour would take it along.
+            tour::close(&ui);
+            show_window(ui.clone_strong());
+            browser.browse(&ui, None);
+        });
     }
     let opened_folder = matches!(startup, integration::Startup::Folder(_));
     let opened_archive = match &startup {
@@ -1820,6 +1829,7 @@ fn main() -> VelocityResult<()> {
         )?,
     };
     slint::run_event_loop_until_quit()?;
+    default_explorer::stop();
     browser.finish(&ui);
     settings_write::flush();
     runtime.block_on(provider.shutdown())?;

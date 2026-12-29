@@ -1,11 +1,11 @@
 //! Velocity in the place of File Explorer: folders, drives and Windows+E open here. Only for this user, only when
 //! the user says so, and turning it off puts back what was there.
-use std::path::{Path, PathBuf};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 use anyhow::{Context, Result};
 use slint::ComponentHandle;
 
-use crate::{explorer_menu::registry::{self, Key}, options, tour::{self, First}, SearchBar, SettingsDesk, WelcomeDesk};
+use crate::{folder_key::Catcher, explorer_menu::registry::{self, Key}, options, tour::{self, First}, SearchBar, SettingsDesk, WelcomeDesk};
 
 /// Followed by the folder. Without one, This PC opens.
 pub(crate) const BROWSE: &str = "--browse";
@@ -58,6 +58,11 @@ impl Door {
             }
             None => State::Off,
         }
+    }
+
+    /// Folders open in Velocity, in this copy or in another one.
+    fn velocity(&self) -> bool {
+        self.classes.at("Directory").at("shell").text("").as_deref() == Some(VERB)
     }
 
     fn enable(&self) -> Result<()> {
@@ -177,7 +182,53 @@ fn turn(on: bool) -> Result<()> {
     if cfg!(feature = "desktop-acceptance") {
         return Ok(());
     }
-    Door::here().and_then(|door| if on { door.enable() } else { door.disable() })
+    let done = Door::here().and_then(|door| if on { door.enable() } else { door.disable() });
+    follow();
+    done
+}
+
+/// Runs when Windows+E is pressed, and what catches it.
+type Answer = (Rc<dyn Fn()>, Option<Catcher>);
+
+thread_local! {
+    static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) };
+}
+
+/// Windows+E opens folders here for as long as this Velocity runs and folders belong to Velocity.
+pub(crate) fn answer_key(open: impl Fn() + 'static) {
+    ANSWER.set(Some((Rc::new(open), None)));
+    follow();
+}
+
+pub(crate) fn stop() {
+    ANSWER.take();
+}
+
+fn follow() {
+    let wanted = !cfg!(feature = "desktop-acceptance") && Door::here().is_ok_and(|door| door.velocity());
+    listen(wanted);
+}
+
+/// Starts or stops listening, whatever Windows has saved.
+pub(crate) fn listen(on: bool) {
+    let ended = ANSWER.with_borrow_mut(|answer| {
+        let (_, catcher) = answer.as_mut()?;
+        if on && catcher.is_none() {
+            match Catcher::start(|| { let _ = slint::invoke_from_event_loop(pressed); }) {
+                Ok(started) => *catcher = Some(started),
+                Err(error) => tracing::warn!(%error, "Could not listen for Windows+E"),
+            }
+        }
+        if on { None } else { catcher.take() }
+    });
+    drop(ended);
+}
+
+fn pressed() {
+    let open = ANSWER.with_borrow(|answer| answer.as_ref().map(|(open, _)| open.clone()));
+    if let Some(open) = open {
+        open();
+    }
 }
 
 pub(crate) fn refresh(ui: &SearchBar) {
@@ -261,7 +312,7 @@ mod tests {
         assert_eq!(room.0.dump(), before, "Nothing changes without a yes");
         door.enable().unwrap();
         door.enable().unwrap();
-        assert_eq!(door.state(), State::On);
+        assert_eq!((door.state(), door.velocity()), (State::On, true));
         for place in PLACES {
             let shell = door.classes.at(place).at("shell");
             assert_eq!(shell.text("").as_deref(), Some(VERB));
@@ -286,6 +337,7 @@ mod tests {
         window.set(DELEGATE, "").unwrap();
         let before = room.0.dump();
         assert_eq!(door.state(), State::Elsewhere("Other Files".into()));
+        assert!(!door.velocity());
         door.enable().unwrap();
         door.enable().unwrap();
         door.disable().unwrap();
@@ -305,6 +357,7 @@ mod tests {
         first.enable().unwrap();
         second.repair().unwrap();
         assert_eq!(first.state(), State::On);
+        assert!(second.velocity(), "Windows+E works in whichever copy runs");
         assert!(matches!(second.state(), State::Elsewhere(path) if path.ends_with("first.exe")));
         std::fs::remove_file(&first.exe).unwrap();
         second.repair().unwrap();

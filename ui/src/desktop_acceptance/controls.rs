@@ -54,6 +54,8 @@ mod command_palette;
 pub(super) mod folder_views;
 #[path = "folder_drag.rs"]
 mod folder_drag;
+#[path = "folder_key.rs"]
+mod folder_key;
 #[path = "recycle_shot.rs"]
 mod recycle_shot;
 #[path = "archive_browsing.rs"]
@@ -192,7 +194,8 @@ pub(crate) fn start_controls(
                 }).await?;
                 folder_views::verify(&search, &workspace, &stage).await?;
                 recycle_shot::verify(&search, &workspace, &stage).await?;
-                folder_drag::verify(&search, &workspace, &stage).await
+                folder_drag::verify(&search, &workspace, &stage).await?;
+                folder_key::verify(&search, &workspace).await
             }.await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result
