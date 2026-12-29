@@ -20,7 +20,18 @@ struct Colors {
     folders: BTreeMap<String, Decoration>,
 }
 
-static COLORS: Mutex<Option<(Option<PathBuf>, Colors)>> = Mutex::new(None);
+#[derive(Default)]
+struct Store {
+    settings: Option<PathBuf>,
+    colors: Colors,
+}
+
+static COLORS: Mutex<Store> = Mutex::new(Store {
+    settings: None,
+    colors: Colors {
+        folders: BTreeMap::new(),
+    },
+});
 
 pub(crate) fn start(path: Option<PathBuf>) {
     let path = path.map(|path| path.with_file_name("folder-colors.toml"));
@@ -29,17 +40,19 @@ pub(crate) fn start(path: Option<PathBuf>) {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default();
-    *COLORS.lock().unwrap() = Some((path, colors));
+    *COLORS.lock().unwrap() = Store {
+        settings: path,
+        colors,
+    };
 }
 
 pub(crate) fn color(path: &Path) -> i32 {
+    read_color(&COLORS, path)
+}
+
+fn read_color(store: &Mutex<Store>, path: &Path) -> i32 {
     let Some(key) = path.to_str() else { return 0 };
-    let decoration = COLORS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|(_, colors)| colors.folders.get(key))
-        .copied();
+    let decoration = store.lock().unwrap().colors.folders.get(key).copied();
     decoration
         .filter(|entry| {
             file_jobs::file_identity(path).is_ok_and(|current| current.same_object(entry.identity))
@@ -48,6 +61,10 @@ pub(crate) fn color(path: &Path) -> i32 {
 }
 
 pub(super) fn set(path: &Path, color: i32) -> anyhow::Result<()> {
+    write_color(&COLORS, path, color)
+}
+
+fn write_color(store: &Mutex<Store>, path: &Path, color: i32) -> anyhow::Result<()> {
     let key = path
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("This path cannot be saved in settings"))?;
@@ -64,9 +81,8 @@ pub(super) fn set(path: &Path, color: i32) -> anyhow::Result<()> {
     } else {
         None
     };
-    let mut store = COLORS.lock().unwrap();
-    let (settings, colors) = store.get_or_insert_with(Default::default);
-    let mut next = colors.clone();
+    let mut store = store.lock().unwrap();
+    let mut next = store.colors.clone();
     if let Some(selection) = selection {
         anyhow::ensure!(
             next.folders.len() < 500 || next.folders.contains_key(key),
@@ -76,22 +92,22 @@ pub(super) fn set(path: &Path, color: i32) -> anyhow::Result<()> {
     } else {
         next.folders.remove(key);
     }
-    if let Some(settings) = settings {
+    if let Some(settings) = &store.settings {
         crate::folder_setup::save(settings, &next)?;
     }
-    *colors = next;
+    store.colors = next;
     Ok(())
 }
 
 #[test]
 fn a_recreated_folder_does_not_inherit_its_color() {
     let root = tempfile::tempdir().unwrap();
+    let store = Mutex::new(Store::default());
     let path = root.path().join("folder");
     std::fs::create_dir(&path).unwrap();
-    set(&path, 6).unwrap();
-    assert_eq!(color(&path), 6);
+    write_color(&store, &path, 6).unwrap();
+    assert_eq!(read_color(&store, &path), 6);
     std::fs::rename(&path, root.path().join("old folder")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    assert_eq!(color(&path), 0);
-    set(&path, 0).unwrap();
+    assert_eq!(read_color(&store, &path), 0);
 }
