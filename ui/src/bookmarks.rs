@@ -641,12 +641,12 @@ fn window_filters_and_edits_bookmarks_at_compact_and_wide_sizes() {
     let theme = ui.global::<crate::Theme>();
     theme.set_surface_tint(slint::Color::from_rgb_u8(250, 100, 90));
     theme.set_surface_strength(0.);
-    ui.set_dark(false);
+    theme.set_dark(false);
     assert_eq!(
         theme.get_surface(),
         slint::Color::from_rgb_u8(255, 255, 255)
     );
-    ui.set_dark(true);
+    theme.set_dark(true);
     assert_eq!(theme.get_surface(), slint::Color::from_rgb_u8(19, 20, 26));
     let screenshot_folder = std::env::var_os("VELOCITY_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
     for (width, height, scale, dark, grid, screenshot) in [
@@ -655,6 +655,7 @@ fn window_filters_and_edits_bookmarks_at_compact_and_wide_sizes() {
         (960, 860, 2., true, false, "bookmarks-list-dark-200.png"),
     ] {
         ui.set_dark(dark);
+        theme.set_dark(dark);
         ui.set_grid(grid);
         surface.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
