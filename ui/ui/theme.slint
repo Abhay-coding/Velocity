@@ -38,17 +38,18 @@ export global Theme {
     in property <bool> sidebar-icons-only;
     // The two brand folds: lime marks focus and primary actions, violet marks selection.
     // Light mode uses violet for both because lime is unreadable on white.
-    out property <color> canvas: high-contrast ? system-canvas : (frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? (charcoal ? #222326 : #0b0c10) : #f4f4f8).mix(surface-tint, surface-strength);
+    // Slint's mix factor is the weight of the receiver.
+    out property <color> canvas: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? (charcoal ? #222326 : #0b0c10) : #f4f4f8, surface-strength);
     // The canvas behind a whole window. The renderer clears with it as it is, so its color holds its opacity already.
     out property <color> backdrop: frosted ? (dark ? #06070994 : #91919499) : canvas;
-    out property <color> surface: high-contrast ? system-canvas : (frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? (charcoal ? #2a2b2d : #13141a) : #ffffff).mix(surface-tint, surface-strength);
-    out property <color> chrome: high-contrast ? system-canvas : (dark ? (charcoal ? #27282b : #191b22) : #fafafd).mix(surface-tint, surface-strength);
+    out property <color> surface: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? (charcoal ? #2a2b2d : #13141a) : #ffffff, surface-strength);
+    out property <color> chrome: high-contrast ? system-canvas : surface-tint.mix(dark ? (charcoal ? #27282b : #191b22) : #fafafd, surface-strength);
     // A heading inside a panel. Menus and sheets stay solid, because they lie on other text.
     out property <color> band: frosted ? (dark ? #ffffff0a : #ffffff66) : chrome;
     out property <color> control: high-contrast ? system-canvas : frosted ? (dark ? #ffffff12 : #ffffff9e) : dark ? #191b22 : #ffffff;
     out property <color> hover: high-contrast ? system-canvas : frosted ? (dark ? #ffffff17 : #1a1a3012) : dark ? #20222b : #ececf3;
-    out property <color> pressed: high-contrast ? system-highlight : personal-accent ? chrome.mix(accent, 0.28) : windows-accent ? accent.with-alpha(0.28) : frosted ? (dark ? #7a63d473 : #c0affa99) : dark ? #383058 : #dcd3fb;
-    out property <color> selection: high-contrast ? system-highlight : personal-accent ? chrome.mix(accent, 0.19) : windows-accent ? accent.with-alpha(0.19) : frosted ? (dark ? #7a63d459 : #cfc2fc80) : dark ? #28233f : #ebe6fd;
+    out property <color> pressed: high-contrast ? system-highlight : personal-accent ? accent.mix(chrome, 0.28) : windows-accent ? accent.with-alpha(0.28) : frosted ? (dark ? #7a63d473 : #c0affa99) : dark ? #383058 : #dcd3fb;
+    out property <color> selection: high-contrast ? system-highlight : personal-accent ? accent.mix(chrome, 0.19) : windows-accent ? accent.with-alpha(0.19) : frosted ? (dark ? #7a63d459 : #cfc2fc80) : dark ? #28233f : #ebe6fd;
     out property <color> selection-ink: high-contrast ? system-highlight-ink : ink;
     out property <color> line: high-contrast ? system-ink : frosted ? (dark ? #ffffff3d : #1a1a3038) : dark ? #3a3d49 : #c8c8d6;
     out property <color> rim: high-contrast ? system-ink : frosted ? (dark ? #ffffff1f : #1a1a3021) : dark ? #262933 : #dedee8;
