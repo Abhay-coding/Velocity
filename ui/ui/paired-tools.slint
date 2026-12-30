@@ -1,7 +1,8 @@
-import { ComboBox, Slider } from "std-widgets.slint";
-import { Button, Glyph, Theme } from "theme.slint";
+import { ComboBox } from "std-widgets.slint";
+import { Button, EntryIcon, Theme } from "theme.slint";
 import { Sheet } from "batch.slint";
-import { FileIcon } from "file-menu.slint";
+
+export struct CourtPoint { x: float, y: float }
 
 export global RecycleShotDesk {
     in property <bool> open;
@@ -10,17 +11,32 @@ export global RecycleShotDesk {
     in-out property <bool> sound;
     in property <int> target;
     in-out property <float> aim;
-    // On a court of 400 by 200 units. flight.rs has the same measures.
+    // On a court of 400 by 225 units with the floor at 190. flight.rs has the same measures.
     in property <float> bin-x: 220;
     in property <float> ball-x: 110;
     in property <float> ball-y: 181;
     in property <float> ball-turn;
     // The page became a ball.
     in property <bool> crumpled;
+    // The hand holds the ball.
+    in property <bool> held;
+    // Degrees that the bin leans after a hit.
+    in property <float> sway;
+    // The ball dropped in.
+    in property <bool> scored;
+    in property <string> cheer;
+    // The next throw would score.
+    in property <bool> lined-up;
+    // The first part of the way that the ball will take, and where it just was.
+    in property <[CourtPoint]> guide;
+    in property <[CourtPoint]> trail;
+    in property <bool> folder;
+    in property <string> category;
+    in property <int> count: 1;
     in property <string> selection;
     in property <string> message;
     callback start();
-    // 0 cancel, 1 throw with the slider, 3 recycle directly, 4 stop the ball, 5 pick it up
+    // 0 cancel, 1 throw with the aim, 3 recycle directly, 4 stop the ball, 5 the aim changed
     callback action(int);
     // 0 pressed, 1 moved, 2 released, 3 given up, and where on the court
     callback swipe(int, float, float);
@@ -28,78 +44,176 @@ export global RecycleShotDesk {
     callback tick();
 }
 
+component ShotScene inherits Rectangle {
+    property <length> unit: min(self.width / 400, self.height / 225);
+    property <duration> quick: 160ms;
+    background: Theme.dark ? @linear-gradient(180deg, #0f0d1c 0%, #1f1a38 100%) : @linear-gradient(180deg, #f3f0fe 0%, #dcd4f6 100%);
+    border-radius: 12px; clip: true;
+    out property <length> scale: unit;
+    out property <length> left: field.x;
+    out property <length> top: field.y;
+    Rectangle {
+        y: field.y + 172 * unit; height: parent.height - self.y;
+        background: Theme.dark ? @linear-gradient(180deg, #2c2450 0%, #17132b 100%) : @linear-gradient(180deg, #cbc1ef 0%, #b3a7e2 100%);
+    }
+    field := Rectangle {
+        width: 400 * unit; height: 225 * unit; y: parent.height - self.height;
+        property <length> bin: RecycleShotDesk.bin-x * unit;
+        property <float> sway: RecycleShotDesk.sway;
+        animate sway { duration: RecycleShotDesk.flying ? 0ms : 180ms; easing: ease-out; }
+        property <float> fold: RecycleShotDesk.crumpled ? 1 : 0;
+        animate fold { duration: quick; easing: ease-out; }
+        property <length> ball-x: RecycleShotDesk.ball-x * unit;
+        property <length> ball-y: RecycleShotDesk.ball-y * unit;
+        // A ball that missed rolls home by itself.
+        animate ball-x, ball-y { duration: RecycleShotDesk.flying || RecycleShotDesk.held ? 0ms : 280ms; easing: ease-out; }
+        property <float> party: RecycleShotDesk.scored ? 1 : 0;
+        animate party { duration: RecycleShotDesk.scored ? 600ms : 0ms; easing: ease-out; }
+        // The scraps fly fast, then fall, and only fade at the end.
+        property <float> fall: RecycleShotDesk.scored ? 1 : 0;
+        animate fall { duration: RecycleShotDesk.scored ? 900ms : 0ms; }
+
+        // The lamp grows brighter when the throw will hit.
+        Image {
+            x: bin - 60 * unit; y: 20 * unit; width: 120 * unit; height: 184 * unit; source: @image-url("../assets/shot/beam.svg");
+            property <float> light: RecycleShotDesk.lined-up ? 1 : Theme.dark ? 0.5 : 0.7;
+            animate light { duration: quick; }
+            // An animation only runs when something watched the value before. The lamp and the shadow always do.
+            opacity: max(light, field.party);
+        }
+        Rectangle { x: bin - 0.8 * unit; y: -field.y; width: 1.6 * unit; height: field.y + 4 * unit; background: #6a5bb0; }
+        Image { x: bin - 22 * unit; y: 0px; width: 44 * unit; height: 26 * unit; source: @image-url("../assets/shot/lamp.svg"); }
+        Image { x: bin - 38 * unit; y: 184 * unit; width: 76 * unit; height: 13 * unit; source: @image-url("../assets/shot/shadow.svg"); image-fit: fill; }
+        // The shadow tells how high the ball is.
+        Image {
+            property <float> near: clamp(1 - (181 - RecycleShotDesk.ball-y) / 190, 0.35, 1);
+            width: (22 + 24 * near) * unit; height: 9 * unit; x: ball-x - self.width / 2; y: max(185 * unit, ball-y + 4 * unit);
+            source: @image-url("../assets/shot/shadow.svg"); image-fit: fill; opacity: near * 0.9 * (1 - min(1, field.fall * 8));
+        }
+
+        if RecycleShotDesk.ready && !RecycleShotDesk.flying && !RecycleShotDesk.scored: Rectangle {
+            for dot[i] in RecycleShotDesk.guide: Rectangle {
+                width: max(2px, (4.4 - i * 0.16) * unit); height: self.width; border-radius: self.width / 2;
+                x: dot.x * unit - self.width / 2; y: dot.y * unit - self.height / 2;
+                background: RecycleShotDesk.lined-up ? Theme.accent : Theme.dark ? #ffffff : #4b3f86;
+                opacity: max(0.12, (RecycleShotDesk.lined-up ? 0.95 : 0.6) - i * 0.045);
+            }
+        }
+        if RecycleShotDesk.flying && !RecycleShotDesk.scored: Rectangle {
+            for dot[i] in RecycleShotDesk.trail: Rectangle {
+                width: (15 - i * 1.4) * unit; height: self.width; border-radius: self.width / 2;
+                x: dot.x * unit - self.width / 2; y: dot.y * unit - self.height / 2;
+                background: Theme.accent; opacity: 0.22 - i * 0.022;
+            }
+        }
+
+        // The back of the bin, the page, and the front that hides a ball inside.
+        Image {
+            x: bin - 30 * unit; y: 116 * unit; width: 60 * unit; height: 78 * unit; source: @image-url("../assets/shot/bin-back.svg");
+            transform-origin: { x: self.width / 2, y: self.height * 0.96 }; transform-rotation: field.sway * 1deg;
+        }
+        if field.fold < 0.98: Rectangle {
+            property <length> size: (44 - 24 * field.fold) * unit;
+            x: field.ball-x - self.size / 2; y: field.ball-y + 11 * unit - self.size; width: size; height: size;
+            opacity: 1 - field.fold;
+            if RecycleShotDesk.count > 1: EntryIcon {
+                x: 7 * unit; y: -5 * unit; width: parent.width; height: self.width; opacity: 0.55;
+                folder: RecycleShotDesk.folder; category: RecycleShotDesk.category;
+            }
+            EntryIcon { x: 0px; y: 0px; width: parent.width; height: self.width; folder: RecycleShotDesk.folder; category: RecycleShotDesk.category; }
+            if RecycleShotDesk.count > 1: Rectangle {
+                x: parent.width - self.width / 2; y: -8 * unit; width: max(self.height, number.preferred-width + 10px); height: 18px * Theme.text-scale;
+                border-radius: self.height / 2; background: Theme.accent;
+                number := Text { text: RecycleShotDesk.count; color: Theme.action-ink; font-size: 11px * Theme.text-scale; font-weight: 700; }
+            }
+        }
+        if field.fold > 0.02: Image {
+            property <length> size: (32 - 10 * field.fold) * unit;
+            width: size; height: size; x: field.ball-x - size / 2; y: field.ball-y - size / 2;
+            source: @image-url("../assets/shot/ball.svg"); opacity: field.fold; transform-rotation: RecycleShotDesk.ball-turn * 1deg;
+        }
+        Image {
+            x: bin - 30 * unit; y: 116 * unit; width: 60 * unit; height: 78 * unit; source: @image-url("../assets/shot/bin-front.svg");
+            transform-origin: { x: self.width / 2, y: self.height * 0.96 }; transform-rotation: field.sway * 1deg;
+        }
+
+        // Scraps of colored paper.
+        if RecycleShotDesk.scored: Rectangle {
+            for i in 18: Rectangle {
+                property <angle> way: 200deg + i * 8.2deg;
+                property <float> far: (44 + mod(i * i * 13 + i * 7, 53)) * field.party;
+                x: field.bin + cos(way) * far * unit - self.width / 2;
+                y: (122 + sin(way) * far + 52 * field.fall * field.fall) * unit;
+                width: (3.5 + mod(i, 3)) * unit; height: (mod(i, 2) == 0 ? 3.5 : 5.5) * unit; border-radius: mod(i, 4) == 0 ? self.width / 2 : 1px;
+                background: mod(i, 5) == 0 ? #ceff45 : mod(i, 5) == 1 ? #a58aff : mod(i, 5) == 2 ? #ffc857 : mod(i, 5) == 3 ? #4fe0a8 : #6db3ff;
+                opacity: min(1, (1 - field.fall) * 2.5);
+                transform-rotation: (i * 40 + 300 * field.fall) * 1deg;
+            }
+        }
+        if RecycleShotDesk.scored: Text {
+            x: clamp(field.bin - self.width / 2, 8px, field.width - self.width - 8px); y: (74 - 14 * field.party) * unit; width: self.preferred-width;
+            text: RecycleShotDesk.cheer; color: Theme.dark ? #ffffff : #2f2069; font-size: 24px * Theme.text-scale; font-weight: 800;
+            opacity: min(1, field.party * 2);
+        }
+    }
+}
+
 export component RecycleShotSheet inherits Sheet {
-    title: "Recycle Shot"; wanted-width: 520px; wanted-height: quiet-mode ? 300px : 480px;
+    title: "Recycle Shot"; note: RecycleShotDesk.selection;
+    wanted-width: 640px; wanted-height: quiet-mode ? 230px : 510px;
     callback closed();
     function finish() { RecycleShotDesk.action(0); closed(); }
     close => { finish(); }
     property <bool> quiet-mode: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> waiting: RecycleShotDesk.ready && !RecycleShotDesk.flying;
     changed quiet-mode => { if quiet-mode && RecycleShotDesk.flying { RecycleShotDesk.action(4); } }
     Timer {
-        interval: 15ms; running: RecycleShotDesk.flying && !quiet-mode;
+        interval: 8ms; running: RecycleShotDesk.flying && !quiet-mode;
         triggered => { RecycleShotDesk.tick(); }
     }
+    function turn-aim(by: float) {
+        if !waiting { return; }
+        RecycleShotDesk.aim = clamp(RecycleShotDesk.aim + by, 0, 100);
+        RecycleShotDesk.action(5);
+    }
     VerticalLayout {
-        vertical-stretch: 1; spacing: 9px;
-        Text {
-            text: RecycleShotDesk.selection; color: Theme.ink; font-weight: 600;
-            overflow: elide; accessible-label: RecycleShotDesk.selection;
-        }
-        if !quiet-mode: court := Rectangle {
+        vertical-stretch: 1; spacing: 11px;
+        if !quiet-mode: keys := FocusScope {
             min-height: 110px; vertical-stretch: 1;
-            background: Theme.canvas; border-radius: 8px; border-width: 1px; border-color: Theme.rim; clip: true;
-            property <length> unit: min(self.width / 400, self.height / 200);
-            property <bool> aligned: abs(RecycleShotDesk.aim - RecycleShotDesk.target) <= 5;
-            field := Rectangle {
-                width: 400 * court.unit; height: 200 * court.unit; y: parent.height - self.height;
-                property <length> unit: court.unit;
-                property <length> bin: RecycleShotDesk.bin-x * unit;
-                Rectangle { x: -court.width; y: 190 * unit; width: 3 * court.width; height: 1px; background: Theme.line; }
-                // Where a throw with the slider comes down.
-                if !RecycleShotDesk.flying: Rectangle {
-                    x: (30 + 3.4 * RecycleShotDesk.aim) * unit - self.width / 2; y: 92 * unit;
-                    width: 2px; height: 26 * unit; border-radius: 1px; background: court.aligned ? Theme.accent : Theme.line;
+            init => { self.focus(); }
+            accessible-role: slider; accessible-label: "Aim. Target " + RecycleShotDesk.target + " out of 100.";
+            accessible-value: round(RecycleShotDesk.aim); accessible-value-minimum: 0; accessible-value-maximum: 100; accessible-value-step: 2;
+            accessible-enabled: waiting;
+            accessible-action-increment => { turn-aim(2); }
+            accessible-action-decrement => { turn-aim(-2); }
+            accessible-action-set-value(value) => { if value.is-float() { turn-aim(value.to-float() - RecycleShotDesk.aim); } }
+            accessible-action-default => { if waiting { RecycleShotDesk.action(1); } }
+            key-pressed(event) => {
+                if event.text == Key.LeftArrow { turn-aim(-2); return accept; }
+                if event.text == Key.RightArrow { turn-aim(2); return accept; }
+                if event.text == Key.Return || event.text == " " {
+                    if waiting && !event.repeat { RecycleShotDesk.action(1); }
+                    return accept;
                 }
-                // The back of the bin, the ball, and the front that hides a ball inside.
-                Rectangle {
-                    x: bin - 27 * unit; y: 121 * unit; width: 54 * unit; height: 14 * unit;
-                    border-radius: 5 * unit; background: Theme.canvas; border-width: 1.5px; border-color: Theme.accent;
-                }
-                Rectangle {
-                    property <float> fold: RecycleShotDesk.crumpled ? 1 : 0;
-                    animate fold { duration: RecycleShotDesk.crumpled ? 160ms : 0ms; easing: ease-out; }
-                    width: (23 - 5 * fold) * unit; height: (29 - 11 * fold) * unit;
-                    x: RecycleShotDesk.ball-x * unit - self.width / 2; y: (RecycleShotDesk.ball-y + 9) * unit - self.height;
-                    border-radius: (2 + 7 * fold) * unit; background: Theme.ink;
-                    transform-rotation: RecycleShotDesk.ball-turn * 1deg;
-                    Rectangle { x: 0.22 * parent.width; y: 0.36 * parent.height; width: (0.54 - 0.2 * parent.fold) * parent.width; height: 1px; background: Theme.canvas; }
-                    Rectangle { x: (0.22 + 0.2 * parent.fold) * parent.width; y: 0.60 * parent.height; width: 0.38 * parent.width; height: 1px; background: Theme.canvas; }
-                }
-                Rectangle {
-                    x: bin - 27 * unit; y: 128 * unit; width: 54 * unit; height: 62 * unit;
-                    border-bottom-left-radius: 7 * unit; border-bottom-right-radius: 7 * unit;
-                    background: Theme.surface; border-width: 1.5px; border-color: Theme.accent;
-                    Glyph { width: 22 * unit; height: 22 * unit; tint: Theme.accent; commands: FileIcon.path("delete"); }
-                }
+                return reject;
+            }
+            scene := ShotScene {}
+            Rectangle {
+                border-radius: 12px; border-width: 1px; border-color: keys.has-focus ? Theme.accent.with-alpha(0.4) : Theme.rim;
             }
             hand := TouchArea {
-                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
+                enabled: waiting;
+                mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
                 function report(step: int) {
-                    RecycleShotDesk.swipe(step, (self.mouse-x - field.x) / court.unit, (self.mouse-y - field.y) / court.unit);
+                    RecycleShotDesk.swipe(step, (self.mouse-x - scene.left) / scene.scale, (self.mouse-y - scene.top) / scene.scale);
                 }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.cancel { report(3); }
-                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { report(0); }
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { keys.focus(); report(0); }
                     if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { report(2); }
                 }
                 moved => { if self.pressed { report(1); } }
             }
-        }
-        if !quiet-mode: Slider {
-            minimum: 0; maximum: 100; value <=> RecycleShotDesk.aim;
-            enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying;
-            changed(value) => { RecycleShotDesk.action(5); }
-            accessible-label: "Aim. Target " + RecycleShotDesk.target + " out of 100.";
         }
         Text {
             text: quiet-mode && RecycleShotDesk.ready ? "Move the listed items to the Recycle Bin." : RecycleShotDesk.message;
@@ -107,20 +221,21 @@ export component RecycleShotSheet inherits Sheet {
         }
         HorizontalLayout {
             spacing: 7px;
-            Button { text: "Cancel"; compact: true; quiet: true; init => { self.focus-button(); } clicked => { finish(); } }
+            Button { text: "Cancel"; compact: true; quiet: true; init => { if quiet-mode { self.focus-button(); } } clicked => { finish(); } }
             if !quiet-mode: Button {
                 text: RecycleShotDesk.sound ? "Sound on" : "Sound off"; compact: true; quiet: true;
                 accessible-name: RecycleShotDesk.sound ? "Mute Recycle Shot" : "Enable Recycle Shot sound";
+                glyph: RecycleShotDesk.sound ? "M 2 6 H 5 L 9 2.5 V 13.5 L 5 10 H 2 Z M 11.5 5.5 A 3.5 3.5 0 0 1 11.5 10.5 M 13 3.5 A 6 6 0 0 1 13 12.5" : "M 2 6 H 5 L 9 2.5 V 13.5 L 5 10 H 2 Z M 11.5 6 L 15 10 M 15 6 L 11.5 10";
                 clicked => { RecycleShotDesk.sound = !RecycleShotDesk.sound; }
             }
             Rectangle { horizontal-stretch: 1; }
             Button {
-                text: "Recycle directly"; compact: true; primary: quiet-mode;
-                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying; clicked => { RecycleShotDesk.action(3); }
+                text: "Recycle directly"; compact: true; primary: quiet-mode; quiet: !quiet-mode;
+                enabled: waiting; clicked => { RecycleShotDesk.action(3); }
             }
             if !quiet-mode: Button {
                 text: "Take shot"; compact: true; primary: true;
-                enabled: RecycleShotDesk.ready && !RecycleShotDesk.flying; clicked => { RecycleShotDesk.action(1); }
+                enabled: waiting; clicked => { RecycleShotDesk.action(1); }
             }
         }
     }

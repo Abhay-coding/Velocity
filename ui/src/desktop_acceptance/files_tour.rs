@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use velocity_core::VelocityResult;
 
 use super::{failure, on_ui, ui_wait};
-use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, SearchBar, SettingsDesk, TagDesk, Theme, TourDesk, WelcomeDesk};
+use crate::{workspace::rehearse, BatchDialog, BarDesk, CommandState, CopyFinder, FileCommand, FileDesk, PackDialog, PlaceDesk, RecycleShotDesk, SearchBar, SettingsDesk, TagDesk, Theme, TourDesk, WelcomeDesk};
 
 /// Runs a command by its name, as from the palette.
 fn command(ui: &SearchBar, name: &str) {
@@ -883,6 +883,58 @@ impl Tour<'_> {
         .await?
         .then_some(())
         .ok_or_else(|| failure(&format!("Could not capture {name}")))
+    }
+
+    /// Recycle Shot from the first look to a score, with a file that is never recycled.
+    async fn shot_game(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Studio");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("Draft plan.pdf"), "draft")?;
+        self.go(folder).await?;
+        self.pick("Draft plan.pdf").await?;
+        on_ui(self.ui, |ui| {
+            ui.global::<SettingsDesk>().invoke_turn("recycle-shot".into(), true);
+            ui.global::<RecycleShotDesk>().invoke_start();
+        })
+        .await?;
+        ui_wait(self.ui, "the reviewed file", |ui| ui.global::<RecycleShotDesk>().get_ready()).await?;
+        self.shot("shot-ready").await?;
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<RecycleShotDesk>();
+            desk.invoke_swipe(0, 110., 180.);
+            // The first pull that will score.
+            for x in 0..60 {
+                desk.invoke_swipe(1, 110. - x as f32 * 0.5, 235.);
+                if desk.get_lined_up() {
+                    break;
+                }
+            }
+        })
+        .await?;
+        ensure(on_ui(self.ui, |ui| ui.global::<RecycleShotDesk>().get_lined_up()).await?, "No pull would score")?;
+        self.shot("shot-pull").await?;
+        let light = |on: bool| on_ui(self.ui, move |ui| ui.global::<Theme>().set_dark(!on));
+        light(true).await?;
+        self.shot("shot-light").await?;
+        light(false).await?;
+        // Pictures take longer than a throw, so these two are set up and nothing moves in them.
+        on_ui(self.ui, |ui| {
+            let desk = ui.global::<RecycleShotDesk>();
+            desk.invoke_swipe(3, 0., 0.);
+            desk.set_crumpled(true);
+            desk.set_ball_x(desk.get_bin_x());
+            desk.set_ball_y(181.);
+            desk.set_sway(4.);
+            desk.set_cheer("Swish!".into());
+            desk.set_scored(true);
+        })
+        .await?;
+        on_ui(self.ui, |ui| ui.window().take_snapshot().is_ok()).await?;
+        sleep(Duration::from_millis(90)).await;
+        let path = self.shots.join("shot-score.png");
+        on_ui(self.ui, move |ui| ui.window().take_snapshot().is_ok_and(|picture| image::save_buffer(path, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).is_ok())).await?;
+        on_ui(self.ui, |ui| ui.global::<RecycleShotDesk>().invoke_action(0)).await?;
+        ensure(self.root.join("Studio").join("Draft plan.pdf").is_file(), "The file is gone")
     }
 
     async fn toolbar(&self) -> VelocityResult<()> {
@@ -2024,6 +2076,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(hints);
     stage!(icons);
     stage!(toolbar);
+    stage!(shot_game);
     stage!(tour);
     stage!(welcome);
     stage!(clean_up);

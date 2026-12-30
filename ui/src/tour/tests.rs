@@ -1039,7 +1039,10 @@ fn the_ball_moves_while_it_flies_and_rests_with_the_window() {
         (ticks.get() - before, turns)
     };
     desk.set_selection("Holiday plan.pdf, Lake sunset.jpg".into());
-    desk.set_message("Swipe upward on the court, or aim with the slider and choose Take shot.".into());
+    desk.set_message("Pull the page back and let go.".into());
+    desk.set_category("pdf".into());
+    desk.set_count(2);
+    desk.set_guide(slint::ModelRc::new(slint::VecModel::from((0..11).map(|i| crate::CourtPoint { x: 118. + i as f32 * 8., y: 155. - i as f32 * 21. + (i * i) as f32 * 1.3 }).collect::<Vec<_>>())));
     desk.set_target(65);
     desk.set_bin_x(251.);
     desk.set_aim(35.);
@@ -1050,6 +1053,16 @@ fn the_ball_moves_while_it_flies_and_rests_with_the_window() {
     desk.set_crumpled(true);
     desk.set_flying(true);
     for (name, x, y, turn) in [("shot-air", 190., 60., 130.), ("shot-in", 251., 160., 200.)] {
+        desk.set_scored(name == "shot-in");
+        desk.set_cheer("Swish!".into());
+        if name == "shot-in" {
+            // The burst once jumped to its end, because nothing had watched its animation before.
+            slint::platform::update_timers_and_animations();
+            let first = room.draw();
+            watch();
+            watch();
+            assert!(first != room.draw(), "The burst starts where it ends");
+        }
         desk.set_ball_x(x);
         desk.set_ball_y(y);
         desk.set_ball_turn(turn);
@@ -1063,6 +1076,13 @@ fn the_ball_moves_while_it_flies_and_rests_with_the_window() {
     assert_eq!(watch().0, 0, "Nothing flies with reduced motion");
     room.shot("shot-calm");
     room.ui.global::<Theme>().set_windows_reduce_motion(false);
+    desk.set_flying(false);
+    desk.set_scored(false);
+    desk.set_crumpled(false);
+    room.ui.global::<Theme>().set_dark(false);
+    room.turn();
+    watch();
+    room.shot("shot-light");
     desk.set_open(false);
     room.turn();
     assert_eq!(watch().0, 0, "Nothing runs behind a closed sheet");

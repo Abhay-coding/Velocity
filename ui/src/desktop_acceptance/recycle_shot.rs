@@ -72,7 +72,9 @@ pub(super) async fn verify(
 
     open(workspace).await?;
     aim(workspace, 18.).await?;
-    wait(workspace, "a miss", |ui| ui.global::<RecycleShotDesk>().get_message().starts_with("Missed")).await?;
+    if let Err(error) = wait(workspace, "a miss", |ui| ui.global::<RecycleShotDesk>().get_message().starts_with("Missed")).await {
+        return Err(failure(&format!("{error}. {}", state(workspace).await?)));
+    }
     if !path.is_file() || !on_ui(workspace, |ui| ui.global::<FileDesk>().get_question().is_empty()).await? {
         return Err(failure("A miss did something to the file"));
     }
@@ -160,5 +162,21 @@ async fn untouched(workspace: &Weak<WorkspaceWindow>, path: &Path, what: &str) -
         !desk.get_open() && !desk.get_flying() && ui.global::<FileDesk>().get_question().is_empty() && !ui.get_transfer_busy()
     })
     .await?;
-    if quiet && path.is_file() { Ok(()) } else { Err(failure(&format!("{what} did not stop the throw"))) }
+    if quiet && path.is_file() {
+        return Ok(());
+    }
+    Err(failure(&format!("{what} did not stop the throw. {}", state(workspace).await?)))
+}
+
+async fn state(workspace: &Weak<WorkspaceWindow>) -> VelocityResult<String> {
+    on_ui(workspace, |ui| {
+        let desk = ui.global::<RecycleShotDesk>();
+        let own = crate::window_placement::window_handle(ui.window()).map(|hwnd| hwnd as usize);
+        format!(
+            "open {}, flying {}, ball {:.0} {:.0}, message {:?}, question {:?}, notice {:?}, busy {}, own {own:?}, in front {}",
+            desk.get_open(), desk.get_flying(), desk.get_ball_x(), desk.get_ball_y(), desk.get_message(),
+            ui.global::<FileDesk>().get_question(), ui.get_action_notice(), ui.get_transfer_busy(), crate::window_placement::foreground_window()
+        )
+    })
+    .await
 }

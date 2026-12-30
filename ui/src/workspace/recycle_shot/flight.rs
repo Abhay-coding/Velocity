@@ -1,4 +1,4 @@
-//! How the paper ball flies. The court is 400 by 200 units with its origin at the top left.
+//! How the paper ball flies. The court is 400 by 225 units with its origin at the top left.
 //!
 //! Time passes in fixed steps, so a throw ends the same way at every frame rate.
 
@@ -25,7 +25,11 @@ const LOB: f32 = 545.;
 /// Nobody waits longer than this for a ball that balances on the rim.
 const PATIENCE: f32 = 5.;
 /// The ball stays in the bin for a moment before anything happens.
-const HOLD: f32 = 0.22;
+const HOLD: f32 = 0.9;
+/// The hand pulls the ball back no further than this.
+pub(super) const PULL: f32 = 70.;
+/// The guide shows this share of the way to the first thing in it. The rest is up to the player.
+const SHOWN: f32 = 0.68;
 /// A window that hung does not fast-forward the ball.
 const CATCH_UP: f32 = 0.1;
 
@@ -60,9 +64,14 @@ pub(super) struct Flight {
     speed: (f32, f32),
     bin: f32,
     spare: f32,
-    age: f32,
+    pub age: f32,
     entered: Option<f32>,
     ended: bool,
+    /// How far the bin leans and how fast that changes, in degrees.
+    pub sway: f32,
+    swing: f32,
+    /// It touched something before it dropped in.
+    pub touched: bool,
 }
 
 /// Where an aim or a target from 0 to 100 is on the court.
@@ -70,9 +79,14 @@ pub(super) fn place(aim: f32) -> f32 {
     30. + aim.clamp(0., 100.) * 3.4
 }
 
+/// The aim that comes down at this place.
+pub(super) fn aim(x: f32) -> f32 {
+    ((x - 30.) / 3.4).clamp(0., 100.)
+}
+
 impl Flight {
     fn new(speed: (f32, f32), target: i32) -> Self {
-        Self { at: START, turn: 0., speed, bin: place(target as f32), spare: 0., age: 0., entered: None, ended: false }
+        Self { at: START, turn: 0., speed, bin: place(target as f32), spare: 0., age: 0., entered: None, ended: false, sway: 0., swing: 0., touched: false }
     }
 
     /// The slider and the keyboard choose where the ball comes down at the height of the mouth.
@@ -98,6 +112,42 @@ impl Flight {
         Some(Self::new((speed.0 * share, speed.1 * share), target))
     }
 
+    /// The ball was pulled back by this much and let go, like from a slingshot.
+    pub(super) fn pulled(by: (f32, f32), target: i32) -> Option<Self> {
+        let share = FASTEST / PULL;
+        Self::swiped((-by.0 * share, -by.1 * share), target)
+    }
+
+    /// Whether this throw will score.
+    pub(super) fn scores(&self) -> bool {
+        let mut ball = self.clone();
+        loop {
+            if let Some(end) = ball.advance(CATCH_UP).end {
+                return end == End::Scored;
+            }
+        }
+    }
+
+    /// The first part of the way, for the dots that show it.
+    pub(super) fn guide(&self) -> Vec<(f32, f32)> {
+        let (mut ball, mut frame, mut way) = (self.clone(), Frame::default(), Vec::new());
+        for step in 1.. {
+            ball.step(&mut frame);
+            if ball.touched || ball.entered.is_some() || ball.ended {
+                break;
+            }
+            if step % 12 == 0 {
+                way.push(ball.at);
+            }
+        }
+        way.truncate((way.len() as f32 * SHOWN) as usize);
+        way
+    }
+
+    pub(super) fn inside(&self) -> bool {
+        self.entered.is_some()
+    }
+
     pub(super) fn advance(&mut self, seconds: f32) -> Frame {
         let mut frame = Frame::default();
         if !seconds.is_finite() || seconds <= 0. {
@@ -113,6 +163,9 @@ impl Flight {
 
     fn step(&mut self, frame: &mut Frame) {
         self.age += STEP;
+        // The bin rocks like a spring and calms down.
+        self.swing += (-420. * self.sway - 9. * self.swing) * STEP;
+        self.sway += self.swing * STEP;
         let before = self.at.1;
         self.speed.1 += GRAVITY * STEP;
         self.speed.0 *= 1. - DRAG * STEP;
@@ -140,6 +193,8 @@ impl Flight {
             if far > 0. && far < RADIUS + RIM {
                 let away = (x / far, y / far);
                 self.at = (side + away.0 * (RADIUS + RIM), near + away.1 * (RADIUS + RIM));
+                let push = (self.speed.0 * away.0 + self.speed.1 * away.1).min(0.) * away.0;
+                self.swing = (self.swing + push * 0.5).clamp(-130., 130.);
                 self.bounce(away, if near == MOUTH { Touch::Rim } else { Touch::Wall }, frame);
             }
         }
@@ -148,6 +203,7 @@ impl Flight {
         let between = (self.at.0 - self.bin).abs() < HALF;
         if self.entered.is_none() && between && self.speed.1 > 0. && before <= MOUTH + RADIUS && self.at.1 > MOUTH + RADIUS {
             self.entered = Some(self.age);
+            self.swing = (self.swing + self.speed.0.signum() * 45.).clamp(-130., 130.);
             frame.touches.push(Touch::Entry);
         }
         let resting = self.at.1 >= FLOOR - RADIUS - 0.1 && self.speed.0.hypot(self.speed.1) < 14.;
@@ -166,6 +222,7 @@ impl Flight {
         if into >= 0. {
             return;
         }
+        self.touched |= self.entered.is_none();
         let back = if into < -40. { 1.42 } else { 1. };
         self.speed.0 -= into * back * away.0;
         self.speed.1 -= into * back * away.1;
@@ -261,6 +318,41 @@ mod tests {
         let fast = Flight::swiped((9000., -90000.), 65).unwrap();
         assert!(fast.speed.0.hypot(fast.speed.1) <= FASTEST + 0.1);
         assert!((-1000..=1000).any(|x| play(Flight::swiped((x as f32, -560.), 65).unwrap(), at(60.)).0 == End::Scored));
+    }
+
+    #[test]
+    fn a_pull_throws_the_other_way_and_the_guide_tells_the_truth() {
+        assert!(Flight::pulled((0., 0.), 65).is_none() && Flight::pulled((0., -40.), 65).is_none());
+        for target in TARGETS {
+            let pulls = (-70..=0).flat_map(|x| (17..=70).map(move |y| (x as f32, y as f32))).filter(|pull| pull.0.hypot(pull.1) <= PULL);
+            let mut hits = 0;
+            for pull in pulls.step_by(7) {
+                let throw = Flight::pulled(pull, target).unwrap();
+                let scores = throw.scores();
+                hits += usize::from(scores);
+                assert_eq!(play(throw.clone(), at(60.)).0 == End::Scored, scores, "{target} {pull:?}");
+                let guide = throw.guide();
+                assert!(guide.len() < 40 && guide.iter().all(|dot| dot.1 < FLOOR && dot.0 > START.0 - 1.), "{guide:?}");
+            }
+            assert!(hits > 3, "{hits} pulls hit {target}");
+        }
+    }
+
+    #[test]
+    fn the_bin_rocks_when_it_is_hit_and_calms_down() {
+        let mut most = 0f32;
+        for aim in 0..=100 {
+            let mut ball = Flight::aimed(aim as f32, 65);
+            loop {
+                let frame = ball.advance(1. / 60.);
+                most = most.max(ball.sway.abs());
+                if frame.end.is_some() {
+                    break;
+                }
+            }
+            assert!(ball.sway.is_finite());
+        }
+        assert!((1.5..12.).contains(&most), "{most} degrees");
     }
 
     #[test]

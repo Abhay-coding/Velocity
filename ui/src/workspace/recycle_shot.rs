@@ -9,14 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use super::{
     model::ReadKey,
     queue::{Kind, Request},
     Browser,
 };
-use crate::{file_jobs, RecycleShotDesk, Theme, WorkspaceWindow};
+use crate::{file_jobs, CourtPoint, RecycleShotDesk, Theme, WorkspaceWindow};
 
 mod flight;
 use flight::{End, Flight, Touch};
@@ -28,6 +28,9 @@ struct Shot {
     target: i32,
     /// The ball in the air and when it last moved.
     flying: Option<(Flight, Instant)>,
+    /// Where the hand let go, seen from the place where a throw begins. The ball leaves from there.
+    lead: (f32, f32),
+    throws: u32,
 }
 
 /// How far back a swipe counts. A hand that stops first throws nothing.
@@ -57,7 +60,10 @@ fn in_front(ui: &WorkspaceWindow) -> bool {
         return false;
     }
     crate::window_placement::window_handle(ui.window())
-        .is_none_or(|hwnd| hwnd as usize == crate::window_placement::foreground_window())
+        .is_none_or(|hwnd| {
+            // A minimized window stays the one in front when no other can take its place.
+            hwnd as usize == crate::window_placement::foreground_window() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } == 0
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -128,10 +134,54 @@ fn noise(sound: Sound) -> Vec<u8> {
     data
 }
 
-fn show(desk: &RecycleShotDesk, ball: &Flight) {
-    desk.set_ball_x(ball.at.0);
-    desk.set_ball_y(ball.at.1);
+/// The ball moves this much slower than the hand that pulls it.
+const GRIP: f32 = 0.42;
+/// A shorter way is a click.
+const CLICK: f32 = 4.;
+const TRAIL: usize = 9;
+const HELP: &str = "Pull the page back and let go. You can also flick it upward, or aim with ← and → and press Enter.";
+
+fn point((x, y): (f32, f32)) -> CourtPoint {
+    CourtPoint { x, y }
+}
+
+fn show(desk: &RecycleShotDesk, ball: &Flight, lead: (f32, f32)) {
+    // The rest of the way from the hand to the start is gone after a moment.
+    let left = (1. - ball.age / 0.12).max(0.);
+    desk.set_ball_x(ball.at.0 + lead.0 * left);
+    desk.set_ball_y(ball.at.1 + lead.1 * left);
     desk.set_ball_turn(ball.turn);
+    desk.set_sway(ball.sway);
+}
+
+/// The ball leaves its last places behind it, the newest first.
+fn trace(trail: &VecModel<CourtPoint>, desk: &RecycleShotDesk, fresh: bool) {
+    let now = point((desk.get_ball_x(), desk.get_ball_y()));
+    if fresh {
+        return trail.set_vec(vec![now; TRAIL]);
+    }
+    for row in (1..TRAIL).rev() {
+        if let Some(before) = trail.row_data(row - 1) {
+            trail.set_row_data(row, before);
+        }
+    }
+    trail.set_row_data(0, now);
+}
+
+fn guide(desk: &RecycleShotDesk, throw: Option<&Flight>) {
+    desk.set_guide(ModelRc::new(VecModel::from(throw.map(Flight::guide).unwrap_or_default().into_iter().map(point).collect::<Vec<_>>())));
+    desk.set_lined_up(throw.is_some_and(Flight::scores));
+}
+
+fn guide_aim(desk: &RecycleShotDesk) {
+    guide(desk, Some(&Flight::aimed(desk.get_aim(), desk.get_target())));
+}
+
+/// The hand went this far from where it took the ball.
+fn pull(from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+    let by = (to.0 - from.0, to.1 - from.1);
+    let share = (flight::PULL / by.0.hypot(by.1).max(0.01)).min(1.);
+    (by.0 * share, by.1 * share)
 }
 
 /// The ball is back where a throw begins.
@@ -139,15 +189,23 @@ fn pick_up(desk: &RecycleShotDesk) {
     desk.set_ball_x(flight::START.0);
     desk.set_ball_y(flight::START.1);
     desk.set_ball_turn(0.);
+    desk.set_sway(0.);
+    desk.set_held(false);
+    desk.set_crumpled(false);
+    guide_aim(desk);
 }
 
-fn release(ui: &WorkspaceWindow, shot: &mut Shot, throw: Flight) {
+fn release(ui: &WorkspaceWindow, shot: &mut Shot, trail: &VecModel<CourtPoint>, throw: Flight, lead: (f32, f32)) {
     let theme = ui.global::<Theme>();
     if theme.get_reduce_motion() || theme.get_high_contrast() || shot.flying.is_some() {
         return;
     }
     let desk = ui.global::<RecycleShotDesk>();
-    show(&desk, &throw);
+    show(&desk, &throw, lead);
+    trace(trail, &desk, true);
+    desk.set_held(false);
+    shot.lead = lead;
+    shot.throws += 1;
     shot.flying = Some((throw, Instant::now()));
     if desk.get_sound() {
         effect(Sound::Release);
@@ -162,6 +220,8 @@ impl Browser {
         let revision = Rc::new(std::cell::Cell::new(0u64));
         let pending = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
         let desk = ui.global::<RecycleShotDesk>();
+        let trace_model = Rc::new(VecModel::<CourtPoint>::default());
+        desk.set_trail(ModelRc::from(trace_model.clone()));
         let (browser, weak, current_start, generation) = (
             self.clone(),
             ui.as_weak(),
@@ -216,7 +276,10 @@ impl Browser {
             desk.set_bin_x(flight::place(target as f32));
             desk.set_aim(35.0);
             desk.set_flying(false);
-            desk.set_crumpled(false);
+            desk.set_scored(false);
+            desk.set_count(paths.len() as i32);
+            desk.set_folder(paths[0].is_dir());
+            desk.set_category(crate::file_icon_category(&paths[0]).into());
             pick_up(&desk);
             desk.set_ready(false);
             desk.set_message("Checking the selected items…".into());
@@ -263,18 +326,25 @@ impl Browser {
                     identities: Arc::new(identities),
                     target: desk.get_target(),
                     flying: None,
+                    lead: (0., 0.),
+                    throws: 0,
                 }));
                 desk.set_ready(true);
-                desk.set_message("Swipe upward on the court, or aim with the slider and choose Take shot.".into());
+                desk.set_message(HELP.into());
             });
         });
         let (weak, state) = (ui.as_weak(), current.clone());
         let trail = RefCell::new(Trail::new());
+        let grabbed = std::cell::Cell::new((0f32, 0f32));
+        let tail = trace_model.clone();
         // 0 pressed, 1 moved, 2 released, 3 given up.
         desk.on_swipe(move |step, x, y| {
             let Some(ui) = weak.upgrade() else { return };
             let desk = ui.global::<RecycleShotDesk>();
             let mut trail = trail.borrow_mut();
+            if step == 3 && desk.get_held() && !desk.get_flying() {
+                pick_up(&desk);
+            }
             if step == 0 || step == 3 || !desk.get_open() || !desk.get_ready() || desk.get_flying() {
                 trail.clear();
             }
@@ -283,8 +353,20 @@ impl Browser {
             }
             if step == 0 {
                 pick_up(&desk);
+                grabbed.set((x, y));
             } else if trail.is_empty() {
                 return;
+            }
+            let by = pull(grabbed.get(), (x, y));
+            let far = by.0.hypot(by.1) > CLICK;
+            // The hand holds a ball, and the floor is not far below it.
+            let lead = (by.0 * GRIP, (by.1 * GRIP).min(24.));
+            if far {
+                desk.set_held(true);
+                desk.set_crumpled(true);
+                desk.set_ball_x(flight::START.0 + lead.0);
+                desk.set_ball_y(flight::START.1 + lead.1);
+                guide(&desk, Flight::pulled(by, desk.get_target()).as_ref());
             }
             let now = Instant::now();
             trail.retain(|point| now - point.0 <= SWIPE);
@@ -296,12 +378,21 @@ impl Browser {
             trail.clear();
             let mut state = state.borrow_mut();
             let Some(shot) = state.as_mut() else { return };
-            match speed.and_then(|speed| Flight::swiped(speed, shot.target)) {
-                Some(throw) => release(&ui, shot, throw),
-                None => desk.set_message("Swipe upward a little faster, or use the aim slider.".into()),
+            if !far && !desk.get_held() {
+                // A click aims at that place, for a hand that does not drag.
+                desk.set_aim(flight::aim(x));
+                guide_aim(&desk);
+                return;
+            }
+            match speed.and_then(|speed| Flight::swiped(speed, shot.target)).or_else(|| Flight::pulled(by, shot.target)) {
+                Some(throw) => release(&ui, shot, &tail, throw, lead),
+                None => {
+                    pick_up(&desk);
+                    desk.set_message("Pull the page further back and let go, or flick it upward a little faster.".into());
+                }
             }
         });
-        let (weak, browser, state) = (ui.as_weak(), self.clone(), current.clone());
+        let (weak, browser, state, tail) = (ui.as_weak(), self.clone(), current.clone(), trace_model.clone());
         desk.on_tick(move || {
             let Some(ui) = weak.upgrade() else { return };
             let desk = ui.global::<RecycleShotDesk>();
@@ -319,11 +410,18 @@ impl Browser {
             }
             let frame = {
                 let mut state = state.borrow_mut();
-                let Some((ball, moved)) = state.as_mut().and_then(|shot| shot.flying.as_mut()) else { return };
+                let Some(shot) = state.as_mut() else { return };
+                let lead = shot.lead;
+                let Some((ball, moved)) = shot.flying.as_mut() else { return };
                 let now = Instant::now();
                 let frame = ball.advance((now - *moved).as_secs_f32());
                 *moved = now;
-                show(&desk, ball);
+                show(&desk, ball, lead);
+                trace(&tail, &desk, false);
+                if ball.inside() && !desk.get_scored() {
+                    desk.set_cheer(if ball.touched { "Nice shot!" } else { "Swish!" }.into());
+                    desk.set_scored(true);
+                }
                 frame
             };
             if desk.get_sound() {
@@ -334,10 +432,22 @@ impl Browser {
             let Some(end) = frame.end else { return };
             desk.set_flying(false);
             if end == End::Missed {
-                if let Some(shot) = state.borrow_mut().as_mut() {
+                let Some(throws) = state.borrow_mut().as_mut().map(|shot| {
                     shot.flying = None;
-                }
+                    shot.throws
+                }) else {
+                    return;
+                };
                 desk.set_message("Missed. The files are still in place. Adjust your aim and try again.".into());
+                let (weak, state) = (ui.as_weak(), state.clone());
+                slint::Timer::single_shot(Duration::from_millis(450), move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let desk = ui.global::<RecycleShotDesk>();
+                    let same = state.borrow().as_ref().is_some_and(|shot| shot.throws == throws && shot.flying.is_none());
+                    if same && !desk.get_held() {
+                        pick_up(&desk);
+                    }
+                });
                 return;
             }
             let Some(shot) = state.borrow_mut().take() else { return };
@@ -345,7 +455,7 @@ impl Browser {
             ui.invoke_focus_list();
             browser.commit_shot(&ui, shot);
         });
-        let (weak, browser) = (ui.as_weak(), self.clone());
+        let (weak, browser, tail) = (ui.as_weak(), self.clone(), trace_model);
         desk.on_action(move |action| {
             let Some(ui) = weak.upgrade() else { return };
             let desk = ui.global::<RecycleShotDesk>();
@@ -366,7 +476,7 @@ impl Browser {
                 let mut state = current.borrow_mut();
                 let Some(shot) = state.as_mut() else { return };
                 let throw = Flight::aimed(desk.get_aim(), shot.target);
-                release(&ui, shot, throw);
+                release(&ui, shot, &tail, throw, (0., 0.));
                 return;
             }
             if action == 4 {

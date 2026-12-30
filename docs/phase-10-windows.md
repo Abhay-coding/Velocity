@@ -34,7 +34,7 @@ On 12 December, an offline standard-user Windows 11 x64 guest booted from a disp
 
 - Web bookmarks adds renaming, collection removal with links retained in Inbox, list and card views, and local TOML import and export.
 - The explicit paired-device command checks for a compatible KDE Connect installation. Browse hands off authorized storage to the provider. Sending requires a reachable recipient and reviewed local files.
-- The optional Recycle Shot sheet accepts a swipe or keyboard aim. Its local sound effects are muted by default. The normal Recycle Bin queue records the outcome and Undo receipt.
+- The optional Recycle Shot sheet accepts a pull, a swipe or keyboard aim. Its local sound effects are muted by default. The normal Recycle Bin queue records the outcome and Undo receipt.
 - Temporary Search skips the installed settings directory and persistent NTFS snapshots. User-directed exports, browser launches, and filesystem changes take effect in their respective destinations.
 
 Keep the pilot artifacts, versioned feed, and checksums together. Extract the portable archive to a writable folder and launch `velocity-ui.exe` for a manual install. Keep a copy of the settings directory before changing versions. Stop active file operations and quit Velocity before rolling back. Windows **Installed apps** removes the installer build. A portable copy can be removed after disabling its Windows integrations in Settings and quitting the app. [Build and verification instructions](measuring.md#workspace-release-check)

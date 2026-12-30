@@ -706,7 +706,15 @@ fn recycle_shot_confirms_one_reviewed_job(desk: &Desk, root: &Path) {
     desk.until("Recycle Shot reviewed the fixture for a swipe", ready);
     shot.invoke_swipe(0, 110., 180.);
     shot.invoke_swipe(2, 110., 179.);
-    assert!(!shot.get_flying() && shot.get_message().starts_with("Swipe upward"));
+    assert!(!shot.get_flying() && (shot.get_aim() - 23.5).abs() < 0.1, "A click aims at its place");
+    // The hand holds the page as a ball and sees where it would go.
+    shot.invoke_swipe(0, 110., 180.);
+    shot.invoke_swipe(1, 96., 235.);
+    assert!(shot.get_held() && shot.get_crumpled() && shot.get_guide().row_count() > 4);
+    shot.invoke_swipe(1, 110., 150.);
+    std::thread::sleep(Duration::from_millis(130));
+    shot.invoke_swipe(2, 110., 150.);
+    assert!(!shot.get_flying() && !shot.get_held() && shot.get_message().starts_with("Pull the page further"));
     shot.invoke_swipe(2, 110., 20.);
     assert!(!shot.get_flying(), "A release without a press");
     let theme = desk.ui.global::<crate::Theme>();
@@ -721,6 +729,14 @@ fn recycle_shot_confirms_one_reviewed_job(desk: &Desk, root: &Path) {
     std::thread::sleep(Duration::from_millis(30));
     shot.invoke_swipe(2, 20., 120.);
     assert!(shot.get_flying());
+    land();
+    assert!(shot.get_message().starts_with("Missed") && path.is_file());
+    // Let go after a pull downward, without any speed.
+    shot.invoke_swipe(0, 110., 180.);
+    shot.invoke_swipe(1, 130., 230.);
+    std::thread::sleep(Duration::from_millis(130));
+    shot.invoke_swipe(2, 130., 230.);
+    assert!(shot.get_flying(), "A pull throws like a slingshot");
     land();
     assert!(shot.get_message().starts_with("Missed") && path.is_file());
     shot.invoke_action(0);
