@@ -1,4 +1,6 @@
 import { FileDesk, Question, TransferPanel } from "files.slint";
+import { FolderTools, FolderToolsSheet, UndoDesk, UndoSheet } from "folder-tools.slint";
+export { FolderTools, UndoDesk }
 import { DeviceShareDesk, DeviceShareSheet, RecycleShotDesk, RecycleShotSheet } from "paired-tools.slint";
 export { DeviceShareDesk, RecycleShotDesk }
 import { FileIcon, FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
@@ -597,7 +599,7 @@ export component SearchBar inherits VelocityWindow {
     function sheet-keeps-focus() -> bool {
         if TourDesk.open { TourDesk.refocus += 1; return true; }
         if WelcomeDesk.open { WelcomeDesk.refocus += 1; return true; }
-        return false;
+        return FolderTools.open || UndoDesk.open;
     }
     public function focus-list() { if !sheet-keeps-focus() { shell.focus-list(); } }
     public function show-address(value: string) { shell.show-address(value); }
@@ -2706,6 +2708,12 @@ export component SearchBar inherits VelocityWindow {
     if ExplorerMenu.open: ExplorerSheet {
         x: 0px; y: 0px; width: root.width; height: root.height;
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
+    }
+    if FolderTools.open: FolderToolsSheet { width: root.width; height: root.height; }
+    if UndoDesk.open: UndoSheet {
+        width: root.width; height: root.height;
+        reverse(redo) => { root.file-command(redo ? FileCommand.redo : FileCommand.undo); }
+        closed => { root.focus-list(); }
     }
     if RecycleShotDesk.open: RecycleShotSheet {
         width: root.width; height: root.height;

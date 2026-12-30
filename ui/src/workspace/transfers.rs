@@ -122,7 +122,21 @@ impl State {
         if let Ok(history) = self.history.try_lock() {
             ui.set_can_undo_transfer(!history.undo.is_empty());
             ui.set_can_redo_transfer(!history.redo.is_empty());
+            let desk = ui.global::<crate::UndoDesk>();
+            if desk.get_open() {
+                let rows = |stack: &[Vec<Receipt>]| -> ModelRc<slint::SharedString> {
+                    let rows = stack.iter().rev().filter_map(|step| {
+                        let mut label = step.first()?.history_label();
+                        if step.len() > 1 { label.push_str(&format!(" · {} steps", step.len())); }
+                        Some(label.into())
+                    }).collect::<Vec<_>>();
+                    ModelRc::new(VecModel::from(rows))
+                };
+                desk.set_undo(rows(&history.undo));
+                desk.set_redo(rows(&history.redo));
+            }
         }
+        ui.global::<crate::UndoDesk>().set_busy(ui.get_transfer_busy());
     }
 
     fn finish(&self, ui: &slint::Weak<WorkspaceWindow>, message: String) {
@@ -236,6 +250,9 @@ pub(super) fn row(job: &Job) -> TransferRow {
         },
         portion: job.portion(),
         problems: problems.join("\n").into(),
+        conflict_step: job.conflict_step,
+        conflict_kind: job.pending_conflicts.front().map_or(-1, |conflict| conflict.shape),
+        conflict_remaining: job.pending_conflicts.len() as i32,
         conflict_details: if job.phase == Phase::Asking { job.conflict_details.as_str().into() } else { "".into() },
         retry: job.can_retry(),
         reveal: job.folder.is_some(),
@@ -315,6 +332,10 @@ pub(super) fn unpacking(archives: Vec<PathBuf>, kind: Kind, secret: Secret) -> R
 }
 
 impl Browser {
+    pub(super) fn show_undo_history(&self, ui: &WorkspaceWindow) {
+        ui.global::<crate::UndoDesk>().set_open(true);
+        self.services.transfers.paint(ui);
+    }
     /// Extracts archives beside themselves, or tests them.
     pub(super) fn unpack(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>, kind: Kind, secret: Secret) {
         self.enqueue(ui, unpacking(archives, kind, secret));
@@ -439,11 +460,30 @@ impl Browser {
     }
 
     fn wire_queue(&self, ui: &WorkspaceWindow) {
+        let (weak, this) = (ui.as_weak(), self.clone());
+        ui.global::<crate::UndoDesk>().on_show(move || {
+            if let Some(ui) = weak.upgrade() {
+                this.show_undo_history(&ui);
+            }
+        });
         let desk = ui.global::<FileDesk>();
         let (weak, this) = (ui.as_weak(), self.clone());
         desk.on_transfer_action(move |id, action| {
             if let Some(ui) = weak.upgrade() {
                 this.transfer_action(&ui, id, action);
+            }
+        });
+        let (weak, this) = (ui.as_weak(), self.clone());
+        desk.on_conflict_answer(move |id, step, action, name, all| {
+            let Some(ui) = weak.upgrade() else { return "".into() };
+            let queue = &this.services.transfers.queue;
+            match queue.decide_item(id, step, action, &name, all) {
+                Ok(()) => {
+                    queue.pump(&this.services.runtime, &this.report(&ui));
+                    this.watch_transfers();
+                    "".into()
+                }
+                Err(error) => error.into(),
             }
         });
         let this = self.clone();

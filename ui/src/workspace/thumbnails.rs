@@ -131,7 +131,11 @@ impl Thumbnails {
                         let (index, image) = (*index, if crate::phones::is_phone(path) {
                             crate::phones::thumbnail(path, &token).and_then(|picture| crate::preview::small_picture(&picture, edge))
                         } else {
-                            picture(path, limit, edge, &token)
+                            if path.is_dir() {
+                                super::decorations::picture(path, limit, edge, &token)
+                            } else {
+                                picture(path, limit, edge, &token)
+                            }
                         });
                         let (revision, token, held) = (revision.clone(), token.clone(), held.clone());
                         let _ = weak.upgrade_in_event_loop(move |ui| {

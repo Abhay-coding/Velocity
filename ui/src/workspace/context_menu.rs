@@ -8,6 +8,7 @@ use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(super) enum Choice {
+    FolderIcon(bool),
     Options,
     Convert(convert::Format),
     Extract(Shape),
@@ -165,6 +166,11 @@ impl Browser {
                 Choice::TestArchive => browser.unpack(&ui, files, Kind::Test, Secret::default()),
                 Choice::Compress => browser.compress(&ui, files),
                 Choice::CompressWith => browser.open_packing(&ui, files),
+                Choice::FolderIcon(reset) => {
+                    if let Some(path) = files.into_iter().next() {
+                        browser.change_folder_icon(&ui, path, reset);
+                    }
+                }
                 Choice::Open => ui.invoke_open_row(ui.get_selected_row()),
                 Choice::Command(action) => browser.run_command(&ui, Target::Action(action)),
                 Choice::File(command) => ui.invoke_file_command(command),
@@ -271,6 +277,12 @@ impl Browser {
         let single = files.first().filter(|_| one);
         if local && files.iter().all(|file| file.parent().is_some()) {
             rows.insert(9, (Choice::Command(Action::CreateShortcut), "Create shortcut", "shortcut", editable, false));
+        }
+        if one && folder {
+            rows.push((Choice::FolderIcon(false), "Choose folder icon…", "picture", true, false));
+            if super::decorations::icon(&files[0]).is_some() {
+                rows.push((Choice::FolderIcon(true), "Reset folder icon", "folder", true, false));
+            }
         }
         if local {
             if source.as_ref().is_some_and(|access| access.recycle) && crate::options::recycle_shot_enabled() {

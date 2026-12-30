@@ -9,11 +9,11 @@ Velocity asks before replacing files, permanently deleting items, or emptying th
 Copies, moves and deletes run two at a time. Further jobs wait their turn. **Transfers** at the bottom of the window lists each job with its progress, speed and time left. You can pause, resume and cancel jobs, and retry the items that failed.
 
 - **Ask before deleting.** This setting is on by default. Turn it off to send selected items to the Recycle Bin immediately. Permanent deletion and emptying the Recycle Bin still require confirmation.
-- **Names that are taken.** Velocity asks once, before anything changes. You can keep both, skip or replace. A replaced file goes to the Recycle Bin first. Where a drive has no Recycle Bin, Velocity refuses to replace.
-- **Folders with the same name.** Replace merges them. Files that exist only in the target stay.
+- **Names that are taken.** Review conflicts in Transfers. Keep both, skip the incoming item, or enter a new name. You can apply a choice to the remaining matching conflicts. If a name becomes taken after review, use **Try again** to review that item.
+- **Replace file** puts the existing file in the Recycle Bin before publishing the incoming file. **Merge folders** keeps files that exist only in the destination and replaces matching files. Velocity leaves a conflicting file in place on drives without a Recycle Bin.
 - **Moves between drives.** The source leaves for the Recycle Bin only after every byte was copied and checked. If one item could not be copied, the source stays.
 - **Links.** Symbolic links and junctions are not followed. They are listed as skipped.
-- **Undo** covers copied files, moved files and folders, renames, new folders, new text files, shortcuts and items sent to the Recycle Bin. **Ctrl+Z** puts deleted items back where they were, and **Ctrl+Y** deletes them again. Copied folders are not covered, and neither is anything that has left the Recycle Bin.
+- **Undo** covers common file operations, including renames, moves, copies, and replaced files still in the Recycle Bin. Press **Ctrl+Alt+Z** to see the session's undo and redo history. **Ctrl+Z** undoes the latest operation and **Ctrl+Y** redoes it.
 
 Drag files between panes, tabs, folders, places and other apps. Dropping on the same drive moves, and dropping on another drive copies. Hold **Ctrl** to copy or **Shift** to move. A label at the pointer says what will happen.
 
@@ -75,6 +75,12 @@ A phone sends one file at a time. Thumbnails and previews go between the files o
 ## Views
 
 **View** offers the sizes File Explorer has, with the same keys. Each pane remembers its own view.
+
+In a local folder, press **Ctrl+F** and open **Presets** to filter by filename, category, size, or modified date. Turn on **Include subfolders** to browse matching items together. Save a named preset to reuse its criteria in another folder. Use **Remember the current view** to save the layout for the current folder or apply it to its subfolders.
+
+In **Photos**, use the date bar or month menu to jump between groups by modified date. To customize a local folder, right-click it and use **Choose folder icon…**. Icon images are read from their saved local file paths.
+
+Open **Settings → Browsing** to reorder sections. Use **Settings → Appearance → Language** to switch between English, Spanish, and French. Some messages and Windows-provided labels retain their original language.
 
 | View | Keys |
 | --- | --- |

@@ -13,6 +13,7 @@ import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
 import { SettingsDesk } from "settings.slint";
 import { SwipeArea, SwipeArrow } from "swipe.slint";
+import { FolderTools } from "folder-tools.slint";
 import { BoxDesk, EmptySpace, SelectionBox } from "box-select.slint";
 import { FileTools, SwitchLine, Tile } from "file-tools.slint";
 import { Segments } from "rows.slint";
@@ -22,12 +23,13 @@ import { DockGuides, PaneArea, PaneLine, PaneStrip, PaneTab, TabChip, TabDesk, T
 // Two tabs beside each other are one tab, and pair has both names.
 export struct WorkspaceTab { id: int, name: string, address: string, pair: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, created: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string, folder-color: int }
-export struct WorkspacePlace { name: string, glyph: string, address: string, color: int, decoration: int }
+export struct WorkspacePlace { picture: image, section: int, reordered: bool, name: string, glyph: string, address: string, color: int, decoration: int }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, created: bool, size: bool, kind: bool, tile: int, folder-sizes: bool, category: int }
 export struct WorkspacePane {
     photo-months: [string],
     photo-starts: [int],
+    advanced-filter: bool,
     location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
     indexed: bool, computer: bool, home: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
@@ -109,7 +111,7 @@ export component RenameField inherits Rectangle {
         x: 6px; width: parent.width - 12px; height: parent.height;
         text: initial; color: Theme.ink; font-size: 13px * Theme.text-scale; single-line: true; vertical-alignment: center;
         selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
-        accessible-role: text-input; accessible-label: "New name";
+        accessible-role: text-input; accessible-label: @tr("Velocity" => "New name");
         init => { self.focus(); self.set-selection-offsets(0, stem); }
         edited => { root.edited(self.text); }
         accepted => { finish(true); }
@@ -363,7 +365,7 @@ component PanePanel inherits Rectangle {
             if position-label != "": Button { text: "Close " + position-label; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("close"); clicked => { TabDesk.pane-action(slot, 0, 3); } }
         }
         HorizontalLayout {
-            visible: filter-expanded || pane.indexed || pane.query != "" || pane.recursive || pane.view.category != 0;
+            visible: filter-expanded || pane.indexed || pane.query != "" || pane.recursive || pane.advanced-filter || pane.view.category != 0;
             height: self.visible ? max(38px, 35px * Theme.text-scale) : 0px;
             padding-left: 9px; padding-right: 9px; padding-top: 5px; padding-bottom: 5px;
             spacing: 5px; vertical-stretch: 0;
@@ -400,7 +402,7 @@ component PanePanel inherits Rectangle {
                 }
             }
             if !pane.indexed && !pane.computer && pane.title == "": Button {
-                text: "Subfolders"; accessible-name: "Include subfolders";
+                text: "Subfolders"; accessible-name: @tr("Velocity" => "Include subfolders");
                 filter: true; active: pane.recursive; quiet: true; compact: true;
                 glyph: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z M 8 8 V 11 M 6.5 9.5 H 9.5";
                 hide-caption: root.width < 390px;
@@ -409,6 +411,11 @@ component PanePanel inherits Rectangle {
             Button {
                 text: "Find"; quiet: true; compact: true;
                 clicked => { activate(); submit(filter.text, pane.recursive); keys.focus(); }
+            }
+            if !pane.indexed && !pane.computer && !pane.home && !pane.bin && !pane.phone.shown && !pane.archive.shown && pane.title == "": Button {
+                text: @tr("Velocity" => "Presets"); accessible-name: @tr("Velocity" => "Folder filters and views"); glyph: FileIcon.path("filter");
+                hide-caption: root.width < 520px; active: pane.advanced-filter; compact: true;
+                clicked => { activate(); FolderTools.show(); }
             }
         }
         if (filter-expanded || pane.query != "" || pane.recursive || pane.view.category != 0) &&
@@ -421,7 +428,7 @@ component PanePanel inherits Rectangle {
                 vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
             }
             ComboBox {
-                accessible-label: "File category";
+                accessible-label: @tr("Velocity" => "File category");
                 model: ["All items", "Folders", "Images", "Documents", "Videos", "Audio", "Archives", "Other"];
                 current-index: pane.view.category;
                 selected => { activate(); category(self.current-index); }
@@ -430,10 +437,24 @@ component PanePanel inherits Rectangle {
         if photos: HorizontalLayout {
             padding-left: 8px; padding-right: 8px; spacing: 8px;
             Text {
-                text: "Photos by modified date"; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                text: pane.photo-months.length > 0 ? pane.photo-months[clamp(month.current-index, 0, pane.photo-months.length - 1)] : "Photos by modified date";
+                color: Theme.muted; font-size: 12px * Theme.text-scale;
                 vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
             }
-            if pane.photo-months.length > 0: ComboBox {
+            if pane.photo-months.length > 1: Slider {
+                name: "Photo date bar"; live: true; horizontal-stretch: 2;
+                step: 1 / max(1, pane.photo-months.length - 1);
+                value: max(0, month.current-index) * self.step;
+                changed-to(value) => {
+                    let index = clamp(round(value * (pane.photo-months.length - 1)), 0, pane.photo-months.length - 1);
+                    if index != month.current-index {
+                        month.current-index = index;
+                        reveal(pane.photo-starts[index]);
+                    }
+                }
+            }
+            month := ComboBox {
+                visible: pane.photo-months.length > 0;
                 accessible-label: "Jump to photo month";
                 model: pane.photo-months;
                 selected => {
@@ -540,7 +561,7 @@ component PanePanel inherits Rectangle {
                 }
                 if event.text == Key.Return && !event.modifiers.alt && pane.selected >= 0 { open(pane.selected); return accept; }
                 if event.text == Key.Escape && quick-shown { quick-look(false); return accept; }
-                if event.text == Key.Escape && (pane.query != "" || pane.recursive) { clear(); return accept; }
+                if event.text == Key.Escape && (pane.query != "" || pane.recursive || pane.advanced-filter) { clear(); return accept; }
                 if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && event.text != Key.Escape {
                     let found = find-typed(event.text);
                     if found >= 0 { pick(found, false, false); reveal(found); }
@@ -1142,7 +1163,7 @@ export component WorkspaceShell inherits Rectangle {
             }
             Rectangle { height: Theme.sidebar-dividers ? 1px : 0px; background: Theme.divider; }
             Button {
-                text: "Places"; glyph-color: Theme.muted; text-size: 13px;
+                text: @tr("Velocity" => "Places"); glyph-color: Theme.muted; text-size: 13px;
                 accessible-name: places-wide ? "Collapse places" : "Expand places";
                 glyph: "M 2 3 H 14 V 13 H 2 Z M 6 3 V 13";
                 hide-caption: !places-wide; align-left: true; compact: true;
@@ -1152,7 +1173,7 @@ export component WorkspaceShell inherits Rectangle {
             }
             place-list := ListView {
                 vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off;
-                accessible-label: "Places";
+                accessible-label: @tr("Velocity" => "Places");
                 for place[index] in places: Rectangle {
                     property <bool> device: place.glyph == "phone" || place.glyph == "drive" || place.glyph == "usb";
                     property <bool> hidden-place: place.glyph == "settings" || (place.glyph == "tag" && !Theme.sidebar-tags) || (device && Theme.dock-devices);
@@ -1160,7 +1181,7 @@ export component WorkspaceShell inherits Rectangle {
                     property <length> inset: places-wide && (place.glyph == "phone" || place.glyph == "drive" || place.glyph == "usb") ? 16px : 0px;
                     // ListView never reports less than 50px, which is wider than the collapsed rail.
                     width: min(place-list.visible-width, rail.width - 12px);
-                    property <length> lead: Theme.sidebar-dividers && index > 0 && (place.glyph == "computer" || (place.glyph == "tag" && places[index - 1].glyph != "tag")) ? 9px : 0px;
+                    property <length> lead: Theme.sidebar-dividers && index > 0 && (place.reordered ? place.section != places[index - 1].section : (place.glyph == "computer" || (place.glyph == "tag" && places[index - 1].glyph != "tag"))) ? 9px : 0px;
                     height: hidden-place ? 0px : lead + round(root.place-height / 1phx) * 1phx;
                     if lead > 0px: Rectangle {
                         x: 5px; y: 4px; width: parent.width - 10px; height: 1px; background: Theme.divider;
@@ -1170,7 +1191,7 @@ export component WorkspaceShell inherits Rectangle {
                         kind: place.glyph == "home" ? "user" : place.glyph; text: place.glyph == "home" ? "User folder" : place.name; hide-caption: !places-wide;
                         active: browsing && ((place.address != "" && place.address == location) || (place.glyph == "tag" && place.name == current.title) || (current.computer && (place.name == location || (location == "" && place.glyph == "computer"))));
                         hue: place.color;
-                        decoration: place.decoration;
+                        decoration: place.decoration; art: place.picture;
                         clicked => { open-place(index); }
                         context(x, y) => { close-menus(); PlaceDesk.open-menu(index, x, y); }
                     }
@@ -1196,7 +1217,7 @@ export component WorkspaceShell inherits Rectangle {
                         height: device ? root.place-height : 0px; width: rail.width - 12px;
                         if device: PlaceButton {
                             width: parent.width; height: parent.height;
-                            text: place.name; kind: place.glyph; hide-caption: !places-wide; decoration: place.decoration;
+                            text: place.name; kind: place.glyph; hide-caption: !places-wide; decoration: place.decoration; art: place.picture;
                             active: browsing && place.address != "" && location == place.address;
                             clicked => { open-place(index); }
                             context(x, y) => { close-menus(); PlaceDesk.open-menu(index, x, y); }
@@ -1209,7 +1230,7 @@ export component WorkspaceShell inherits Rectangle {
             if vertical-tabs && tabs.length > 0: HorizontalLayout {
                 height: tab-height;
                 Text { text: "  Open tabs  ·  " + tabs.length; color: Theme.muted; font-size: 12px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                Button { text: "+"; accessible-name: "Open new tab"; quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
+                Button { text: "+"; accessible-name: @tr("Velocity" => "Open new tab"); quiet: true; compact: true; clicked => { close-menus(); new-tab(); } }
             }
             side-tabs := Flickable {
                 height: vertical-room; visible: vertical-tabs;
@@ -1227,7 +1248,7 @@ export component WorkspaceShell inherits Rectangle {
                 if TabDesk.dragging && TabDesk.strip == -1: Rectangle { x: 0px; y: clamp(TabDesk.gap * vertical-tab-height - 2px, 0px, max(0px, side-tabs.content-height - 3px)); width: side-tabs.width; height: 3px; border-radius: 1.5px; background: Theme.accent; }
             }
             if places.length > 0 && places[places.length - 1].glyph == "settings": PlaceButton {
-                kind: "settings"; text: "Settings"; hide-caption: !places-wide;
+                kind: "settings"; text: @tr("Velocity" => "Settings"); hide-caption: !places-wide;
                 clicked => { close-menus(); SettingsDesk.show(); }
             }
             PlaceButton {
@@ -1360,14 +1381,14 @@ export component WorkspaceShell inherits Rectangle {
                         clicked => { close-menus(); new-tab(); }
                     }
                     tabs-button := Button {
-                        text: "Tabs"; tip: "Open tabs and tab layout"; glyph: "M 1.5 13 V 4 Q 1.5 3 2.5 3 H 6.5 L 8 6 H 13.5 Q 14.5 6 14.5 7 V 12 Q 14.5 13 13.5 13 Z M 9 3 H 11.5 L 12.5 6";
+                        text: @tr("Velocity" => "Tabs"); tip: "Open tabs and tab layout"; glyph: "M 1.5 13 V 4 Q 1.5 3 2.5 3 H 6.5 L 8 6 H 13.5 Q 14.5 6 14.5 7 V 12 Q 14.5 13 13.5 13 Z M 9 3 H 11.5 L 12.5 6";
                         min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: stacked || single-toolbar; filter: true; active: tab-menu; compact: true;
                         clicked => { let show = !tab-menu; close-menus(); tab-menu = show; }
                     }
                     if !single-toolbar: Rectangle { horizontal-stretch: 1; }
-                    actions-button := Button { text: "Actions"; tip: "All commands"; tip-key: "Ctrl+K"; min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: single-toolbar || stacked; glyph: "M 2.5 3.5 L 7 8 L 2.5 12.5 M 8.5 12.5 H 13.5"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
+                    actions-button := Button { text: @tr("Velocity" => "Actions"); tip: "All commands"; tip-key: "Ctrl+K"; min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: single-toolbar || stacked; glyph: "M 2.5 3.5 L 7 8 L 2.5 12.5 M 8.5 12.5 H 13.5"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
                     workspaces-button := Button {
-                        text: "Workspaces"; hide-caption: single-toolbar || stacked; glyph: "M 8 1.8 L 14.5 5.2 L 8 8.6 L 1.5 5.2 Z M 1.5 8.2 L 8 11.6 L 14.5 8.2 M 1.5 11 L 8 14.4 L 14.5 11"; filter: true;
+                        text: @tr("Velocity" => "Workspaces"); hide-caption: single-toolbar || stacked; glyph: "M 8 1.8 L 14.5 5.2 L 8 8.6 L 1.5 5.2 Z M 1.5 8.2 L 8 11.6 L 14.5 8.2 M 1.5 11 L 8 14.4 L 14.5 11"; filter: true;
                         tip: "Saved workspaces"; min-width: single-toolbar ? tool-width : self.plain-width; active: workspace-menu; compact: true;
                         clicked => { if workspace-menu { close-menus(); } else { show-workspaces(); } }
                     }
@@ -1377,9 +1398,9 @@ export component WorkspaceShell inherits Rectangle {
                     width: parent.width - (single-toolbar ? 3 * tool-width + 12px : 0px);
                     spacing: 4px;
                     height: max(32px, 28px * Theme.text-scale);
-                    Button { text: "Back"; accessible-name: "Back"; tip: "Go back"; tip-key: BarDesk.back-key; min-width: 32px; glyph: "M 14 8 H 3 M 7 4 L 3 8 L 7 12"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
-                    Button { text: "Forward"; accessible-name: "Forward"; tip: "Go forward"; tip-key: BarDesk.forward-key; min-width: 32px; glyph: "M 2 8 H 13 M 9 4 L 13 8 L 9 12"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
-                    Button { text: "Up"; accessible-name: "Up"; tip: "Go up one folder"; tip-key: BarDesk.up-key; min-width: 32px; glyph: "M 8 14 V 3 M 4 7 L 8 3 L 12 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
+                    Button { text: @tr("Velocity" => "Back"); accessible-name: @tr("Velocity" => "Back"); tip: "Go back"; tip-key: BarDesk.back-key; min-width: 32px; glyph: "M 14 8 H 3 M 7 4 L 3 8 L 7 12"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
+                    Button { text: @tr("Velocity" => "Forward"); accessible-name: @tr("Velocity" => "Forward"); tip: "Go forward"; tip-key: BarDesk.forward-key; min-width: 32px; glyph: "M 2 8 H 13 M 9 4 L 13 8 L 9 12"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
+                    Button { text: @tr("Velocity" => "Up"); accessible-name: @tr("Velocity" => "Up"); tip: "Go up one folder"; tip-key: BarDesk.up-key; min-width: 32px; glyph: "M 8 14 V 3 M 4 7 L 8 3 L 12 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
                     Button {
                         text: "Refresh"; accessible-name: "Refresh folder or results"; tip: self.accessible-name; tip-key: BarDesk.refresh-key; min-width: 32px;
                         glyph: "M 13 6 A 5.5 5.5 0 1 0 13 10 M 13 2 V 6 H 9";
@@ -1677,7 +1698,7 @@ export component WorkspaceShell inherits Rectangle {
                                 glyph: "M 9.5 2.5 H 13.5 V 6.5 M 13.5 2.5 L 9 7 M 6.5 13.5 H 2.5 V 9.5 M 2.5 13.5 L 7 9";
                                 clicked => { show-quick-look(true); }
                             }
-                            Button { text: "Close"; accessible-name: "Close preview"; compact: true; quiet: true; clicked => { toggle-preview(); } }
+                            Button { text: @tr("Velocity" => "Close"); accessible-name: "Close preview"; compact: true; quiet: true; clicked => { toggle-preview(); } }
                         }
                         if preview-name == "": Text { text: "Select a file to preview"; vertical-stretch: 1; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                         if preview-name != "" && root.quick-files: Text {
@@ -1728,7 +1749,7 @@ export component WorkspaceShell inherits Rectangle {
                 spacing: 5px;
                 Text { text: delete-prompt; color: Theme.ink; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: assertive; }
                 Button { text: recycle-ready ? "Move to Recycle Bin" : "Checking…"; compact: true; primary: true; init => { self.focus-button(); } clicked => { if recycle-ready { confirm-delete(); focus-list(); } } }
-                Button { text: "Cancel"; compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
+                Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
             }
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             if FileDesk.shelf-available: Drawer {
@@ -1745,14 +1766,14 @@ export component WorkspaceShell inherits Rectangle {
                 }
                 if !split && action-notice != "": Rectangle { width: 13px; Rectangle { width: 1px; height: 14px; background: Theme.line; } }
                 Text { text: action-notice; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
-                if FileDesk.job-running && !transfer-panel: Button { text: "Cancel"; compact: true; clicked => { cancel-transfer(); } }
+                if FileDesk.job-running && !transfer-panel: Button { text: @tr("Velocity" => "Cancel"); compact: true; clicked => { cancel-transfer(); } }
                 if FileDesk.shelf-available: Button {
                     text: FileDesk.shelf-rows.length > 0 ? "Shelf · " + FileDesk.shelf-rows.length : "Shelf"; compact: true; quiet: true; active: FileDesk.shelf-open;
                     accessible-name: (FileDesk.shelf-open ? "Close Shelf" : "Open Shelf") + ", " + FileDesk.shelf-rows.length + " items";
                     clicked => { FileDesk.shelf-open = !FileDesk.shelf-open; if FileDesk.shelf-open { FileDesk.shelf-action(0, 0); } }
                 }
                 Button {
-                    text: "Transfers"; compact: true; quiet: true; active: FileDesk.transfers-open;
+                    text: @tr("Velocity" => "Transfers"); compact: true; quiet: true; active: FileDesk.transfers-open;
                     clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
                 }
                 Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
@@ -1841,7 +1862,7 @@ export component WorkspaceShell inherits Rectangle {
                 MenuButton { text: "Open in its own window"; glyph: FileIcon.path("reveal"); clicked => { close-menus(); activate-tab(tab-chosen); detach-tab(); } }
                 MenuButton { text: "Reopen closed tab"; glyph: FileIcon.path("undo"); enabled: can-reopen; clicked => { close-menus(); reopen-tab(); } }
                 Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.divider; } }
-                MenuButton { text: "Close"; glyph: FileIcon.path("close"); clicked => { close-menus(); close-tab(tab-chosen); } }
+                MenuButton { text: @tr("Velocity" => "Close"); glyph: FileIcon.path("close"); clicked => { close-menus(); close-tab(tab-chosen); } }
                 MenuButton { text: "Close the other tabs"; enabled: tabs.length > 1; clicked => { close-menus(); TabDesk.tab-action(tab-chosen, 0); } }
                 MenuButton { text: "Close the tabs on the right"; enabled: tabs.length > 1 && tabs[tabs.length - 1].id != tab-chosen; clicked => { close-menus(); TabDesk.tab-action(tab-chosen, 1); } }
             }
@@ -1857,7 +1878,7 @@ export component WorkspaceShell inherits Rectangle {
                 MenuButton { text: "Move to the tabs of the window"; glyph: FileIcon.path("open"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 5); } }
                 MenuButton { text: "Open in its own window"; glyph: FileIcon.path("reveal"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 6); } }
                 Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.divider; } }
-                MenuButton { text: "Close"; glyph: FileIcon.path("close"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 1); } }
+                MenuButton { text: @tr("Velocity" => "Close"); glyph: FileIcon.path("close"); clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, TabDesk.menu-index, 1); } }
                 MenuButton { text: "Close the pane"; clicked => { close-menus(); TabDesk.pane-action(TabDesk.menu-slot, 0, 3); } }
             }
         }
@@ -1978,7 +1999,7 @@ export component WorkspaceShell inherits Rectangle {
                     }
                 }
                 if current.location != "" && !current.archive.shown && !current.phone.shown && !current.bin && !current.computer: MenuButton {
-                    text: "Photos"; glyph: FileIcon.path("gallery"); active: current.view.mode == 5;
+                    text: @tr("Velocity" => "Photos"); glyph: FileIcon.path("gallery"); active: current.view.mode == 5;
                     clicked => { show-as(5, 176); }
                 }
                 if current.view.mode == 4 || current.view.mode == 5: HorizontalLayout {
@@ -2004,7 +2025,7 @@ export component WorkspaceShell inherits Rectangle {
                 if current.view.mode == 0: HorizontalLayout {
                     padding-left: 9px; spacing: 4px;
                     Text { text: "Columns"; color: Theme.ink; font-size: 12.5px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                    Button { text: "Date"; accessible-name: "Date column"; tip: ""; compact: true; filter: true; active: current.view.date; clicked => { change-view(3, current.view.date ? 0 : 1); } }
+                    Button { text: @tr("Velocity" => "Date"); accessible-name: "Date column"; tip: ""; compact: true; filter: true; active: current.view.date; clicked => { change-view(3, current.view.date ? 0 : 1); } }
                     Button { text: "Created"; accessible-name: "Date created column"; tip: ""; compact: true; filter: true; active: current.view.created; clicked => { change-view(8, current.view.created ? 0 : 1); } }
                     Button { text: "Size"; accessible-name: "Size column"; tip: ""; compact: true; filter: true; active: current.view.size; clicked => { change-view(4, current.view.size ? 0 : 1); } }
                     Button { text: "Type"; accessible-name: "Type column"; tip: ""; compact: true; filter: true; active: current.view.kind; clicked => { change-view(5, current.view.kind ? 0 : 1); } }

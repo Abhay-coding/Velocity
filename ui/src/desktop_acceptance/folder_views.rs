@@ -134,6 +134,8 @@ pub(super) async fn verify(
     on_ui(ui, |ui| press(&ui, Key::F9)).await?;
     wait(ui, "places reopened by keyboard", |ui| ui.get_places_wide()).await?;
     verify_appearance(ui).await?;
+    verify_sidebar_and_language(ui).await?;
+    verify_saved_folder_tools(ui, &project, &assets).await?;
 
     on_ui(ui, |ui| {
         let pc = ui
@@ -417,6 +419,87 @@ async fn measure_tab_memory(ui: &Weak<WorkspaceWindow>, stage: &Path) -> Velocit
     if let Some((before, after)) = before.zip(private_bytes()) {
         println!("Workspace private memory delta over 8 cached 800-item tabs: {:.1} KiB/tab (one process sample)", (after as f64 - before as f64) / (8. * 1024.));
     }
+    Ok(())
+}
+
+async fn verify_sidebar_and_language(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> {
+    let good = on_ui(ui, |ui| {
+        let settings = ui.global::<crate::SettingsDesk>();
+        let changed = [(1, "es"), (2, "fr"), (0, "en")].into_iter().all(|(choice, language)| {
+            settings.invoke_choose_language(choice);
+            settings.get_language() == choice && slint::select_bundled_translation(language).is_ok()
+        });
+        let original = settings.get_sidebar_sections().iter().collect::<Vec<_>>();
+        settings.invoke_move_sidebar_section(1, -1);
+        let mut expected = original.clone();
+        expected.swap(0, 1);
+        let moved = settings.get_sidebar_sections().iter().eq(expected);
+        settings.invoke_move_sidebar_section(0, 1);
+        changed && moved && settings.get_sidebar_sections().iter().eq(original)
+    }).await?;
+    if !good {
+        return Err(failure("The language selector or sidebar section order did not apply"));
+    }
+    println!("The Spanish and French selectors and sidebar section order passed");
+    Ok(())
+}
+
+async fn verify_saved_folder_tools(
+    ui: &Weak<WorkspaceWindow>,
+    project: &Path,
+    assets: &Path,
+) -> VelocityResult<()> {
+    let ready = on_ui(ui, |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
+        sheet.invoke_show();
+        if !sheet.get_open() { return false; }
+        sheet.set_name("Test image filter".into());
+        sheet.set_query("image-001".into());
+        sheet.set_category(2);
+        sheet.set_recursive(true);
+        sheet.invoke_act(2);
+        sheet.set_selected(sheet.get_names().iter().position(|name| name == "Test image filter").map_or(-1, |i| i as i32));
+        sheet.invoke_act(3);
+        !sheet.get_open()
+    }).await?;
+    if !ready {
+        return Err(failure("The saved folder filter could not be applied"));
+    }
+    wait(ui, "saved recursive filter finds the nested image", |ui| {
+        let pane = ui.get_first();
+        !pane.loading && pane.rows.iter().map(|row| row.name.to_string()).eq(["image-001.png".to_owned()])
+    }).await?;
+    let parent = project.to_string_lossy().into_owned();
+    let child = assets.to_string_lossy().into_owned();
+    on_ui(ui, move |ui| {
+        ui.invoke_clear_filter();
+        ui.invoke_change_view(0, 5);
+        let sheet = ui.global::<crate::FolderTools>();
+        sheet.invoke_show();
+        sheet.invoke_act(6);
+        sheet.invoke_act(0);
+        ui.invoke_change_view(0, 0);
+        ui.invoke_enter_address(child.into());
+    }).await?;
+    wait(ui, "Photos view inherited from the project folder", |ui| {
+        let pane = ui.get_first();
+        !pane.loading && pane.view.mode == 5 && pane.photo_months.row_count() > 0
+    }).await?;
+    on_ui(ui, move |ui| {
+        ui.invoke_enter_address(parent.into());
+        let sheet = ui.global::<crate::FolderTools>();
+        sheet.invoke_show();
+        sheet.invoke_act(7);
+        sheet.set_selected(sheet.get_names().iter().position(|name| name == "Test image filter").map_or(-1, |i| i as i32));
+        sheet.invoke_act(4);
+        sheet.invoke_act(0);
+        ui.invoke_change_view(0, 0);
+    }).await?;
+    wait(ui, "project layout restored after saved view check", |ui| {
+        let pane = ui.get_first();
+        !pane.loading && pane.rows.row_count() == 4 && pane.view.mode == 0
+    }).await?;
+    println!("Saved recursive filters and inherited folder views passed");
     Ok(())
 }
 

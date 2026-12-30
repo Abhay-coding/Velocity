@@ -1,0 +1,124 @@
+import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { Button, Theme } from "theme.slint";
+import { Field } from "field.slint";
+import { Sheet } from "batch.slint";
+
+export global FolderTools {
+    in property <bool> open;
+    in-out property <string> name;
+    in-out property <string> query;
+    in-out property <string> minimum;
+    in-out property <string> maximum;
+    in-out property <string> since;
+    in-out property <string> until;
+    in-out property <int> selected: -1;
+    in-out property <int> category;
+    in-out property <bool> recursive;
+    in property <[string]> names;
+    in property <string> message;
+    callback show();
+    callback act(int);
+}
+
+export component FolderToolsSheet inherits Sheet {
+    title: @tr("Velocity" => "Folder filters and views"); wanted-width: 520px; wanted-height: 440px;
+    close => { FolderTools.act(0); }
+    ScrollView {
+        vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            spacing: 7px;
+            HorizontalLayout {
+                spacing: 6px;
+                Field { text <=> FolderTools.query; name: @tr("Velocity" => "Filename filter"); hint: @tr("Velocity" => "Filename contains"); horizontal-stretch: 1; init => { self.focus-field(); } }
+                ComboBox { model: [@tr("Velocity" => "All items"), @tr("Velocity" => "Folders"), @tr("Velocity" => "Images"), @tr("Velocity" => "Documents"), @tr("Velocity" => "Videos"), @tr("Velocity" => "Audio"), @tr("Velocity" => "Archives"), @tr("Velocity" => "Other")]; current-index <=> FolderTools.category; accessible-label: @tr("Velocity" => "File category"); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Field { text <=> FolderTools.minimum; name: @tr("Velocity" => "Minimum size in KiB"); hint: @tr("Velocity" => "Min KiB"); }
+                Field { text <=> FolderTools.maximum; name: @tr("Velocity" => "Maximum size in KiB"); hint: @tr("Velocity" => "Max KiB"); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Field { text <=> FolderTools.since; name: @tr("Velocity" => "Modified from YYYY-MM-DD"); hint: @tr("Velocity" => "Modified from (YYYY-MM-DD)"); }
+                Field { text <=> FolderTools.until; name: @tr("Velocity" => "Modified through YYYY-MM-DD"); hint: @tr("Velocity" => "Modified through (YYYY-MM-DD)"); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { text: @tr("Velocity" => "Include subfolders"); compact: true; filter: true; active: FolderTools.recursive; clicked => { FolderTools.recursive = !FolderTools.recursive; } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: @tr("Velocity" => "Apply filter"); primary: true; compact: true; clicked => { FolderTools.act(1); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Field { text <=> FolderTools.name; name: @tr("Velocity" => "Saved filter name"); hint: @tr("Velocity" => "Name this filter"); }
+                Button { text: @tr("Velocity" => "Save preset"); compact: true; clicked => { FolderTools.act(2); } }
+            }
+            if FolderTools.names.length > 0: HorizontalLayout {
+                spacing: 6px;
+                ComboBox { model: FolderTools.names; current-index <=> FolderTools.selected; accessible-label: @tr("Velocity" => "Saved folder filters"); }
+                Button { text: @tr("Velocity" => "Apply preset"); compact: true; enabled: FolderTools.selected >= 0; clicked => { FolderTools.act(3); } }
+                Button { text: @tr("Velocity" => "Remove"); quiet: true; compact: true; enabled: FolderTools.selected >= 0; clicked => { FolderTools.act(4); } }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            Text { text: @tr("Velocity" => "Remember the current view"); color: Theme.ink; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { text: @tr("Velocity" => "This folder"); compact: true; clicked => { FolderTools.act(5); } }
+                Button { text: @tr("Velocity" => "This folder and subfolders"); compact: true; clicked => { FolderTools.act(6); } }
+                Button { text: @tr("Velocity" => "Clear rule"); quiet: true; compact: true; clicked => { FolderTools.act(7); } }
+            }
+            Text { text: FolderTools.message; color: Theme.muted; wrap: word-wrap; accessible-live-region: polite; }
+        }
+    }
+}
+
+
+export global UndoDesk {
+    in-out property <bool> open;
+    in property <bool> busy;
+    in property <[string]> undo;
+    in property <[string]> redo;
+    callback show();
+}
+
+export component UndoSheet inherits Sheet {
+    title: @tr("Velocity" => "Undo history"); wanted-width: 560px; wanted-height: 400px;
+    callback reverse(bool);
+    callback closed();
+    close => { UndoDesk.open = false; closed(); }
+    property <bool> show-redo;
+    property <[string]> history: show-redo ? UndoDesk.redo : UndoDesk.undo;
+    HorizontalLayout {
+        spacing: 6px;
+        Button { text: @tr("Velocity" => "Undo"); filter: true; active: !show-redo; compact: true; init => { self.focus-button(); } clicked => { show-redo = false; } }
+        Button { text: @tr("Velocity" => "Redo"); filter: true; active: show-redo; compact: true; clicked => { show-redo = true; } }
+    }
+    if history.length == 0: Text {
+        text: show-redo ? @tr("Velocity" => "No operations to redo") : @tr("Velocity" => "No operations to undo");
+        color: Theme.muted; vertical-stretch: 1; vertical-alignment: center;
+    }
+    if history.length > 0: ListView {
+        vertical-stretch: 1; accessible-label: @tr("Velocity" => "File operation history");
+        for operation[index] in history: Rectangle {
+            height: max(35px, 30px * Theme.text-scale);
+            background: index == 0 ? Theme.selection : Theme.surface; border-radius: 5px;
+            Text {
+                x: 8px; width: parent.width - 16px; height: parent.height;
+                text: operation; color: index == 0 ? Theme.selection-ink : Theme.ink;
+                overflow: elide; vertical-alignment: center; accessible-label: operation;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: UndoDesk.busy ? @tr("Velocity" => "A file operation is running.") : @tr("Velocity" => "Newest operation first");
+            color: Theme.muted; horizontal-stretch: 1; vertical-alignment: center;
+        }
+        Button {
+            text: show-redo ? @tr("Velocity" => "Redo latest") : @tr("Velocity" => "Undo latest"); primary: true; compact: true;
+            enabled: !UndoDesk.busy && history.length > 0;
+            clicked => { root.reverse(show-redo); }
+        }
+    }
+}

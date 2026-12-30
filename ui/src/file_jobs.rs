@@ -276,6 +276,11 @@ pub(crate) struct TransferControl<'a> {
     pub pause: Option<&'a AtomicBool>,
     pub verify: bool,
     pub expected: Option<Identity>,
+    pub reviewed_conflicts: Option<&'a Reviewed>,
+    pub output_name: Option<&'a str>,
+    /// Completed steps of an operation that can change more than one item.
+    pub extra_receipts: Option<&'a Mutex<Vec<Receipt>>>,
+    pub inside_merge: bool,
     pub progress: Option<&'a Progress>,
     /// Collects items inside a folder that could not be copied. Without it the whole folder fails.
     pub problems: Option<&'a Mutex<Vec<Problem>>>,
@@ -306,6 +311,10 @@ impl<'a> TransferControl<'a> {
             pause: None,
             verify: false,
             expected: None,
+            reviewed_conflicts: None,
+            output_name: None,
+            extra_receipts: None,
+            inside_merge: false,
             progress: None,
             problems: None,
             set_aside: |path, identity, cancel| recycle_verified(path, Some(identity), cancel),
@@ -576,6 +585,7 @@ pub(crate) struct Receipt {
     saved: Option<std::sync::Arc<tempfile::TempDir>>,
     /// Where a deleted item lies in the Recycle Bin.
     bin: Option<PathBuf>,
+    replacement: bool,
     undone: bool,
     new_folder: bool,
     /// What a new folder held when it was made. It is only removed while that is still true.
@@ -655,13 +665,19 @@ pub(crate) fn transfer_with_options(
         }
     }
     let mut existing = None;
-    let destination = if conflict == Conflict::Replace {
+    let destination = if let Some(name) = control.output_name {
+        ensure!(crate::archives::valid_filename(name), "Enter a valid Windows filename");
+        find_destination(folder, OsStr::new(name), Conflict::Skip)?
+            .context("That name is already in use")?
+    } else if conflict == Conflict::Replace {
         let target = folder.join(name);
         match target.symlink_metadata() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
             Ok(_) => {
                 let current = file_identity(&target)?;
+                ensure!(control.reviewed_conflicts.is_none_or(|review| review.get(&target) == Some(&current)),
+                    "The destination changed after conflict review. Review it again.");
                 ensure!(
                     !current.same_object(fingerprint),
                     "The source and the destination are the same item"
@@ -674,7 +690,7 @@ pub(crate) fn transfer_with_options(
                 );
                 if directory {
                     drop(source_handle);
-                    return merge(source, &target, transfer, control).map(|()| Some((target, None)));
+                    return merge(source, &target, fingerprint, current, transfer, control).map(|()| Some((target, None)));
                 }
                 ensure!(
                     has_recycle_bin(&target) || cfg!(test),
@@ -690,10 +706,17 @@ pub(crate) fn transfer_with_options(
             None => return Ok(None),
         }
     };
-    let make_room = || match existing {
-        Some(identity) => (control.set_aside)(&destination, identity, control.cancel)
-            .context("The existing file could not be moved to the Recycle Bin"),
-        None => Ok(()),
+    let make_room = || -> Result<()> {
+        if let Some(identity) = existing {
+            let started = std::time::SystemTime::now();
+            (control.set_aside)(&destination, identity, control.cancel)
+                .context("The existing file could not be moved to the Recycle Bin")?;
+            if let Some(receipts) = control.extra_receipts {
+                let receipt = replacement_receipt(&destination, identity, started)?;
+                receipts.lock().unwrap().push(receipt);
+            }
+        }
+        Ok(())
     };
     let fingerprint = match transfer {
         Transfer::Copy => {
@@ -704,9 +727,10 @@ pub(crate) fn transfer_with_options(
             let item = staging.path().join("item");
             copy_entry(source, &item, folder, control, None, 0, Some(&mut source_handle))?;
             control.check()?;
-            let output_identity = file_identity(&item)?;
+            let output = open_entry(&item, FILE_SHARE_READ, true)?;
             make_room()?;
-            publish(&item, &destination)?;
+            rename_handle(&output, &destination)?;
+            let output_identity = Identity::read(&output)?;
             // Only an empty folder goes to the next file. After an error it is removed with its content.
             if let Some(shared) = control.staging {
                 *shared.0.lock().unwrap() = Some((folder.to_owned(), staging));
@@ -767,46 +791,92 @@ pub(crate) fn transfer_with_options(
             make_room()?;
             rename_handle(&source_handle, &destination)?;
             crate::workspace::moved(source, &destination);
-            fingerprint
+            Identity::read(&source_handle)?
         }
     };
     // Undoing a copied folder would discard later edits inside it. Moving it back is harmless.
-    let receipt = (!directory || transfer == Transfer::Move).then(|| Receipt {
+    let contents = (directory && transfer == Transfer::Copy && control.inside_merge)
+        .then(|| contents_of(&destination).ok()).flatten();
+    let receipt = (!directory || transfer == Transfer::Move || contents.is_some()).then(|| Receipt {
         source: source.to_owned(),
         destination: destination.clone(),
         transfer,
         fingerprint,
         saved: None,
         bin: None,
+        replacement: false,
         undone: false,
         new_folder: false,
-        contents: None,
+        contents,
     });
     Ok(Some((destination, receipt)))
 }
 
 /// Puts the contents of one folder into another that has the same name.
-fn merge(source: &Path, target: &Path, transfer: Transfer, control: &TransferControl<'_>) -> Result<()> {
+fn merge(source: &Path, target: &Path, before: Identity, existing: Identity, transfer: Transfer, control: &TransferControl<'_>) -> Result<()> {
+    let source_pin = pin_reviewed_folder(source, before)?;
+    let _target_pin = pin_reviewed_folder(target, existing)?;
     let children = fs::read_dir(source)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<io::Result<Vec<_>>>()?;
-    let control = TransferControl { expected: None, ..*control };
+    let control = TransferControl { expected: None, inside_merge: true, ..*control };
     for child in children {
         let result = transfer_with_options(&child, target, transfer, Conflict::Replace, &control);
-        if let Err(error) = result {
-            if control.problems.is_none() || !control.ready() || drive_lost(&error) {
-                return Err(error);
+        match result {
+            Ok(Some((_, receipt))) => {
+                if let Some(receipts) = control.extra_receipts {
+                    receipts.lock().unwrap().extend(receipt);
+                }
             }
-            control.report(&child, target, format!("{error:#}"), true);
+            Ok(None) => {}
+            Err(error) => {
+                if control.problems.is_none() || !control.ready() || drive_lost(&error) {
+                    return Err(error);
+                }
+                control.report(&child, target, format!("{error:#}"), true);
+            }
         }
     }
     if transfer == Transfer::Move {
         // Windows refuses this while anything is left inside.
-        if fs::remove_dir(source).is_ok() {
+        drop(source_pin);
+        if file_identity(source).is_ok_and(|now| now.same_object(before)) && fs::remove_dir(source).is_ok() {
+            if let Some(receipts) = control.extra_receipts {
+                let mut receipt = Receipt::empty_folder(source.to_owned(), before);
+                receipt.undone = true;
+                receipts.lock().unwrap().push(receipt);
+            }
             crate::workspace::moved(source, target);
         }
     }
     Ok(())
+}
+
+/// Snapshot the conflicting tree before showing the question. New or unreadable
+/// destinations are absent from the snapshot and cannot be replaced later.
+pub(crate) fn review_collisions(source: &Path, target: &Path, control: &TransferControl<'_>, reviewed: &mut Reviewed) {
+    let mut pending = vec![(source.to_owned(), target.to_owned())];
+    while let Some((source, target)) = pending.pop() {
+        if control.stopped() { return; }
+        let Ok(identity) = file_identity(&target) else { continue };
+        reviewed.insert(target.clone(), identity);
+        let directory = |path: &Path| path.symlink_metadata().is_ok_and(|data| {
+            data.is_dir() && data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        });
+        if directory(&source) && directory(&target) {
+            if let Ok(children) = fs::read_dir(&source) {
+                pending.extend(children.flatten().map(|child| (child.path(), target.join(child.file_name()))));
+            }
+        }
+    }
+}
+
+fn replacement_receipt(path: &Path, expected: Identity, started: std::time::SystemTime) -> Result<Receipt> {
+    let mut receipt = crate::workspace::in_bin_since(vec![path.to_owned()], started).into_iter()
+        .find_map(|(original, item)| Receipt::binned(original, item).ok().filter(|receipt| receipt.fingerprint.same_object(expected)))
+        .context("The existing file was recycled, but its undo record could not be verified. Check the Recycle Bin.")?;
+    receipt.replacement = true;
+    Ok(receipt)
 }
 
 fn find_destination(
@@ -867,6 +937,18 @@ pub(crate) fn available_output(folder: &Path, name: &OsStr) -> io::Result<PathBu
 }
 
 impl Receipt {
+    pub(crate) fn history_label(&self) -> String {
+        let verb = if self.replacement { "Replace" } else if self.bin.is_some() { "Recycle" }
+            else if self.new_folder { "Folder" } else if self.transfer == Transfer::Copy { "Copy" }
+            else { "Move or rename" };
+        format!("{verb} · {}", self.destination.display())
+    }
+    fn empty_folder(path: PathBuf, fingerprint: Identity) -> Self {
+        Self {
+            source: path.clone(), destination: path, transfer: Transfer::Move, fingerprint,
+            saved: None, bin: None, replacement: false, undone: false, new_folder: true, contents: None,
+        }
+    }
     /// Gives a finished file or folder its final name. Fails when the name is taken.
     pub(crate) fn publish_new(source: &Path, target: &Path) -> Result<Self> {
         let folder = source.symlink_metadata()?.is_dir();
@@ -888,6 +970,7 @@ impl Receipt {
             fingerprint: file_identity(target)?,
             saved: None,
             bin: None,
+            replacement: false,
             undone: false,
             new_folder: false,
             contents,
@@ -903,6 +986,7 @@ impl Receipt {
             transfer: Transfer::Move,
             saved: None,
             bin: Some(item),
+            replacement: false,
             undone: false,
             new_folder: false,
             contents: None,
@@ -937,7 +1021,7 @@ impl Receipt {
     }
 
     pub(crate) fn is_deletion(&self) -> bool {
-        self.bin.is_some()
+        self.bin.is_some() && !self.replacement
     }
 
     fn leave_bin(&mut self) -> Result<()> {
@@ -945,7 +1029,11 @@ impl Receipt {
         let name = || self.source.file_name().unwrap_or_default().to_string_lossy();
         let now = file_identity(item).map_err(|_| anyhow::anyhow!("{} is no longer in the Recycle Bin", name()))?;
         ensure!(now.same_object(self.fingerprint), "{} is no longer in the Recycle Bin", name());
-        let back = crate::workspace::undelete(item)?;
+        let back = if self.replacement {
+            crate::workspace::undelete_exact(item, &self.source)?
+        } else {
+            crate::workspace::undelete(item)?
+        };
         // Windows notes the long name of the folder, but the list may show it by another one.
         self.destination = match (self.source.parent(), back.parent(), back.file_name()) {
             (Some(folder), Some(there), Some(name)) if folder != there && long_name(folder) == long_name(there) => folder.join(name),
@@ -967,6 +1055,12 @@ impl Receipt {
             return self.toggle_folder();
         }
         if self.bin.is_some() {
+            if self.replacement && self.undone {
+                let started = std::time::SystemTime::now();
+                recycle_verified(&self.destination, Some(self.fingerprint), &AtomicBool::new(false))?;
+                *self = replacement_receipt(&self.destination, self.fingerprint, started)?;
+                return Ok(());
+            }
             ensure!(!self.undone, "This item was already restored");
             return self.leave_bin();
         }
@@ -1011,6 +1105,7 @@ impl Receipt {
             );
         }
         rename_handle(&file, to)?;
+        self.fingerprint = Identity::read(&file)?;
         if matches!(self.transfer, Transfer::Move) {
             crate::workspace::moved(from, to);
         }
@@ -1500,6 +1595,7 @@ fn rename_verified(
         fingerprint,
         saved: None,
         bin: None,
+        replacement: false,
         undone: false,
         new_folder: false,
         contents: None,
@@ -1665,6 +1761,7 @@ pub(crate) fn new_folder(parent: &Path) -> Result<(PathBuf, Receipt)> {
         fingerprint: file_identity(&target)?,
         saved: None,
         bin: None,
+        replacement: false,
         undone: false,
         new_folder: true,
         contents: None,
@@ -1683,6 +1780,7 @@ pub(crate) fn new_text_file(parent: &Path) -> Result<(PathBuf, Receipt)> {
         fingerprint: Identity::read(&file)?,
         saved: None,
         bin: None,
+        replacement: false,
         undone: false,
         new_folder: false,
         contents: None,
@@ -1755,6 +1853,7 @@ pub(crate) fn paste_text(folder: &Path, cancel: &AtomicBool) -> Result<(PathBuf,
         fingerprint,
         saved: None,
         bin: None,
+        replacement: false,
         undone: false,
         new_folder: false,
         contents: None,

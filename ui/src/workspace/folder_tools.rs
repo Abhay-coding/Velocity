@@ -1,0 +1,316 @@
+use std::{cell::RefCell, path::{Path, PathBuf}};
+
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+use super::{model::{Category, ViewSettings}, Browser};
+use crate::{FolderTools, WorkspaceWindow};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Limits {
+    pub minimum: Option<u64>,
+    pub maximum: Option<u64>,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+}
+
+impl Limits {
+    pub fn includes(&self, size: Option<u64>, modified: Option<u64>) -> bool {
+        self.minimum.is_none_or(|min| size.is_some_and(|size| size >= min))
+            && self.maximum.is_none_or(|max| size.is_some_and(|size| size <= max))
+            && self.since.is_none_or(|first| modified.is_some_and(|time| time >= first))
+            && self.until.is_none_or(|last| modified.is_some_and(|time| time < last))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Preset {
+    name: String,
+    query: String,
+    category: i32,
+    recursive: bool,
+    limits: Limits,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Rule {
+    folder: PathBuf,
+    descendants: bool,
+    layout: ViewSettings,
+    descending: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Preferences {
+    filters: Vec<Preset>,
+    views: Vec<Rule>,
+}
+
+struct Store {
+    file: Option<PathBuf>,
+    data: Result<Preferences, String>,
+}
+
+// Options and window callbacks run on the UI thread.
+thread_local! {
+    static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn configure(file: Option<PathBuf>) {
+    let data = read_preferences(file.as_deref());
+    STORE.set(Some(Store { file, data }));
+}
+
+fn read_preferences(file: Option<&Path>) -> Result<Preferences, String> {
+    crate::folder_setup::index_settings(file)
+        .map_err(|error| error.replace("index settings", "folder filter and view settings"))
+}
+
+fn selected_preset(prefs: &Preferences, name: &str) -> Result<usize, String> {
+    prefs.filters.iter().position(|preset| preset.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| "This saved filter is no longer available. Choose another filter.".into())
+}
+
+fn change(edit: impl FnOnce(&mut Preferences) -> Result<(), String>) -> Result<(), String> {
+    STORE.with_borrow_mut(|store| {
+        let store = store.get_or_insert_with(|| Store { file: None, data: Ok(Preferences::default()) });
+        let mut next = match store.file.as_deref() {
+            Some(file) => read_preferences(Some(file))?,
+            None => store.data.clone()?,
+        };
+        edit(&mut next)?;
+        if let Some(file) = &store.file {
+            crate::folder_setup::save(file, &next).map_err(|error| error.to_string())?;
+        }
+        store.data = Ok(next);
+        Ok(())
+    })
+}
+
+fn key(folder: &Path) -> String {
+    folder.to_string_lossy().to_lowercase()
+}
+
+pub(super) fn view(folder: &Path) -> Option<(ViewSettings, bool)> {
+    STORE.with_borrow(|store| {
+        let views = &store.as_ref()?.data.as_ref().ok()?.views;
+        for (depth, parent) in folder.ancestors().enumerate() {
+            let parent = key(parent);
+            if let Some(rule) = views.iter().find(|rule| (depth == 0 || rule.descendants) && key(&rule.folder) == parent) {
+                return Some((rule.layout.clone(), rule.descending));
+            }
+        }
+        None
+    })
+}
+
+fn fields(minimum: &str, maximum: &str, since: &str, until: &str) -> Result<Limits, String> {
+    let parse_size = |text: &str| -> Result<Option<u64>, String> {
+        let text = text.trim();
+        if text.is_empty() { return Ok(None); }
+        text.parse::<u64>().ok().and_then(|size| size.checked_mul(1024)).map(Some)
+            .ok_or_else(|| "Use whole KiB for minimum and maximum size.".into())
+    };
+    let parse_day = |text: &str, inclusive_end| -> Result<Option<u64>, String> {
+        let text = text.trim();
+        if text.is_empty() { return Ok(None); }
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
+            .and_then(|day| if inclusive_end { day.succ_opt() } else { Some(day) })
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .and_then(|day| day.and_local_timezone(chrono::Local).earliest())
+            .and_then(|day| u64::try_from(day.timestamp()).ok())
+            .map(Some).ok_or_else(|| "Use a valid date in YYYY-MM-DD format.".into())
+    };
+    let limits = Limits {
+        minimum: parse_size(minimum)?,
+        maximum: parse_size(maximum)?,
+        since: parse_day(since, false)?,
+        until: parse_day(until, true)?,
+    };
+    if limits.minimum.zip(limits.maximum).is_some_and(|(min, max)| min > max)
+        || limits.since.zip(limits.until).is_some_and(|(first, last)| first >= last)
+    {
+        return Err("The minimum must come before the maximum.".into());
+    }
+    Ok(limits)
+}
+
+fn paint(ui: &WorkspaceWindow) {
+    let desk = ui.global::<FolderTools>();
+    let names = STORE.with_borrow(|store| store.as_ref().and_then(|store| store.data.as_ref().ok())
+        .map(|prefs| prefs.filters.iter().map(|preset| preset.name.as_str().into()).collect::<Vec<_>>())
+        .unwrap_or_default());
+    desk.set_names(ModelRc::new(VecModel::from(names)));
+}
+
+impl Browser {
+    pub(super) fn wire_folder_tools(&self, ui: &WorkspaceWindow) {
+        let desk = ui.global::<FolderTools>();
+        let (weak, browser) = (ui.as_weak(), self.clone());
+        desk.on_show(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let state = browser.state.lock().unwrap();
+            let Some(pane) = state.active().map(|tab| tab.active()).filter(|pane| pane.view().location.path().is_some()) else { return };
+            let desk = ui.global::<FolderTools>();
+            desk.set_query(pane.view().query.as_str().into());
+            desk.set_recursive(pane.view().recursive);
+            desk.set_category(pane.layout.category as i32);
+            let limits = &pane.view().limits;
+            let size = |bytes: Option<u64>| bytes.map(|bytes| (bytes / 1024).to_string()).unwrap_or_default();
+            let day = |seconds: Option<u64>, end: bool| {
+                seconds.and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
+                    .map(|date| date.with_timezone(&chrono::Local).date_naive())
+                    .and_then(|date| if end { date.pred_opt() } else { Some(date) })
+                    .map(|date| date.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default()
+            };
+            desk.set_minimum(size(limits.minimum).into());
+            desk.set_maximum(size(limits.maximum).into());
+            desk.set_since(day(limits.since, false).into());
+            desk.set_until(day(limits.until, true).into());
+            desk.set_name("".into());
+            desk.set_selected(-1);
+            let error = STORE.with_borrow_mut(|store| {
+                let store = store.as_mut()?;
+                if let Some(file) = store.file.as_deref() {
+                    store.data = read_preferences(Some(file));
+                }
+                store.data.as_ref().err().cloned()
+            });
+            desk.set_message(error.unwrap_or_default().into());
+            paint(&ui);
+            desk.set_open(true);
+        });
+        let (weak, browser) = (ui.as_weak(), self.clone());
+        desk.on_act(move |action| {
+            let Some(ui) = weak.upgrade() else { return };
+            let desk = ui.global::<FolderTools>();
+            // The model belongs to this window. Another window may have removed an earlier row.
+            let selected = desk.get_names().row_data(desk.get_selected() as usize);
+            let preset = || -> Result<Preset, String> {
+                let name = desk.get_name().trim().to_owned();
+                let query = desk.get_query().trim().to_owned();
+                let limits = fields(&desk.get_minimum(), &desk.get_maximum(), &desk.get_since(), &desk.get_until())?;
+                Ok(Preset { name, query, limits, category: desk.get_category(), recursive: desk.get_recursive() })
+            };
+            let run = |preset: Preset| {
+                browser.navigate(&ui, |pane| pane.set_filter(preset.query, preset.recursive, Category::from_number(preset.category), preset.limits));
+                desk.set_open(false);
+                ui.invoke_focus_list();
+            };
+            let result = match action {
+                0 => { desk.set_open(false); ui.invoke_focus_list(); return; }
+                1 => preset().map(|preset| { run(preset); "Filter applied." }),
+                2 => preset().and_then(|preset| {
+                    if preset.name.is_empty() || preset.name.chars().count() > 64 || preset.name.chars().any(char::is_control) {
+                        return Err("Enter a preset name of up to 64 characters.".into());
+                    }
+                    change(|prefs| {
+                        if let Some(saved) = prefs.filters.iter_mut().find(|saved| saved.name.eq_ignore_ascii_case(&preset.name)) {
+                            *saved = preset;
+                        } else {
+                            prefs.filters.push(preset);
+                        }
+                        Ok(())
+                    })?;
+                    paint(&ui);
+                    Ok("Filter preset saved.")
+                }),
+                3 => {
+                    let saved = STORE.with_borrow(|store| {
+                        let name = selected.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?;
+                        let prefs = store.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?
+                            .data.as_ref().map_err(Clone::clone)?;
+                        selected_preset(prefs, name).map(|index| prefs.filters[index].clone())
+                    });
+                    saved.map(|preset| { run(preset); "Saved filter applied." })
+                }
+                4 => change(|prefs| {
+                    let name = selected.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?;
+                    let index = selected_preset(prefs, name)?;
+                    prefs.filters.remove(index);
+                    Ok(())
+                }).map(|()| { desk.set_selected(-1); paint(&ui); "Filter preset removed." }),
+                5 | 6 | 7 => {
+                    let state = browser.state.lock().unwrap();
+                    let Some(pane) = state.active().map(|tab| tab.active()) else { return };
+                    let Some(folder) = pane.view().location.path().map(Path::to_owned) else { return };
+                    let rule = Rule { folder: folder.clone(), descendants: action == 6, layout: pane.layout.clone(), descending: pane.descending };
+                    drop(state);
+                    change(|prefs| {
+                        let folder = key(&folder);
+                        prefs.views.retain(|rule| key(&rule.folder) != folder);
+                        if action != 7 { prefs.views.push(rule); }
+                        Ok(())
+                    }).map(|()| match action {
+                        5 => "View saved for this folder.",
+                        6 => "View saved for this folder and its subfolders.",
+                        _ => "Saved view cleared for this folder.",
+                    })
+                }
+                _ => return,
+            };
+            desk.set_message(result.map_or_else(|error| error, str::to_owned).into());
+        });
+    }
+}
+
+#[test]
+fn saved_filter_selection_survives_changes_in_another_window() {
+    let preset = |name: &str| Preset {
+        name: name.into(), query: String::new(), category: 0, recursive: false, limits: Limits::default(),
+    };
+    let mut preferences = Preferences { filters: vec![preset("First"), preset("Second"), preset("Third")], ..Preferences::default() };
+    preferences.filters.remove(0);
+    assert_eq!(selected_preset(&preferences, "Second").unwrap(), 0);
+    assert!(selected_preset(&preferences, "First").is_err());
+}
+
+#[test]
+fn a_bad_settings_update_cannot_replace_saved_filters() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("folder-views-and-filters.toml");
+    configure(Some(file.clone()));
+    change(|prefs| {
+        prefs.filters.push(Preset {
+            name: "Photos".into(), query: String::new(), category: 2, recursive: true, limits: Limits::default(),
+        });
+        Ok(())
+    }).unwrap();
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"[filters").unwrap();
+    assert!(change(|prefs| { prefs.filters.clear(); Ok(()) }).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"[filters");
+    std::fs::write(&file, saved).unwrap();
+    change(|prefs| { assert_eq!(prefs.filters[0].name, "Photos"); Ok(()) }).unwrap();
+    STORE.set(None);
+}
+
+#[test]
+fn the_nearest_folder_rule_wins_without_leaking_to_siblings() {
+    let root = PathBuf::from(r"C:\pictures");
+    let child = root.join("2026");
+    let deep = child.join("winter");
+    configure(None);
+    change(|prefs| {
+        prefs.views.push(Rule { folder: root.clone(), descendants: true, layout: ViewSettings::default(), descending: true });
+        prefs.views.push(Rule { folder: child.clone(), descendants: false, layout: ViewSettings::default(), descending: false });
+        Ok(())
+    }).unwrap();
+    assert_eq!(view(&child).map(|(_, reverse)| reverse), Some(false));
+    assert_eq!(view(&deep).map(|(_, reverse)| reverse), Some(true));
+    assert!(view(Path::new(r"C:\pictures-extra")).is_none());
+    STORE.set(None);
+}
+
+#[test]
+fn filter_size_and_date_bounds_are_checked() {
+    let limits = fields("1", "3", "2026-02-01", "2026-02-01").unwrap();
+    assert!(limits.includes(Some(2048), limits.since));
+    assert!(!limits.includes(Some(2048), limits.until));
+    assert!(!limits.includes(None, limits.since));
+    assert!(fields("3", "1", "", "").is_err());
+}
+

@@ -1,6 +1,6 @@
 //! Copies, moves and deletes run here in the background, two at a time, for every window.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -126,6 +126,13 @@ struct Item {
     folder: Option<PathBuf>,
 }
 
+pub(super) struct PendingConflict {
+    source: PathBuf,
+    folder: PathBuf,
+    pub shape: i32,
+    detail: String,
+}
+
 pub(super) struct Job {
     pub id: i32,
     pub kind: Kind,
@@ -153,6 +160,10 @@ pub(super) struct Job {
     cut: Option<u32>,
     reviewed: Option<Arc<file_jobs::Reviewed>>,
     destination_identity: Option<file_jobs::Identity>,
+    reviewed_conflicts: Option<file_jobs::Reviewed>,
+    pub pending_conflicts: VecDeque<PendingConflict>,
+    choices: HashMap<(PathBuf, PathBuf), (Conflict, Option<String>)>,
+    pub conflict_step: i32,
     _hold: Option<tempfile::TempDir>,
     _keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
     pick: Option<Arc<Pick>>,
@@ -369,6 +380,10 @@ impl Queue {
             cut: request.cut,
             reviewed: request.reviewed,
             destination_identity: request.destination_identity,
+            reviewed_conflicts: None,
+            pending_conflicts: Default::default(),
+            choices: Default::default(),
+            conflict_step: 0,
             _hold: request.hold,
             _keep: request.keep,
             pick: request.pick,
@@ -483,6 +498,57 @@ impl Queue {
         });
     }
 
+    pub fn decide_item(&self, id: i32, step: i32, action: i32, name: &str, all: bool) -> Result<(), &'static str> {
+        self.edit(id, |job| {
+            if job.phase != Phase::Asking || step != job.conflict_step {
+                return Ok(());
+            }
+            let Some(current) = job.pending_conflicts.front() else { return Ok(()) };
+            let shape = current.shape;
+            let (policy, rename) = match action {
+                3 => (Conflict::Skip, None),
+                4 => (Conflict::KeepBoth, None),
+                5 if shape != 0 => (Conflict::Replace, None),
+                6 => {
+                    if !crate::archives::valid_filename(name) {
+                        return Err("Enter a valid Windows filename");
+                    }
+                    let name_key = name.to_lowercase();
+                    if current.source.file_name().is_some_and(|original| original.to_string_lossy().to_lowercase() == name_key) {
+                        return Err("Enter a different name for this item");
+                    }
+                    if job.choices.iter().any(|((_, folder), (_, planned))| {
+                        folder == &current.folder && planned.as_ref().is_some_and(|planned| planned.to_lowercase() == name_key)
+                    }) {
+                        return Err("This name is already planned for another item");
+                    }
+                    (Conflict::Skip, Some(name.to_owned()))
+                }
+                _ => return Ok(()),
+            };
+            let original = job.pending_conflicts.pop_front().unwrap();
+            job.choices.insert((original.source, original.folder), (policy, rename));
+            if all && action != 6 {
+                job.pending_conflicts.retain(|conflict| {
+                    if action == 5 && conflict.shape != shape {
+                        return true;
+                    }
+                    job.choices.insert((conflict.source.clone(), conflict.folder.clone()), (policy, None));
+                    false
+                });
+            }
+            job.conflict_step = job.conflict_step.wrapping_add(1);
+            job.conflict_details = job.pending_conflicts.front().map_or_else(String::new, |conflict| conflict.detail.clone());
+            job.conflicts = job.pending_conflicts.len();
+            if job.pending_conflicts.is_empty() {
+                job.policy = Some(Conflict::Skip);
+                job.reported = false;
+                job.phase = Phase::Waiting;
+            }
+            Ok(())
+        }).unwrap_or(Ok(()))
+    }
+
     /// Runs what failed or never started again. Finished items are left alone.
     pub fn retry(&self, id: i32) {
         self.edit(id, |job| {
@@ -503,6 +569,11 @@ impl Queue {
             job.paused = Arc::default();
             job.progress = Arc::default();
             job.sample = (Instant::now(), 0);
+            if job.reviewed_conflicts.take().is_some() {
+                job.policy = None;
+                job.choices.clear();
+                job.pending_conflicts.clear();
+            }
             job.message.clear();
             job.reported = false;
             job.phase = Phase::Waiting;
@@ -557,12 +628,14 @@ impl Queue {
         };
         let problems = Mutex::new(Vec::new());
         let staging = file_jobs::Staging::default();
+        let extra_receipts = Mutex::new(Vec::new());
         let control = TransferControl {
             staging: Some(&staging),
             pause: Some(&paused),
             verify,
             progress: Some(&progress),
             problems: Some(&problems),
+            extra_receipts: Some(&extra_receipts),
             ..TransferControl::new(&cancel)
         };
         let mut outcome = Finished {
@@ -615,19 +688,32 @@ impl Queue {
             return outcome;
         }
         let transfer = if kind == Kind::Copy { Transfer::Copy } else { Transfer::Move };
-        let (reviewed, destination_identity) = self.edit(id, |job| (job.reviewed.clone(), job.destination_identity)).unwrap_or_default();
+        let (reviewed, destination_identity, reviewed_conflicts, choices) = self.edit(id, |job| (job.reviewed.clone(), job.destination_identity, job.reviewed_conflicts.clone(), job.choices.clone())).unwrap_or_default();
         if policy.is_none() {
-            let mut examples = Vec::new();
-            let taken = items.iter().filter(|item| {
-                let Some(target) = conflict_target(item, folder.as_deref(), &control) else { return false };
-                if examples.len() < 3 { examples.push(compare_conflict(&item.source, &target)); }
-                true
-            }).count();
-            if taken > 0 && !cancel.load(Ordering::Acquire) {
+            let mut review = file_jobs::Reviewed::new();
+            let pending = items.iter().filter_map(|item| {
+                let target = conflict_target(item, folder.as_deref(), &control)?;
+                file_jobs::review_collisions(&item.source, &target, &control, &mut review);
+                let shape = match (item.source.is_dir(), target.is_dir()) {
+                    (false, false) => 1,
+                    (true, true) => 2,
+                    _ => 0,
+                };
+                Some(PendingConflict {
+                    source: item.source.clone(),
+                    folder: target.parent()?.to_owned(),
+                    shape,
+                    detail: compare_conflict(&item.source, &target),
+                })
+            }).collect::<VecDeque<_>>();
+            if !pending.is_empty() && !cancel.load(Ordering::Acquire) {
                 self.edit(id, |job| {
                     job.items = items;
-                    job.conflicts = taken;
-                    job.conflict_details = examples.join("\n\n");
+                    job.conflicts = pending.len();
+                    job.conflict_details = pending.front().map_or_else(String::new, |conflict| conflict.detail.clone());
+                    job.pending_conflicts = pending;
+                    job.conflict_step = job.conflict_step.wrapping_add(1);
+                    job.reviewed_conflicts = Some(review);
                     job.phase = Phase::Asking;
                 });
                 outcome.ended = false;
@@ -659,20 +745,25 @@ impl Queue {
                 .source
                 .parent()
                 .is_some_and(|parent| super::clipboard::same_folder(parent, &target));
-            let result = if beside && transfer == Transfer::Move {
+            let answer = (!choices.is_empty()).then(|| choices.get(&(item.source.clone(), target.clone()))).flatten();
+            let result = if (beside && transfer == Transfer::Move) || answer == Some(&(Conflict::Skip, None)) {
                 Ok(None)
             } else {
-                let conflict = if beside { Conflict::KeepBoth } else { policy.unwrap_or(Conflict::Skip) };
+                let conflict = if beside { Conflict::KeepBoth } else {
+                    answer.map_or(policy.unwrap_or(Conflict::Skip), |(choice, _)| *choice)
+                };
+                let output_name = answer.and_then(|(_, name)| name.as_deref());
                 let expected = reviewed.as_ref().and_then(|review| review.get(&item.source).copied());
                 if reviewed.is_some() && expected.is_none() {
                     Err(anyhow::anyhow!("This item needs a new Shelf review"))
                 } else {
                     (|| {
                         let _destination = destination_identity.map(|identity| file_jobs::pin_reviewed_folder(&target, identity)).transpose()?;
-                        file_jobs::transfer_with_options(&item.source, &target, transfer, conflict, &TransferControl { expected, ..control })
+                        file_jobs::transfer_with_options(&item.source, &target, transfer, conflict, &TransferControl { expected, output_name, reviewed_conflicts: reviewed_conflicts.as_ref(), ..control })
                     })()
                 }
             };
+            outcome.receipts.append(&mut extra_receipts.lock().unwrap());
             match result {
                 Ok(Some((place, receipt))) => {
                     outcome.receipts.extend(receipt);
@@ -685,7 +776,17 @@ impl Queue {
                     self.edit(id, |job| job.done += 1);
                 }
                 Ok(None) => {
-                    self.edit(id, |job| job.skipped += 1);
+                    if !beside && answer.is_none() && (policy.is_none() || !choices.is_empty()) {
+                        // Another item or process took the name after preflight. A retry reviews it.
+                        problems.lock().unwrap().push(Problem {
+                            source: item.source,
+                            folder: target,
+                            reason: "This name became taken during the transfer. Try again to review the conflict.".into(),
+                            retry: true,
+                        });
+                    } else {
+                        self.edit(id, |job| job.skipped += 1);
+                    }
                 }
                 Err(error) => {
                     let lost = file_jobs::drive_lost(&error);
@@ -1257,6 +1358,9 @@ impl Queue {
             };
             if job.phase == Phase::Done {
                 job.reviewed = None;
+                job.reviewed_conflicts = None;
+                job.pending_conflicts.clear();
+                job.choices.clear();
             }
             let packs = job.kind.packs();
             let stopped = std::mem::take(&mut job.message);
@@ -1444,6 +1548,104 @@ mod tests {
         fn go(&self) {
             self.queue.pump(self.runtime.handle(), &self.report);
         }
+    }
+
+    #[test]
+    fn replacement_cannot_touch_a_different_destination_after_review() {
+        let bench = Bench::new();
+        let source = bench.folder("from").join("report.txt");
+        let folder = bench.folder("to");
+        let target = folder.join("report.txt");
+        fs::write(&source, b"incoming").unwrap();
+        fs::write(&target, b"reviewed").unwrap();
+        let id = bench.start(Kind::Copy, vec![source], &folder, None);
+        assert!(!bench.end().ended);
+        fs::rename(&target, folder.join("reviewed.txt")).unwrap();
+        fs::write(&target, b"new").unwrap();
+        bench.queue.decide(id, Conflict::Replace);
+        bench.go();
+        let end = bench.end();
+        assert!(end.receipts.is_empty() && end.message.contains("changed after conflict review"));
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_name_taken_by_an_earlier_item_can_be_reviewed_on_retry() {
+        let bench = Bench::new();
+        let first = bench.folder("first").join("report.txt");
+        let second = bench.folder("second").join("report.txt");
+        let target = bench.folder("to");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+        let id = bench.start(Kind::Copy, vec![first, second], &target, None);
+        let partial = bench.end();
+        assert!(partial.ended && partial.message.contains("became taken"), "{}", partial.message);
+        assert_eq!(partial.receipts.len(), 1);
+        assert_eq!(fs::read(target.join("report.txt")).unwrap(), b"first");
+
+        bench.queue.settle(id);
+        bench.queue.retry(id);
+        bench.go();
+        assert!(!bench.end().ended);
+        let step = bench.queue.edit(id, |job| job.conflict_step).unwrap();
+        bench.queue.decide_item(id, step, 6, "second report.txt", false).unwrap();
+        bench.go();
+        assert_eq!(bench.end().receipts.len(), 1);
+        assert_eq!(fs::read(target.join("report.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(target.join("second report.txt")).unwrap(), b"second");
+    }
+
+    #[test]
+    fn per_item_answers_rename_keep_and_skip_without_changing_existing_files() {
+        let bench = Bench::new();
+        let source = bench.folder("from");
+        let target = bench.folder("to");
+        let names = ["one.txt", "two.txt", "three.txt"];
+        for name in names {
+            fs::write(source.join(name), b"incoming").unwrap();
+            fs::write(target.join(name), b"existing").unwrap();
+        }
+        let id = bench.start(Kind::Copy, names.iter().map(|name| source.join(name)).collect(), &target, None);
+        assert!(!bench.end().ended);
+        let step = bench.queue.edit(id, |job| job.conflict_step).unwrap();
+        assert!(bench.queue.decide_item(id, step, 6, "NUL.txt", false).is_err());
+        assert!(bench.queue.decide_item(id, step, 6, "ONE.txt", false).is_err());
+        bench.queue.decide_item(id, step, 6, "renamed.txt", false).unwrap();
+        assert!(bench.queue.decide_item(id, step.wrapping_add(1), 6, "RENAMED.txt", false).is_err());
+        bench.queue.decide_item(id, step, 5, "", true).unwrap();
+        bench.queue.decide_item(id, step.wrapping_add(1), 4, "", false).unwrap();
+        bench.queue.decide_item(id, step.wrapping_add(2), 3, "", true).unwrap();
+        bench.go();
+        let end = bench.end();
+        assert_eq!(end.receipts.len(), 2, "{}", end.message);
+        assert_eq!(fs::read(target.join("renamed.txt")).unwrap(), b"incoming");
+        for name in names {
+            assert_eq!(fs::read(target.join(name)).unwrap(), b"existing");
+        }
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn merge_keeps_replacement_and_new_file_receipts_in_undo_order() {
+        let bench = Bench::new();
+        let source = bench.folder("from/album");
+        let folder = bench.folder("to");
+        let target = bench.folder("to/album");
+        fs::write(source.join("taken.txt"), b"incoming").unwrap();
+        fs::write(source.join("added.txt"), b"added").unwrap();
+        fs::write(target.join("taken.txt"), b"original").unwrap();
+        let id = bench.start(Kind::Copy, vec![source], &folder, None);
+        assert!(!bench.end().ended);
+        bench.queue.decide(id, Conflict::Replace);
+        bench.go();
+        let mut end = bench.end();
+        assert_eq!(end.receipts.len(), 3, "{}", end.message);
+        for receipt in end.receipts.iter_mut().rev() { receipt.toggle().unwrap(); }
+        assert_eq!(fs::read(target.join("taken.txt")).unwrap(), b"original");
+        assert!(!target.join("added.txt").exists());
+        for receipt in &mut end.receipts { receipt.toggle().unwrap(); }
+        assert_eq!(fs::read(target.join("taken.txt")).unwrap(), b"incoming");
+        assert_eq!(fs::read(target.join("added.txt")).unwrap(), b"added");
     }
 
     #[test]

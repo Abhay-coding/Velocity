@@ -74,7 +74,7 @@ export component Sheet inherits Rectangle {
                 HorizontalLayout {
                     vertical-stretch: 0;
                     Text { text: title; color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                    Button { text: "Close"; quiet: true; compact: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
+                    Button { text: @tr("Velocity" => "Close"); quiet: true; compact: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
                 }
                 @children
             }
@@ -91,7 +91,7 @@ export component BatchRename inherits Sheet {
         vertical-stretch: 0; spacing: 12px;
         VerticalLayout {
             horizontal-stretch: 3; spacing: 4px;
-            Label { text: "New name"; }
+            Label { text: @tr("Velocity" => "New name"); }
             pattern := Field {
                 text <=> BatchDialog.pattern; name: "New name pattern"; hint: "{name}";
                 edited => { BatchDialog.edited(); }
@@ -99,7 +99,7 @@ export component BatchRename inherits Sheet {
             }
             HorizontalLayout {
                 spacing: 4px; alignment: start;
-                for token in [{ text: "Name", value: "{name}" }, { text: "Number", value: "{n}" }, { text: "Date", value: "{date}" }, { text: "Folder", value: "{folder}" }]: Button {
+                for token in [{ text: "Name", value: "{name}" }, { text: "Number", value: "{n}" }, { text: @tr("Velocity" => "Date"), value: "{date}" }, { text: "Folder", value: "{folder}" }]: Button {
                     text: "+ " + token.text; accessible-name: "Insert " + token.text; compact: true;
                     clicked => { pattern.insert(token.value); }
                 }
@@ -165,7 +165,7 @@ export component BatchRename inherits Sheet {
             text: "Show problems"; filter: true; active: BatchDialog.only-problems;
             clicked => { BatchDialog.only-problems = !BatchDialog.only-problems; BatchDialog.edited(); }
         }
-        Button { text: "Cancel"; clicked => { finish(); } }
+        Button { text: @tr("Velocity" => "Cancel"); clicked => { finish(); } }
         Button {
             text: "Rename " + BatchDialog.changes + (BatchDialog.problems > 0 ? ", skip " + BatchDialog.problems : "");
             primary: true; enabled: BatchDialog.changes > 0 && !BatchDialog.reading && !FileDesk.job-running;

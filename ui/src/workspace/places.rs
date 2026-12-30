@@ -39,6 +39,17 @@ pub(super) struct Place {
     pub destination: Destination,
 }
 
+pub(super) fn section(glyph: &str) -> i32 {
+    match glyph {
+        "pin" => 1,
+        "cloud" => 2,
+        "computer" | "phone" | "drive" | "usb" | "network" | "library" | "gallery" | "trash" => 3,
+        "tag" => 4,
+        "settings" => 5,
+        _ => 0,
+    }
+}
+
 pub(super) fn address_path(address: &str) -> Option<PathBuf> {
     if Path::new(address).is_absolute() {
         return Some(address.into());

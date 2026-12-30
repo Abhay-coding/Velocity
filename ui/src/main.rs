@@ -742,6 +742,7 @@ fn main() -> VelocityResult<()> {
     ui.on_command_hotkey_changed(move |key| command_hotkey.global_shortcut(key.as_str()));
     preview::layout::open((!temporary).then(|| folder_setup::settings_path("preview-layout.toml")).transpose()?);
     let workspace_settings = (!temporary).then(|| folder_setup::settings_path("workspaces.toml")).transpose()?;
+    workspace::folder_tools::configure((!temporary).then(|| folder_setup::settings_path("folder-views-and-filters.toml")).transpose()?);
     // The files tour starts twice to check that settings come back.
     #[cfg(feature = "desktop-acceptance")]
     let workspace_settings = workspace_settings.or_else(|| {

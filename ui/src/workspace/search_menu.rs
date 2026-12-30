@@ -238,6 +238,12 @@ impl SearchMenu {
                 self.notify(ui, "");
                 self.browser.properties_of(ui, files);
             }
+            Choice::FolderIcon(reset) => {
+                if let Some(path) = files.into_iter().next() {
+                    ui.set_result_notice(true);
+                    self.browser.change_folder_icon(ui, path, reset);
+                }
+            }
             Choice::Command(Action::AddToShelf) => {
                 crate::shelf::add(files, None);
                 crate::shelf::show(ui.get_dark());

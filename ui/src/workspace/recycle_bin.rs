@@ -170,6 +170,19 @@ pub(crate) fn undelete(item: &Path) -> Result<PathBuf> {
     Ok(restore(&find(&[bin], item)?)?.0)
 }
 
+/// Replacement Undo must restore to the original name, or leave the item in the bin.
+pub(crate) fn undelete_exact(item: &Path, destination: &Path) -> Result<PathBuf> {
+    let bin = item.parent().context("This item is not in the Recycle Bin")?.to_owned();
+    let entry = find(&[bin], item)?;
+    let folder = destination.parent().context("Missing original folder")?;
+    anyhow::ensure!(entry.original.parent().is_some_and(|original| super::clipboard::same_folder(folder, original))
+        && destination.file_name() == entry.original.file_name(), "The Recycle Bin record moved");
+    let _parents = file_jobs::pin_folders(folder)?;
+    file_jobs::publish(item, destination).context("The original name is no longer available")?;
+    let _ = fs::remove_file(entry.record);
+    Ok(destination.to_owned())
+}
+
 pub(super) fn list(request: &ReadRequest) -> io::Result<Listing> {
     const MOST: usize = 10_000;
     let mut items = deleted(&bins(), &request.cancelled);

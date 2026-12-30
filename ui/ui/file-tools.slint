@@ -1,3 +1,4 @@
+import { UndoDesk } from "folder-tools.slint";
 import { ListView } from "std-widgets.slint";
 import { Button, Theme } from "theme.slint";
 import { Field } from "field.slint";
@@ -132,6 +133,7 @@ export component FileTools inherits Rectangle {
             if !free: Button { text: "Cancel"; compact: true; clicked => { cancel(); } }
             Button { text: "Undo"; tip: "Undo the last file operation"; compact: true; quiet: true; glyph: FileIcon.path("undo"); hide-caption: narrow; enabled: can-undo && free; clicked => { reverse(false); } }
             Button { text: "Redo"; tip: "Do it again"; compact: true; quiet: true; glyph: FileIcon.path("redo"); hide-caption: narrow; enabled: can-redo && free; clicked => { reverse(true); } }
+            Button { text: @tr("Velocity" => "Undo history"); compact: true; quiet: true; glyph: FileIcon.path("view"); hide-caption: narrow; clicked => { UndoDesk.show(); } }
             Button { text: "Close"; accessible-name: "Close file operations"; compact: true; quiet: true; hide-caption: true; glyph: FileIcon.path("close"); clicked => { close(); } }
         }
         if plan.length == 0 && !organizing && narrow: HorizontalLayout {

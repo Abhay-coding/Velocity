@@ -60,6 +60,7 @@ struct Saved {
     recycle_shot: bool,
     style: style::Style,
     sidebar: Sidebar,
+    language: usize,
     home: Home,
     /// A place in the list of text sizes.
     text_size: usize,
@@ -76,7 +77,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), language: 0, home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
     }
 }
 
@@ -110,6 +111,7 @@ struct Desk {
 #[serde(default)]
 struct Sidebar {
     density: i32,
+    order: [i32; 5],
     tags: bool,
     dividers: bool,
     dock_devices: bool,
@@ -117,9 +119,22 @@ struct Sidebar {
     tabs: bool,
 }
 
+const SIDEBAR_ORDER: [i32; 5] = [0, 1, 2, 3, 4];
+const LANGUAGES: [&str; 3] = ["en", "es", "fr"];
+
+fn sidebar_order(mut order: [i32; 5]) -> [i32; 5] {
+    let saved = order;
+    order.sort_unstable();
+    if order == SIDEBAR_ORDER { saved } else { SIDEBAR_ORDER }
+}
+
+pub(crate) fn sidebar_sections() -> [i32; 5] {
+    desk().map_or(SIDEBAR_ORDER, |desk| sidebar_order(desk.saved.borrow().sidebar.order))
+}
+
 impl Default for Sidebar {
     fn default() -> Self {
-        Self { density: 1, tags: true, dividers: true, dock_devices: false, icons_only: false, tabs: false }
+        Self { density: 1, order: SIDEBAR_ORDER, tags: true, dividers: true, dock_devices: false, icons_only: false, tabs: false }
     }
 }
 
@@ -179,6 +194,9 @@ impl Desk {
 
     fn paint(&self, problem: Option<&str>) {
         let (look, dark, saved) = (self.look(), self.dark(), self.saved.borrow().clone());
+        if let Err(error) = slint::select_bundled_translation(LANGUAGES[saved.language.min(LANGUAGES.len() - 1)]) {
+            tracing::debug!(%error, "Could not select the interface language");
+        }
         let ready = glass::available();
         self.each(|ui| {
             ui.set_dark(dark);
@@ -211,6 +229,8 @@ impl Desk {
             sheet.set_text_size(saved.text_size as i32);
             sheet.set_swipe(saved.swipe);
             sheet.set_ask_delete(saved.ask_before_deleting);
+            sheet.set_language(saved.language.min(LANGUAGES.len() - 1) as i32);
+            sheet.set_sidebar_sections(slint::ModelRc::new(slint::VecModel::from(sidebar_order(saved.sidebar.order).to_vec())));
             sheet.set_sidebar_density(saved.sidebar.density.clamp(0, 2));
             sheet.set_sidebar_tags(saved.sidebar.tags);
             sheet.set_sidebar_dividers(saved.sidebar.dividers);
@@ -392,6 +412,26 @@ pub(crate) fn wire(ui: &SearchBar) {
     sheet.on_choose_text_size(|size| {
         let Some(desk) = desk() else { return };
         desk.change(|saved| saved.text_size = (size.max(0) as usize).min(TEXT_SIZES.len() - 1));
+    });
+    sheet.on_choose_language(|language| {
+        let (Some(desk), Some(code)) = (desk(), LANGUAGES.get(language as usize)) else { return };
+        match slint::select_bundled_translation(code) {
+            Ok(()) => desk.change(|saved| saved.language = language as usize),
+            Err(error) => desk.save_failed(&error.to_string()),
+        }
+    });
+    sheet.on_move_sidebar_section(|from, direction| {
+        let Some(desk) = desk() else { return };
+        let to = from.saturating_add(direction);
+        if !(-1..=1).contains(&direction) || !(0..5).contains(&from) || !(0..5).contains(&to) {
+            return;
+        }
+        desk.change(|saved| {
+            let mut order = sidebar_order(saved.sidebar.order);
+            order.swap(from as usize, to as usize);
+            saved.sidebar.order = order;
+        });
+        desk.each(|ui| ui.global::<crate::PlaceDesk>().invoke_changed());
     });
     sheet.on_choose_sidebar_density(|density| {
         if let Some(desk) = desk() { desk.change(|saved| saved.sidebar.density = density.clamp(0, 2)); }

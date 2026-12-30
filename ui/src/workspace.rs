@@ -45,6 +45,7 @@ mod duplicates;
 #[cfg(test)]
 mod explorer_habits;
 mod favorites;
+pub(crate) mod folder_tools;
 mod home;
 mod file_commands;
 mod found;
@@ -64,7 +65,7 @@ pub(crate) mod pretend_bin;
 pub(crate) mod quick;
 mod queue;
 pub(crate) mod recycle_bin;
-pub(crate) use recycle_bin::{in_bin_since, undelete};
+pub(crate) use recycle_bin::{in_bin_since, undelete, undelete_exact};
 mod rename_batch;
 mod search_menu;
 pub(crate) use drag::{data_object, shell_items};
@@ -213,6 +214,7 @@ impl Browser {
         browser.wire(ui);
         browser.wire_context_menu(ui);
         browser.wire_file_commands(ui);
+        browser.wire_folder_tools(ui);
         ui.set_detached(detached.is_some());
         browser.refresh_places(ui);
         browser.wire_transfers(ui);
@@ -610,7 +612,11 @@ impl Browser {
     fn navigate(&self, ui: &WorkspaceWindow, action: impl FnOnce(&mut Pane) -> bool) -> bool {
         let slot = self.edit(ui, |state| {
             let tab = state.active_mut()?;
-            action(tab.active_mut()).then_some(tab.active)
+            let pane = tab.active_mut();
+            let previous = pane.view().location.clone();
+            if !action(pane) { return None; }
+            if previous != pane.view().location { pane.apply_folder_view(); }
+            Some(tab.active)
         });
         if let Some(slot) = slot {
             self.present(ui, Some(slot));
@@ -985,11 +991,30 @@ impl Browser {
     fn refresh_places(&self, ui: &WorkspaceWindow) {
         let (weak, state) = (ui.as_weak(), self.places.clone());
         self.services.runtime.spawn_blocking(move || {
-            let places = places::list();
+            let mut entries: Vec<_> = places::list().into_iter().map(|place| {
+                let picture = match &place.destination {
+                    places::Destination::Folder(path) if decorations::has_icon(path) =>
+                        decorations::picture(path, 24 * 1024 * 1024, 40, &Default::default()),
+                    _ => None,
+                };
+                (place, picture)
+            }).collect();
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                let rows = places
+                let order = crate::options::sidebar_sections();
+                entries.sort_by_key(|(place, _)| {
+                    order.iter().position(|&section| section == places::section(&place.glyph)).unwrap_or(order.len())
+                });
+                let reordered = order != [0, 1, 2, 3, 4];
+                let rows = entries
                     .iter()
-                    .map(|place| WorkspacePlace {
+                    .map(|(place, picture)| WorkspacePlace {
+                        section: places::section(&place.glyph),
+                        reordered,
+                        picture: picture.as_ref().map_or_else(slint::Image::default, |picture| {
+                            slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                                picture.as_raw(), picture.width(), picture.height(),
+                            ))
+                        }),
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
                         color: place.color,
@@ -1004,6 +1029,7 @@ impl Browser {
                         },
                     })
                     .collect::<Vec<_>>();
+                let places: Vec<_> = entries.into_iter().map(|(place, _)| place).collect();
                 ui.set_device_places(places.iter().filter(|place| matches!(place.glyph.as_str(), "phone" | "drive" | "usb")).count() as i32);
                 *state.lock().unwrap() = places;
                 ui.set_places(ModelRc::new(VecModel::from(rows)));
@@ -1073,8 +1099,12 @@ impl Browser {
             .skip(first)
             .take((end - first) * 2)
             .filter(|(index, entry)| {
-                !entry.row.folder && (!entry.shell || crate::phones::is_phone(&entry.path)) && !ready.contains(index)
-                    && (crate::preview::shell_picture::has_icon(&entry.path) || tiled && crate::preview::has_thumbnail(&entry.path))
+                !ready.contains(index) && if entry.row.folder {
+                    !entry.shell && decorations::has_icon(&entry.path)
+                } else {
+                    (!entry.shell || crate::phones::is_phone(&entry.path))
+                        && (crate::preview::shell_picture::has_icon(&entry.path) || tiled && crate::preview::has_thumbnail(&entry.path))
+                }
             })
             .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
@@ -1194,6 +1224,7 @@ impl Browser {
                 Action::Delete => ui.invoke_file_command(FileCommand::Delete),
                 Action::NewFolder => ui.invoke_file_command(FileCommand::NewFolder),
                 Action::Undo => ui.invoke_file_command(FileCommand::Undo),
+                Action::UndoHistory => self.show_undo_history(ui),
                 Action::Redo => ui.invoke_file_command(FileCommand::Redo),
                 Action::SelectAll => ui.invoke_file_command(FileCommand::SelectAll),
                 Action::Refresh => ui.invoke_refresh(),
@@ -1805,6 +1836,7 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
             lock_text: pane.lock.as_ref().map_or("", |lock| lock.text()).into(),
         },
         recursive: visit.recursive,
+        advanced_filter: visit.limits != Default::default(),
         loading: pane.loading(),
         descending: pane.descending,
         selected: selected.map_or(-1, |index| index as i32),

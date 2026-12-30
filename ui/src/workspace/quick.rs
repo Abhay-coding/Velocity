@@ -113,6 +113,18 @@ impl Desk {
             desk.watch();
         });
         let desk = Rc::downgrade(self);
+        files.on_conflict_answer(move |id, step, action, name, all| {
+            let Some(desk) = desk.upgrade() else { return "".into() };
+            match desk.queue.decide_item(id, step, action, &name, all) {
+                Ok(()) => {
+                    desk.queue.pump(&desk.runtime, &desk.report);
+                    desk.watch();
+                    "".into()
+                }
+                Err(error) => error.into(),
+            }
+        });
+        let desk = Rc::downgrade(self);
         files.on_transfer_unlock(move |id, password| {
             if let Some(desk) = desk.upgrade() {
                 desk.queue.unlock(id, Secret::new(&password));

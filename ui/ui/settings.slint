@@ -20,6 +20,10 @@ export global SettingsDesk {
     in property <bool> hover-folder-peeks: true;
     in property <bool> cascade-folders: true;
     in property <bool> recycle-shot;
+    in property <int> language;
+    in property <[int]> sidebar-sections: [0, 1, 2, 3, 4];
+    callback choose-language(int);
+    callback move-sidebar-section(int, int);
     in property <int> sidebar-density: 1;
     in property <bool> sidebar-tags: true;
     in property <bool> sidebar-dividers: true;
@@ -186,7 +190,7 @@ export component SettingsSheet inherits Sheet {
     function leave() { SettingsDesk.edit-style(2); SettingsDesk.open = false; }
     property <int> page: detached && SettingsDesk.page == 2 ? 0 : SettingsDesk.page;
     changed page => { scroll.content-y = 0px; }
-    title: "Settings"; wanted-width: 760px; wanted-height: 560px;
+    title: @tr("Velocity" => "Settings"); wanted-width: 760px; wanted-height: 560px;
     close => { finish(); }
     HorizontalLayout {
         vertical-stretch: 1; spacing: 14px;
@@ -194,10 +198,10 @@ export component SettingsSheet inherits Sheet {
             property <bool> small: root.width < 640px * Theme.text-scale;
             width: small ? 36px : 150px * Theme.text-scale; spacing: 3px; alignment: start; horizontal-stretch: 0;
             for entry in [
-                { id: 0, name: "Appearance", icon: "M 8 1.5 C 8 1.5 12.8 7 12.8 10 A 4.8 4.8 0 1 1 3.2 10 C 3.2 7 8 1.5 8 1.5 Z" },
-                { id: 1, name: "Browsing", icon: FileIcon.path("open") },
-                { id: 2, name: "Search", icon: FileIcon.path("search") },
-                { id: 3, name: "Commands", icon: FileIcon.path("keyboard") },
+                { id: 0, name: @tr("Velocity" => "Appearance"), icon: "M 8 1.5 C 8 1.5 12.8 7 12.8 10 A 4.8 4.8 0 1 1 3.2 10 C 3.2 7 8 1.5 8 1.5 Z" },
+                { id: 1, name: @tr("Velocity" => "Browsing"), icon: FileIcon.path("open") },
+                { id: 2, name: @tr("Velocity" => "Search"), icon: FileIcon.path("search") },
+                { id: 3, name: @tr("Velocity" => "Commands"), icon: FileIcon.path("keyboard") },
                 { id: 4, name: "Windows", icon: "M 2 2.5 H 7.2 V 7.5 H 2 Z M 8.8 2.5 H 14 V 7.5 H 8.8 Z M 2 9 H 7.2 V 14 H 2 Z M 8.8 9 H 14 V 14 H 8.8 Z" },
             ]: Rectangle {
                 visible: !(detached && entry.id == 2); height: self.visible ? max(34px, 30px * Theme.text-scale) : 0px;
@@ -249,7 +253,7 @@ export component SettingsSheet inherits Sheet {
                                 spacing: 7px;
                                 Button { text: "Choose picture…"; compact: true; clicked => { SettingsDesk.edit-style(3); } }
                                 Text { text: SettingsDesk.style-wallpaper; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                                if SettingsDesk.style-wallpaper != "": Button { text: "Remove"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(4); } }
+                                if SettingsDesk.style-wallpaper != "": Button { text: @tr("Velocity" => "Remove"); compact: true; quiet: true; clicked => { SettingsDesk.edit-style(4); } }
                             }
                             if SettingsDesk.style-wallpaper != "": Segments { name: "Picture placement"; options: ["Fit", "Fill"];
                                 chosen: SettingsDesk.style-fill ? 1 : 0; choose(index) => { SettingsDesk.style-fill = index == 1; SettingsDesk.edit-style(0); } }
@@ -263,14 +267,22 @@ export component SettingsSheet inherits Sheet {
                                 spacing: 6px;
                                 Button { text: "Preview"; compact: true; clicked => { SettingsDesk.edit-style(0); } }
                                 Button { text: "Apply"; compact: true; primary: true; clicked => { SettingsDesk.edit-style(1); } }
-                                if SettingsDesk.style-pending: Button { text: "Cancel"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(2); } }
+                                if SettingsDesk.style-pending: Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { SettingsDesk.edit-style(2); } }
                                 Rectangle { horizontal-stretch: 1; }
                                 Button { text: "Reset"; compact: true; quiet: true; clicked => { SettingsDesk.edit-style(5); } }
                             }
                         }
                     }
                     Group {
-                        title: "Look";
+                        title: @tr("Velocity" => "Look");
+                        Row {
+                            icon: FileIcon.path("options"); title: @tr("Velocity" => "Language");
+                            Segments {
+                                name: @tr("Velocity" => "Language"); options: ["English", "Español", "Français"];
+                                chosen: SettingsDesk.language;
+                                choose(index) => { SettingsDesk.choose-language(index); }
+                            }
+                        }
                         SwitchRow {
                             icon: "M 3 2.5 H 11 V 10.5 H 3 Z M 6 13.5 H 13.5 V 5.5 M 5 8.5 L 9 4.5"; title: "Glass"; enabled: SettingsDesk.glass-ready;
                             note: SettingsDesk.glass-ready ? "See-through panels with a soft blur of what is behind the window" : "Needs Windows 11 and a graphics driver that supports it";
@@ -298,21 +310,33 @@ export component SettingsSheet inherits Sheet {
                 }
                 if page == 1: Page {
                     Group {
-                        title: "Sidebar properties";
+                        title: @tr("Velocity" => "Sidebar properties");
                         Row {
                             icon: FileIcon.path("view"); title: "Density"; note: "Spacing between places";
                             Segments { name: "Sidebar density"; options: ["Compact", "Normal", "Roomy"]; chosen: SettingsDesk.sidebar-density;
                                 choose(index) => { SettingsDesk.choose-sidebar-density(index); } }
                         }
-                        SwitchRow { icon: FileIcon.path("tag"); title: "Show tags"; on: SettingsDesk.sidebar-tags; turn(on) => { SettingsDesk.turn("sidebar-tags", on); } }
-                        SwitchRow { icon: FileIcon.path("drive"); title: "Dock devices at the bottom"; on: SettingsDesk.dock-devices; turn(on) => { SettingsDesk.turn("dock-devices", on); } }
-                        SwitchRow { icon: FileIcon.path("view"); title: "Show section dividers"; on: SettingsDesk.sidebar-dividers; turn(on) => { SettingsDesk.turn("sidebar-dividers", on); } }
-                        SwitchRow { icon: FileIcon.path("folder"); title: "Icons only"; on: SettingsDesk.sidebar-icons-only; turn(on) => { SettingsDesk.turn("sidebar-icons-only", on); } }
-                        SwitchRow { icon: FileIcon.path("view"); title: "Tabs in the sidebar"; note: "Off shows open tabs above the files"; on: SettingsDesk.sidebar-tabs; turn(on) => { SettingsDesk.turn("sidebar-tabs", on); } }
+                        SwitchRow { icon: FileIcon.path("tag"); title: @tr("Velocity" => "Show tags"); on: SettingsDesk.sidebar-tags; turn(on) => { SettingsDesk.turn("sidebar-tags", on); } }
+                        SwitchRow { icon: FileIcon.path("drive"); title: @tr("Velocity" => "Dock devices at the bottom"); on: SettingsDesk.dock-devices; turn(on) => { SettingsDesk.turn("dock-devices", on); } }
+                        SwitchRow { icon: FileIcon.path("view"); title: @tr("Velocity" => "Show section dividers"); on: SettingsDesk.sidebar-dividers; turn(on) => { SettingsDesk.turn("sidebar-dividers", on); } }
+                        SwitchRow { icon: FileIcon.path("folder"); title: @tr("Velocity" => "Icons only"); on: SettingsDesk.sidebar-icons-only; turn(on) => { SettingsDesk.turn("sidebar-icons-only", on); } }
+                        SwitchRow { icon: FileIcon.path("view"); title: @tr("Velocity" => "Tabs in the sidebar"); note: "Off shows open tabs above the files"; on: SettingsDesk.sidebar-tabs; turn(on) => { SettingsDesk.turn("sidebar-tabs", on); } }
                         SwitchRow { icon: FileIcon.path("open"); title: "New tabs open the overview"; note: "Your pins, folders, drives and tags on one page. Off opens the folder you are in"; on: SettingsDesk.home-tabs; last: true; turn(on) => { SettingsDesk.turn("home-tabs", on); } }
                     }
                     Group {
-                        title: "Moving around";
+                        title: @tr("Velocity" => "Sidebar section order");
+                        for section[index] in SettingsDesk.sidebar-sections: Row {
+                            property <[string]> section-names: [@tr("Velocity" => "Personal folders"), @tr("Velocity" => "Favorites"), @tr("Velocity" => "Cloud folders"), @tr("Velocity" => "Computer and devices"), @tr("Velocity" => "Tags")];
+                            icon: FileIcon.path("folder"); title: section-names[section]; last: index == SettingsDesk.sidebar-sections.length - 1;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                Button { text: @tr("Velocity" => "Move up"); accessible-name: self.text + " · " + section-names[section]; compact: true; enabled: index > 0; clicked => { SettingsDesk.move-sidebar-section(index, -1); } }
+                                Button { text: @tr("Velocity" => "Move down"); accessible-name: self.text + " · " + section-names[section]; compact: true; enabled: index + 1 < SettingsDesk.sidebar-sections.length; clicked => { SettingsDesk.move-sidebar-section(index, 1); } }
+                            }
+                        }
+                    }
+                    Group {
+                        title: @tr("Velocity" => "Moving around");
                         SwitchRow {
                             icon: FileIcon.path("folder"); title: "Open folders while dragging";
                             note: "Hold a file over a folder to open a panel of its subfolders.";

@@ -1,0 +1,380 @@
+msgid ""
+msgstr ""
+"Language: es\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "Velocity"
+msgid "Settings"
+msgstr "Configuración"
+
+msgctxt "Velocity"
+msgid "Appearance"
+msgstr "Apariencia"
+
+msgctxt "Velocity"
+msgid "Browsing"
+msgstr "Navegación"
+
+msgctxt "Velocity"
+msgid "Search"
+msgstr "Buscar"
+
+msgctxt "Velocity"
+msgid "Commands"
+msgstr "Comandos"
+
+msgctxt "Velocity"
+msgid "Look"
+msgstr "Apariencia"
+
+msgctxt "Velocity"
+msgid "Language"
+msgstr "Idioma"
+
+msgctxt "Velocity"
+msgid "Sidebar properties"
+msgstr "Opciones de la barra lateral"
+
+msgctxt "Velocity"
+msgid "Sidebar section order"
+msgstr "Orden de las secciones laterales"
+
+msgctxt "Velocity"
+msgid "Show tags"
+msgstr "Mostrar etiquetas"
+
+msgctxt "Velocity"
+msgid "Dock devices at the bottom"
+msgstr "Anclar dispositivos abajo"
+
+msgctxt "Velocity"
+msgid "Show section dividers"
+msgstr "Mostrar separadores"
+
+msgctxt "Velocity"
+msgid "Icons only"
+msgstr "Solo iconos"
+
+msgctxt "Velocity"
+msgid "Tabs in the sidebar"
+msgstr "Pestañas en la barra lateral"
+
+msgctxt "Velocity"
+msgid "Personal folders"
+msgstr "Carpetas personales"
+
+msgctxt "Velocity"
+msgid "Favorites"
+msgstr "Favoritos"
+
+msgctxt "Velocity"
+msgid "Cloud folders"
+msgstr "Carpetas en la nube"
+
+msgctxt "Velocity"
+msgid "Computer and devices"
+msgstr "Equipo y dispositivos"
+
+msgctxt "Velocity"
+msgid "Tags"
+msgstr "Etiquetas"
+
+msgctxt "Velocity"
+msgid "Move up"
+msgstr "Subir"
+
+msgctxt "Velocity"
+msgid "Move down"
+msgstr "Bajar"
+
+msgctxt "Velocity"
+msgid "Moving around"
+msgstr "Navegación"
+
+msgctxt "Velocity"
+msgid "Places"
+msgstr "Ubicaciones"
+
+msgctxt "Velocity"
+msgid "Back"
+msgstr "Atrás"
+
+msgctxt "Velocity"
+msgid "Forward"
+msgstr "Adelante"
+
+msgctxt "Velocity"
+msgid "Up"
+msgstr "Subir"
+
+msgctxt "Velocity"
+msgid "Actions"
+msgstr "Acciones"
+
+msgctxt "Velocity"
+msgid "Workspaces"
+msgstr "Espacios de trabajo"
+
+msgctxt "Velocity"
+msgid "Tabs"
+msgstr "Pestañas"
+
+msgctxt "Velocity"
+msgid "Open new tab"
+msgstr "Abrir una pestaña nueva"
+
+msgctxt "Velocity"
+msgid "Presets"
+msgstr "Filtros guardados"
+
+msgctxt "Velocity"
+msgid "Photos"
+msgstr "Fotos"
+
+msgctxt "Velocity"
+msgid "Folder filters and views"
+msgstr "Filtros y vistas de carpetas"
+
+msgctxt "Velocity"
+msgid "Filename filter"
+msgstr "Filtro por nombre"
+
+msgctxt "Velocity"
+msgid "Filename contains"
+msgstr "El nombre contiene"
+
+msgctxt "Velocity"
+msgid "All items"
+msgstr "Todos los elementos"
+
+msgctxt "Velocity"
+msgid "Folders"
+msgstr "Carpetas"
+
+msgctxt "Velocity"
+msgid "Images"
+msgstr "Imágenes"
+
+msgctxt "Velocity"
+msgid "Documents"
+msgstr "Documentos"
+
+msgctxt "Velocity"
+msgid "Videos"
+msgstr "Vídeos"
+
+msgctxt "Velocity"
+msgid "Audio"
+msgstr "Audio"
+
+msgctxt "Velocity"
+msgid "Archives"
+msgstr "Archivos comprimidos"
+
+msgctxt "Velocity"
+msgid "Other"
+msgstr "Otros"
+
+msgctxt "Velocity"
+msgid "File category"
+msgstr "Categoría de archivo"
+
+msgctxt "Velocity"
+msgid "Minimum size in KiB"
+msgstr "Tamaño mínimo en KiB"
+
+msgctxt "Velocity"
+msgid "Maximum size in KiB"
+msgstr "Tamaño máximo en KiB"
+
+msgctxt "Velocity"
+msgid "Min KiB"
+msgstr "Mín. KiB"
+
+msgctxt "Velocity"
+msgid "Max KiB"
+msgstr "Máx. KiB"
+
+msgctxt "Velocity"
+msgid "Modified from YYYY-MM-DD"
+msgstr "Modificado desde AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "Modified through YYYY-MM-DD"
+msgstr "Modificado hasta AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "Modified from (YYYY-MM-DD)"
+msgstr "Desde (AAAA-MM-DD)"
+
+msgctxt "Velocity"
+msgid "Modified through (YYYY-MM-DD)"
+msgstr "Hasta (AAAA-MM-DD)"
+
+msgctxt "Velocity"
+msgid "Include subfolders"
+msgstr "Incluir subcarpetas"
+
+msgctxt "Velocity"
+msgid "Apply filter"
+msgstr "Aplicar filtro"
+
+msgctxt "Velocity"
+msgid "Saved filter name"
+msgstr "Nombre del filtro guardado"
+
+msgctxt "Velocity"
+msgid "Name this filter"
+msgstr "Nombra este filtro"
+
+msgctxt "Velocity"
+msgid "Save preset"
+msgstr "Guardar filtro"
+
+msgctxt "Velocity"
+msgid "Saved folder filters"
+msgstr "Filtros de carpetas guardados"
+
+msgctxt "Velocity"
+msgid "Apply preset"
+msgstr "Aplicar filtro guardado"
+
+msgctxt "Velocity"
+msgid "Remove"
+msgstr "Eliminar"
+
+msgctxt "Velocity"
+msgid "Remember the current view"
+msgstr "Recordar la vista actual"
+
+msgctxt "Velocity"
+msgid "This folder"
+msgstr "Esta carpeta"
+
+msgctxt "Velocity"
+msgid "This folder and subfolders"
+msgstr "Esta carpeta y sus subcarpetas"
+
+msgctxt "Velocity"
+msgid "Clear rule"
+msgstr "Borrar regla"
+
+msgctxt "Velocity"
+msgid "Undo history"
+msgstr "Historial de operaciones"
+
+msgctxt "Velocity"
+msgid "Undo"
+msgstr "Deshacer"
+
+msgctxt "Velocity"
+msgid "Redo"
+msgstr "Rehacer"
+
+msgctxt "Velocity"
+msgid "No operations to redo"
+msgstr "No hay operaciones que rehacer"
+
+msgctxt "Velocity"
+msgid "No operations to undo"
+msgstr "No hay operaciones que deshacer"
+
+msgctxt "Velocity"
+msgid "File operation history"
+msgstr "Historial de operaciones de archivos"
+
+msgctxt "Velocity"
+msgid "A file operation is running."
+msgstr "Hay una operación en curso."
+
+msgctxt "Velocity"
+msgid "Newest operation first"
+msgstr "Operación más reciente primero"
+
+msgctxt "Velocity"
+msgid "Redo latest"
+msgstr "Rehacer la última"
+
+msgctxt "Velocity"
+msgid "Undo latest"
+msgstr "Deshacer la última"
+
+msgctxt "Velocity"
+msgid "Choose folder icon…"
+msgstr "Elegir icono de carpeta…"
+
+msgctxt "Velocity"
+msgid "Reset folder icon"
+msgstr "Restablecer icono de carpeta"
+
+msgctxt "Velocity"
+msgid "Review each conflict, or apply a choice to the remaining matches."
+msgstr "Revisa cada conflicto o aplica una opción a los conflictos similares."
+
+msgctxt "Velocity"
+msgid "Merge keeps unmatched files and replaces matching files."
+msgstr "Combinar conserva los archivos sin conflicto y reemplaza los coincidentes."
+
+msgctxt "Velocity"
+msgid "Replace sends the existing file to the Recycle Bin."
+msgstr "Reemplazar envía el archivo existente a la papelera."
+
+msgctxt "Velocity"
+msgid "This name is used by a different kind of item."
+msgstr "Ese nombre ya corresponde a otro tipo de elemento."
+
+msgctxt "Velocity"
+msgid "Keep both"
+msgstr "Conservar ambos"
+
+msgctxt "Velocity"
+msgid "Skip"
+msgstr "Omitir"
+
+msgctxt "Velocity"
+msgid "Merge folders"
+msgstr "Combinar carpetas"
+
+msgctxt "Velocity"
+msgid "Replace file"
+msgstr "Reemplazar archivo"
+
+msgctxt "Velocity"
+msgid "Apply to matching conflicts"
+msgstr "Aplicar a conflictos similares"
+
+msgctxt "Velocity"
+msgid "New name"
+msgstr "Nuevo nombre"
+
+msgctxt "Velocity"
+msgid "Use new name"
+msgstr "Usar nombre nuevo"
+
+msgctxt "Velocity"
+msgid "Transfers"
+msgstr "Transferencias"
+
+msgctxt "Velocity"
+msgid "Clear finished"
+msgstr "Limpiar terminadas"
+
+msgctxt "Velocity"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "Velocity"
+msgid "Try again"
+msgstr "Reintentar"
+
+msgctxt "Velocity"
+msgid "Show folder"
+msgstr "Mostrar carpeta"
+
+msgctxt "Velocity"
+msgid "Close"
+msgstr "Cerrar"
+
+msgctxt "Velocity"
+msgid "Date"
+msgstr "Fecha"

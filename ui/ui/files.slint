@@ -1,11 +1,11 @@
 import { ListView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
-import { PasswordField } from "field.slint";
+import { Field, PasswordField } from "field.slint";
 import { ShelfRow } from "shelf.slint";
 
 // state: 0 waiting, 1 counting, 2 running, 3 paused, 4 needs an answer, 5 done, 6 has problems, 7 canceled, 8 is huge, 9 needs a password
-export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, conflict-details: string, retry: bool, reveal: bool, warned: bool, originals: bool }
+export struct TransferRow { id: int, title: string, detail: string, state: int, portion: float, problems: string, conflict-details: string, conflict-step: int, conflict-kind: int, conflict-remaining: int, retry: bool, reveal: bool, warned: bool, originals: bool }
 
 // action: 0 pause or resume, 1 cancel, 2 retry, 3 skip, 4 keep both, 5 replace, 6 clear finished, 7 show the folder, 8 extract although it is huge, 9 recycle what was compressed
 // landing: where the dragged file would go. lit: the folder below the pointer, or the one that opened the next list.
@@ -43,6 +43,7 @@ export global FileDesk {
     in property <float> transfer-portion;
     in-out property <bool> transfers-open;
     callback transfer-action(int, int);
+    callback conflict-answer(int, int, int, string, bool) -> string;
     // An empty password leaves the locked files out.
     callback transfer-unlock(int, string);
 
@@ -145,8 +146,51 @@ component PasswordPrompt inherits VerticalLayout {
         spacing: 5px; alignment: start;
         Button { text: "Unlock"; primary: true; compact: true; enabled: entry.text != ""; clicked => { send(); } }
         Button { text: "Skip locked files"; compact: true; clicked => { FileDesk.transfer-unlock(job, ""); } }
-        Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job, 1); } }
+        Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { FileDesk.transfer-action(job, 1); } }
     }
+}
+
+component ConflictReview inherits VerticalLayout {
+    in property <TransferRow> transfer;
+    property <bool> all;
+    property <string> warning;
+    property <int> step: transfer.conflict-step;
+    changed step => { warning = ""; all = false; }
+    function answer(action: int) {
+        warning = FileDesk.conflict-answer(transfer.id, transfer.conflict-step, action, new-name.text, all);
+        if warning == "" { new-name.text = ""; }
+    }
+    spacing: 6px;
+    Text {
+        text: transfer.conflict-remaining > 1 ? @tr("Velocity" => "Review each conflict, or apply a choice to the remaining matches.") :
+            transfer.conflict-kind == 2 ? @tr("Velocity" => "Merge keeps unmatched files and replaces matching files.") :
+            transfer.conflict-kind == 1 ? @tr("Velocity" => "Replace sends the existing file to the Recycle Bin.") :
+            @tr("Velocity" => "This name is used by a different kind of item.");
+        color: Theme.ink; wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 5px; alignment: start;
+        Button { text: @tr("Velocity" => "Keep both"); primary: true; compact: true; clicked => { root.answer(4); } }
+        Button { text: @tr("Velocity" => "Skip"); compact: true; clicked => { root.answer(3); } }
+        if transfer.conflict-kind > 0: Button {
+            text: transfer.conflict-kind == 2 ? @tr("Velocity" => "Merge folders") : @tr("Velocity" => "Replace file");
+            compact: true; clicked => { root.answer(5); }
+        }
+    }
+    if transfer.conflict-remaining > 1: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Velocity" => "Apply to matching conflicts");
+            filter: true; active: all; compact: true;
+            clicked => { all = !all; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 5px;
+        new-name := Field { hint: @tr("Velocity" => "New name"); name: @tr("Velocity" => "New name"); accepted => { if self.text != "" { root.answer(6); } } }
+        Button { text: @tr("Velocity" => "Use new name"); compact: true; enabled: new-name.text != ""; clicked => { root.answer(6); } }
+    }
+    if warning != "": Text { text: warning; color: Theme.ink; wrap: word-wrap; }
 }
 
 export component TransferPanel inherits Rectangle {
@@ -164,9 +208,9 @@ export component TransferPanel inherits Rectangle {
         padding: bare ? 0px : 10px; spacing: 6px;
         if !bare: HorizontalLayout {
             vertical-stretch: 0; spacing: 6px;
-            Text { text: "Transfers"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-            Button { text: "Clear finished"; compact: true; quiet: true; enabled: FileDesk.transfers.length > FileDesk.transfers-active; clicked => { FileDesk.transfer-action(0, 6); } }
-            Button { text: "Close"; accessible-name: "Close transfers"; compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
+            Text { text: @tr("Velocity" => "Transfers"); color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: @tr("Velocity" => "Clear finished"); compact: true; quiet: true; enabled: FileDesk.transfers.length > FileDesk.transfers-active; clicked => { FileDesk.transfer-action(0, 6); } }
+            Button { text: @tr("Velocity" => "Close"); accessible-name: "Close transfers"; compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
         }
         if FileDesk.transfers.length == 0: VerticalLayout {
             vertical-stretch: 1; alignment: center; spacing: 6px;
@@ -174,7 +218,7 @@ export component TransferPanel inherits Rectangle {
             Text { text: "Copies, moves, deletes and archives appear here with their progress."; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
         }
         if FileDesk.transfers.length > 0: ListView {
-            vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off; accessible-label: "Transfers";
+            vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off; accessible-label: @tr("Velocity" => "Transfers");
             for job in FileDesk.transfers: Rectangle {
                 height: body.preferred-height + 8px;
                 Rectangle {
@@ -202,18 +246,19 @@ export component TransferPanel inherits Rectangle {
                             Text { text: job.conflict-details; color: Theme.ink; font-size: 12px * Theme.text-scale; wrap: word-wrap; }
                         }
                     }
+                    if job.state == 4 && job.conflict-kind >= 0: ConflictReview { transfer: job; }
                     if job.state == 9: PasswordPrompt { job: job.id; }
                     if job.state != 9: HorizontalLayout {
                         spacing: 5px; alignment: start;
                         if job.state < 4: Button { text: job.state == 3 ? "Resume" : "Pause"; compact: true; clicked => { FileDesk.transfer-action(job.id, 0); } }
-                        if job.state == 4: Button { text: "Keep both"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 4); } }
-                        if job.state == 4: Button { text: "Skip these"; compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
-                        if job.state == 4: Button { text: "Replace"; accessible-name: "Replace. Existing files go to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
-                        if job.retry: Button { text: "Try again"; primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
+                        if job.state == 4 && job.conflict-kind < 0: Button { text: @tr("Velocity" => "Keep both"); primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 4); } }
+                        if job.state == 4 && job.conflict-kind < 0: Button { text: "Skip these"; compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
+                        if job.state == 4 && job.conflict-kind < 0: Button { text: "Replace"; accessible-name: "Replace. Existing files go to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
+                        if job.retry: Button { text: @tr("Velocity" => "Try again"); primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
                         if job.state == 8: Button { text: "Extract anyway"; compact: true; clicked => { FileDesk.transfer-action(job.id, 8); } }
-                        if job.state <= 4 || job.state == 8: Button { text: "Cancel"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
+                        if job.state <= 4 || job.state == 8: Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
                         if job.state == 5 && job.originals: Button { text: "Recycle originals"; accessible-name: "Move the compressed files to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 9); } }
-                        if job.state > 4 && job.state < 8 && job.reveal: Button { text: "Show folder"; compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
+                        if job.state > 4 && job.state < 8 && job.reveal: Button { text: @tr("Velocity" => "Show folder"); compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
                     }
                 }
             }
@@ -321,7 +366,7 @@ export component Question inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 8px; alignment: end;
-                    Button { text: "Cancel"; primary: !FileDesk.question-mild; init => { if !FileDesk.question-mild { self.focus-button(); } } clicked => { reply(false); } }
+                    Button { text: @tr("Velocity" => "Cancel"); primary: !FileDesk.question-mild; init => { if !FileDesk.question-mild { self.focus-button(); } } clicked => { reply(false); } }
                     if FileDesk.question-other != "": Button { text: FileDesk.question-other; clicked => { FileDesk.answer-other(); closed(); } }
                     if FileDesk.question-mild: Button { text: FileDesk.question-button; primary: true; init => { self.focus-button(); } clicked => { reply(true); } }
                     if !FileDesk.question-mild: Button { text: FileDesk.question-button; glyph: FileIcon.path("delete"); glyph-color: Theme.danger; clicked => { reply(true); } }
@@ -426,7 +471,7 @@ export component ArchiveLock inherits Rectangle {
                 entry := PasswordField { hint: "Archive password"; init => { self.focus-field(); } accepted => { send(); } }
                 HorizontalLayout {
                     spacing: 7px; alignment: end;
-                    Button { text: "Cancel"; clicked => { FileDesk.archive-leave(slot); } }
+                    Button { text: @tr("Velocity" => "Cancel"); clicked => { FileDesk.archive-leave(slot); } }
                     Button { text: view.lock == 2 ? "Checking…" : "Unlock"; primary: true; enabled: entry.text != "" && view.lock != 2; clicked => { send(); } }
                 }
             }

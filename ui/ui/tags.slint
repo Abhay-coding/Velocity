@@ -154,7 +154,7 @@ export component PlaceMenu inherits Rectangle {
     callback closed();
     property <int> index: PlaceDesk.menu;
     property <length> line: max(30px, 26px * Theme.text-scale);
-    property <int> lines: 1 + (PlaceDesk.menu-folder ? 3 : 0) + (PlaceDesk.menu-glyph == "pin" ? 5 : PlaceDesk.menu-glyph == "tag" || PlaceDesk.menu-glyph == "usb" ? 2 : 1);
+    property <int> lines: 1 + (PlaceDesk.menu-folder ? 5 : 0) + (PlaceDesk.menu-glyph == "pin" ? 5 : PlaceDesk.menu-glyph == "tag" || PlaceDesk.menu-glyph == "usb" ? 2 : 1);
     function leave() { PlaceDesk.menu = -1; closed(); }
     function act(action: int) { let place = index; leave(); PlaceDesk.act(place, action); }
     TouchArea {
@@ -189,6 +189,8 @@ export component PlaceMenu inherits Rectangle {
                         glyph: "M 4 4 H 12 V 12 H 4 Z"; accessible-name: name + " folder color"; clicked => { act(index + 11); }
                     }
                 }
+                if PlaceDesk.menu-folder: Button { height: line; text: @tr("Velocity" => "Choose folder icon…"); quiet: true; compact: true; align-left: true; clicked => { act(19); } }
+                if PlaceDesk.menu-folder: Button { height: line; text: @tr("Velocity" => "Reset folder icon"); quiet: true; compact: true; align-left: true; clicked => { act(20); } }
                 if PlaceDesk.menu-folder: Button { height: line; text: "Reset folder color"; quiet: true; compact: true; align-left: true; clicked => { act(10); } }
             }
         }

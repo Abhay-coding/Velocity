@@ -90,6 +90,11 @@ impl Browser {
                     }
                 }
                 (6, _) => ui.global::<crate::SettingsDesk>().invoke_show_page(1),
+                (19 | 20, _) => {
+                    if let Destination::Folder(path) = place.destination {
+                        this.change_folder_icon(&ui, path, action == 20);
+                    }
+                }
                 (10..=18, _) => {
                     let Destination::Folder(path) = place.destination else { return };
                     let color = action - 10;
@@ -127,6 +132,31 @@ impl Browser {
         handle!(on_changed, |this, ui| {
             this.refresh_places(&ui);
             this.repaint_tags(&ui);
+        });
+    }
+
+    pub(super) fn change_folder_icon(&self, ui: &WorkspaceWindow, path: PathBuf, reset: bool) {
+        let icon = if reset { None } else {
+            match crate::folder_setup::choose_existing_file(ui.window(), windows::core::w!("Choose a folder icon image")) {
+                Ok(Some(path)) => Some(path),
+                Ok(None) => return,
+                Err(error) => {
+                    ui.set_action_notice(error.to_string().into());
+                    return;
+                }
+            }
+        };
+        let (weak, browser) = (ui.as_weak(), self.clone());
+        let task = self.services.runtime.spawn_blocking(move || super::decorations::set_icon(&path, icon));
+        let _ = slint::spawn_local(async move {
+            let (Some(ui), Ok(result)) = (weak.upgrade(), task.await) else { return };
+            match result {
+                Ok(()) => {
+                    browser.places_changed();
+                    browser.each_window(|window| window.invoke_transfer_done());
+                }
+                Err(error) => ui.set_action_notice(error.to_string().into()),
+            }
         });
     }
 

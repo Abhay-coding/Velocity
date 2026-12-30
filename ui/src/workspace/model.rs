@@ -255,6 +255,8 @@ pub(super) struct Visit {
     pub location: Location,
     pub query: String,
     pub recursive: bool,
+    #[serde(default)]
+    pub limits: super::folder_tools::Limits,
     pub selected: Option<PathBuf>,
     #[serde(default)]
     pub marks: Marks,
@@ -267,6 +269,7 @@ impl Visit {
             location,
             query: String::new(),
             recursive: false,
+            limits: Default::default(),
             selected: None,
             marks: Marks::default(),
             scroll: 0.,
@@ -281,6 +284,8 @@ pub(super) struct PaneSnapshot {
     pub descending: bool,
     #[serde(default)]
     pub layout: ViewSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_folder_layout: Option<(ViewSettings, bool)>,
     /// The other tabs of this pane, and where the shown one stands among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<PaneSnapshot>,
@@ -348,6 +353,7 @@ pub(super) struct Pane {
     current: usize,
     pub descending: bool,
     pub layout: ViewSettings,
+    base_folder_layout: Option<(ViewSettings, bool)>,
     pub entries: Vec<Entry>,
     pub siblings: Vec<Entry>,
     pub partial: bool,
@@ -381,6 +387,7 @@ impl Pane {
             current: snapshot.current,
             descending: snapshot.descending,
             layout: snapshot.layout,
+            base_folder_layout: snapshot.base_folder_layout,
             entries: vec![],
             siblings: vec![],
             partial: false,
@@ -424,6 +431,7 @@ impl Pane {
             current: self.current,
             descending: self.descending,
             layout: self.layout.clone(),
+            base_folder_layout: self.base_folder_layout.clone(),
             behind: self.behind.iter().map(Pane::snapshot).collect(),
             place: self.place,
         }
@@ -436,6 +444,7 @@ impl Pane {
             location: visit.location.clone(),
             query: visit.query.clone(),
             recursive: visit.recursive,
+            limits: visit.limits.clone(),
             selected: visit.selected.clone(),
             marks: Marks::default(),
             scroll: visit.scroll,
@@ -445,6 +454,7 @@ impl Pane {
             current: self.current - first,
             descending: self.descending,
             layout: self.layout.clone(),
+            base_folder_layout: self.base_folder_layout.clone(),
             behind: self.behind.iter().map(Pane::brief).collect(),
             place: self.place,
         }
@@ -455,11 +465,11 @@ impl Pane {
     }
     pub fn clear_filter(&mut self) -> bool {
         let view = self.view();
-        if view.query.is_empty() && !view.recursive {
+        if view.query.is_empty() && !view.recursive && view.limits == Default::default() {
             return false;
         }
         if let Some(index) = self.history[..self.current].iter().rposition(|visit| {
-            visit.location == view.location && visit.query.is_empty() && !visit.recursive
+            visit.location == view.location && visit.query.is_empty() && !visit.recursive && visit.limits == Default::default()
         }) {
             self.current = index;
         } else {
@@ -471,7 +481,7 @@ impl Pane {
     pub fn filter(&mut self, query: String, recursive: bool) -> bool {
         let view = self.view();
         let recursive = recursive && (view.location.path().is_some() || view.location.archive().is_some() || view.location.phone().is_some());
-        if query.is_empty() && !recursive {
+        if query.is_empty() && !recursive && view.limits == Default::default() {
             return self.clear_filter();
         }
         if query == view.query && recursive == view.recursive {
@@ -480,12 +490,40 @@ impl Pane {
         let mut next = Visit::new(view.location.clone());
         next.query = query;
         next.recursive = recursive;
+        next.limits = view.limits.clone();
         self.push(next);
         true
     }
 
     pub fn highlight(&mut self, path: PathBuf) {
         self.history[self.current].selected = Some(path);
+    }
+
+    pub fn set_filter(&mut self, query: String, recursive: bool, category: Category, limits: super::folder_tools::Limits) -> bool {
+        if self.view().location.path().is_none() { return false; }
+        let mut next = Visit::new(self.view().location.clone());
+        next.query = query;
+        next.recursive = recursive;
+        next.limits = limits;
+        self.layout.category = category;
+        self.push(next);
+        true
+    }
+
+    pub fn apply_folder_view(&mut self) {
+        if let Some((mut layout, descending)) = self.view().location.path().and_then(super::folder_tools::view) {
+            if let Some((sort, descending)) = self.outside.take() {
+                (self.layout.sort, self.descending) = (sort, descending);
+            }
+            self.base_folder_layout.get_or_insert_with(|| (self.layout.clone(), self.descending));
+            layout.category = self.layout.category;
+            self.layout = layout;
+            self.descending = descending;
+        } else if let Some((mut layout, descending)) = self.base_folder_layout.take() {
+            layout.category = self.layout.category;
+            self.layout = layout;
+            self.descending = descending;
+        }
     }
 
     pub fn id(&self) -> u64 {
@@ -708,6 +746,7 @@ impl Pane {
         if self.view().location != location
             || !self.view().query.is_empty()
             || self.view().recursive
+            || self.view().limits != Default::default()
         {
             self.push(Visit::new(location));
         }
@@ -856,6 +895,7 @@ impl Tab {
         let order = panes::order(&areas);
         let mut panes: Vec<_> = self.panes.drain(..).map(Some).collect();
         self.panes = order.iter().filter_map(|&slot| panes.get_mut(slot)?.take()).collect();
+        self.panes.extend(panes.into_iter().flatten());
         self.active = order.iter().position(|&slot| slot == self.active).unwrap_or(0);
         self.areas = order.into_iter().map(|slot| areas[slot]).collect();
         self.split = true;
@@ -869,13 +909,12 @@ impl Tab {
 
     /// Takes a whole pane out of a split. One that stays alone is no split any more.
     fn take_pane(&mut self, slot: usize) -> Pane {
-        self.panes.truncate(self.visible());
         let areas = panes::close(&self.areas(false), slot);
         let pane = self.panes.remove(slot);
-        if self.active > slot || self.active == self.panes.len() {
+        if self.active > slot || self.active == areas.len() {
             self.active = self.active.saturating_sub(1);
         }
-        if self.panes.len() > 1 {
+        if areas.len() > 1 {
             self.arrange_as(areas);
         } else {
             (self.active, self.split, self.joined) = (0, false, false);
@@ -920,12 +959,18 @@ impl TabSnapshot {
     pub fn at(location: Location) -> Self {
         // Names say more than dates in an archive.
         let (sort, descending) = if location.archive().is_some() { (SortBy::Name, false) } else { (SortBy::Modified, true) };
+        let default = (ViewSettings { sort, ..ViewSettings::default() }, descending);
+        let saved = location.path().and_then(super::folder_tools::view);
+        let base_folder_layout = saved.as_ref().map(|_| default.clone());
+        let (mut layout, descending) = saved.unwrap_or(default);
+        layout.category = Category::All;
         Self {
             panes: vec![PaneSnapshot {
                 history: vec![Visit::new(location)],
                 current: 0,
                 descending,
-                layout: ViewSettings { sort, ..ViewSettings::default() },
+                layout,
+                base_folder_layout,
                 behind: vec![],
                 place: 0,
             }],
@@ -1301,16 +1346,14 @@ impl Workspace {
                 let Some(areas) = self.plan(grip, aim, copy, rows) else { return false };
                 let Some((host, copy)) = self.host(grip, copy) else { return false };
                 let host = self.tabs[host].id;
-                // Panes that are not shown would otherwise take the place of the new one.
                 self.activate(host);
-                let tab = self.active_mut().unwrap();
-                tab.panes.truncate(tab.visible());
                 let Some(mut pane) = self.lift(grip, copy) else { return false };
                 pane.reread();
                 self.activate(host);
                 let tab = self.active_mut().unwrap();
-                tab.panes.push(pane);
-                (tab.active, tab.joined) = (tab.panes.len() - 1, true);
+                let slot = areas.len() - 1;
+                tab.panes.insert(slot, pane);
+                (tab.active, tab.joined) = (slot, true);
                 tab.arrange_as(areas);
                 true
             }
@@ -1574,6 +1617,24 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docking_keeps_panes_hidden_by_a_smaller_layout() {
+        use super::panes::Side;
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::Computer));
+        let host = workspace.active().unwrap().id;
+        workspace.arrange(4);
+        let hidden: Vec<_> = workspace.active().unwrap().panes[2..].iter().map(|pane| pane.id).collect();
+        workspace.arrange(2);
+        workspace.new_tab(TabSnapshot::at(Location::Computer));
+        let dragged = workspace.active().unwrap().id;
+        workspace.activate(host);
+        assert!(workspace.drop_tab(Grip::Tab(dragged), Spot::At(Aim::Along(Side::Right)), false, false));
+        let tab = workspace.active().unwrap();
+        assert_eq!(tab.visible(), 3);
+        assert_eq!(tab.panes[3..].iter().map(|pane| pane.id).collect::<Vec<_>>(), hidden);
+    }
 
     #[test]
     fn four_pane_session_roundtrips_and_dormant_panes_keep_history() {
@@ -2202,6 +2263,7 @@ pub(super) fn list_progressive(request: &ReadRequest, publish: impl Fn(Vec<Entry
                 .and_then(|meta| meta.modified().ok())
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|time| time.as_secs());
+            if !request.view.limits.includes(size, modified) { continue; }
             let mut found = entry(path, name, directory, size, modified, request.view.recursive);
             found.row.dim = hidden;
             if let Some(data) = &metadata {

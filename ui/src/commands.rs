@@ -62,6 +62,7 @@ pub(crate) enum Action {
     Delete,
     NewFolder,
     Undo,
+    UndoHistory,
     Redo,
     SelectAll,
     Refresh,
@@ -87,7 +88,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 69] = [
+    pub(crate) const ALL: [Self; 70] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -135,6 +136,7 @@ impl Action {
         Self::Delete,
         Self::NewFolder,
         Self::Undo,
+        Self::UndoHistory,
         Self::Redo,
         Self::SelectAll,
         Self::Refresh,
@@ -208,6 +210,7 @@ impl Action {
             Self::Delete => "Delete",
             Self::NewFolder => "New folder",
             Self::Undo => "Undo",
+            Self::UndoHistory => "Undo history",
             Self::Redo => "Redo",
             Self::SelectAll => "Select all",
             Self::Refresh => "Refresh",
@@ -282,7 +285,7 @@ impl Action {
             Self::Rename | Self::Address => "rename",
             Self::Delete | Self::RecycleShot => "delete",
             Self::NewFolder => "new-folder",
-            Self::Undo | Self::ReopenTab => "undo",
+            Self::Undo | Self::UndoHistory | Self::ReopenTab => "undo",
             Self::Redo => "redo",
             Self::SelectAll | Self::Mark => "select",
             Self::Refresh => "refresh",
@@ -396,6 +399,7 @@ impl Action {
             Self::Delete => "Del",
             Self::NewFolder => "Ctrl+Shift+N",
             Self::Undo => "Ctrl+Z",
+            Self::UndoHistory => "Ctrl+Alt+Z",
             Self::Redo => "Ctrl+Y",
             Self::SelectAll => "Ctrl+A",
             Self::Refresh => "F5",
