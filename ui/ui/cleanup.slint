@@ -1,4 +1,5 @@
-import { ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Dropdown } from "dropdown.slint";
 import { Button, Glyph, Theme, VelocityWindow } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
 import { KindShare } from "properties.slint";
@@ -215,10 +216,10 @@ export component CleanupWindow inherits VelocityWindow {
                     vertical-stretch: 1; spacing: 8px;
                     HorizontalLayout {
                         spacing: 7px;
-                        ComboBox { accessible-label: "Minimum allocated size"; model: ["Any size", "10 MB+", "100 MB+", "1 GB+"];
-                            current-index <=> storage-threshold; selected => { storage-action(4, 0); } }
-                        ComboBox { accessible-label: "Item type"; model: ["Files and folders", "Files", "Folders"];
-                            current-index <=> storage-kind; selected => { storage-action(4, 0); } }
+                        Dropdown { name: "Minimum allocated size"; model: ["Any size", "10 MB+", "100 MB+", "1 GB+"];
+                            current: storage-threshold; picked(index) => { storage-threshold = index; storage-action(4, 0); } }
+                        Dropdown { name: "Item type"; width: 160px * Theme.text-scale; model: ["Files and folders", "Files", "Folders"];
+                            current: storage-kind; picked(index) => { storage-kind = index; storage-action(4, 0); } }
                         Rectangle { horizontal-stretch: 1; }
                         Button { text: storage-busy ? "Stop" : "Rescan"; compact: true; enabled: storage-scope != "";
                             clicked => { storage-action(storage-busy ? 3 : 2, 0); } }

@@ -106,12 +106,35 @@ pub(super) fn view(folder: &Path) -> Option<(ViewSettings, bool)> {
     })
 }
 
+const UNITS: [(&str, u64); 4] = [("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("B", 1)];
+
+/// Reads "10 MB" or "1.5gb". A number alone counts KB, as Windows shows sizes.
+fn bytes(text: &str) -> Option<u64> {
+    let split = text.find(|letter: char| letter.is_ascii_alphabetic()).unwrap_or(text.len());
+    let (number, unit) = (text[..split].trim(), text[split..].trim().to_ascii_uppercase());
+    let unit = match unit.as_str() {
+        "" | "K" | "KIB" => "KB",
+        "M" | "MIB" => "MB",
+        "G" | "GIB" => "GB",
+        unit => unit,
+    };
+    let scale = UNITS.iter().find(|(name, _)| *name == unit)?.1;
+    if let Ok(whole) = number.parse::<u64>() { return whole.checked_mul(scale); }
+    let size = number.replace(',', ".").parse::<f64>().ok()? * scale as f64;
+    (size.is_finite() && (0. ..=1e18).contains(&size)).then_some(size.round() as u64)
+}
+
+/// The shortest way to write a size that reads back as the same number.
+fn size_text(bytes: u64) -> String {
+    let (unit, scale) = UNITS.into_iter().find(|(_, scale)| bytes >= *scale && bytes % scale == 0).unwrap_or(("KB", 1 << 10));
+    format!("{} {unit}", bytes / scale)
+}
+
 fn fields(minimum: &str, maximum: &str, since: &str, until: &str) -> Result<Limits, String> {
     let parse_size = |text: &str| -> Result<Option<u64>, String> {
         let text = text.trim();
         if text.is_empty() { return Ok(None); }
-        text.parse::<u64>().ok().and_then(|size| size.checked_mul(1024)).map(Some)
-            .ok_or_else(|| "Use whole KiB for minimum and maximum size.".into())
+        bytes(text).map(Some).ok_or_else(|| "Write a size like 500 KB, 10 MB or 2 GB.".into())
     };
     let parse_day = |text: &str, inclusive_end| -> Result<Option<u64>, String> {
         let text = text.trim();
@@ -121,7 +144,7 @@ fn fields(minimum: &str, maximum: &str, since: &str, until: &str) -> Result<Limi
             .and_then(|day| day.and_hms_opt(0, 0, 0))
             .and_then(|day| day.and_local_timezone(chrono::Local).earliest())
             .and_then(|day| u64::try_from(day.timestamp()).ok())
-            .map(Some).ok_or_else(|| "Use a valid date in YYYY-MM-DD format.".into())
+            .map(Some).ok_or_else(|| "Write a date like 2026-08-31.".into())
     };
     let limits = Limits {
         minimum: parse_size(minimum)?,
@@ -132,9 +155,14 @@ fn fields(minimum: &str, maximum: &str, since: &str, until: &str) -> Result<Limi
     if limits.minimum.zip(limits.maximum).is_some_and(|(min, max)| min > max)
         || limits.since.zip(limits.until).is_some_and(|(first, last)| first >= last)
     {
-        return Err("The minimum must come before the maximum.".into());
+        return Err("The first size or date must come before the last one.".into());
     }
     Ok(limits)
+}
+
+/// The month that holds a row. The first rows of the months come in order.
+fn month_at(starts: impl Iterator<Item = i32>, row: i32) -> i32 {
+    (starts.take_while(|start| *start <= row).count() as i32 - 1).max(0)
 }
 
 fn paint(ui: &WorkspaceWindow) {
@@ -158,7 +186,7 @@ impl Browser {
             desk.set_recursive(pane.view().recursive);
             desk.set_category(pane.layout.category as i32);
             let limits = &pane.view().limits;
-            let size = |bytes: Option<u64>| bytes.map(|bytes| (bytes / 1024).to_string()).unwrap_or_default();
+            let size = |bytes: Option<u64>| bytes.map(size_text).unwrap_or_default();
             let day = |seconds: Option<u64>, end: bool| {
                 seconds.and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
                     .map(|date| date.with_timezone(&chrono::Local).date_naive())
@@ -179,11 +207,17 @@ impl Browser {
                 }
                 store.data.as_ref().err().cloned()
             });
+            desk.set_failed(error.is_some());
             desk.set_message(error.unwrap_or_default().into());
             paint(&ui);
             desk.set_open(true);
         });
         let (weak, browser) = (ui.as_weak(), self.clone());
+        ui.global::<crate::FileDesk>().on_photo_month(|starts, row| month_at(starts.iter(), row));
+        desk.on_day(|ago| {
+            let today = chrono::Local::now().date_naive();
+            today.checked_sub_days(chrono::Days::new(ago.max(0) as u64)).unwrap_or(today).format("%Y-%m-%d").to_string().into()
+        });
         desk.on_act(move |action| {
             let Some(ui) = weak.upgrade() else { return };
             let desk = ui.global::<FolderTools>();
@@ -205,7 +239,7 @@ impl Browser {
                 1 => preset().map(|preset| { run(preset); "Filter applied." }),
                 2 => preset().and_then(|preset| {
                     if preset.name.is_empty() || preset.name.chars().count() > 64 || preset.name.chars().any(char::is_control) {
-                        return Err("Enter a preset name of up to 64 characters.".into());
+                        return Err("Enter a name of up to 64 characters.".into());
                     }
                     change(|prefs| {
                         if let Some(saved) = prefs.filters.iter_mut().find(|saved| saved.name.eq_ignore_ascii_case(&preset.name)) {
@@ -216,7 +250,7 @@ impl Browser {
                         Ok(())
                     })?;
                     paint(&ui);
-                    Ok("Filter preset saved.")
+                    Ok("Filter saved. Find it at the top.")
                 }),
                 3 => {
                     let saved = STORE.with_borrow(|store| {
@@ -232,7 +266,7 @@ impl Browser {
                     let index = selected_preset(prefs, name)?;
                     prefs.filters.remove(index);
                     Ok(())
-                }).map(|()| { desk.set_selected(-1); paint(&ui); "Filter preset removed." }),
+                }).map(|()| { desk.set_selected(-1); paint(&ui); "Saved filter removed." }),
                 5 | 6 | 7 => {
                     let state = browser.state.lock().unwrap();
                     let Some(pane) = state.active().map(|tab| tab.active()) else { return };
@@ -252,6 +286,7 @@ impl Browser {
                 }
                 _ => return,
             };
+            desk.set_failed(result.is_err());
             desk.set_message(result.map_or_else(|error| error, str::to_owned).into());
         });
     }
@@ -312,5 +347,24 @@ fn filter_size_and_date_bounds_are_checked() {
     assert!(!limits.includes(Some(2048), limits.until));
     assert!(!limits.includes(None, limits.since));
     assert!(fields("3", "1", "", "").is_err());
+}
+
+#[test]
+fn the_date_bar_follows_the_rows() {
+    let month = |row| month_at([0, 4, 5, 20].into_iter(), row);
+    assert_eq!([0, 3, 4, 5, 19, 20, 99].map(month), [0, 0, 1, 2, 2, 3, 3]);
+    assert_eq!(month_at(std::iter::empty(), 7), 0);
+}
+
+#[test]
+fn sizes_are_read_and_written_with_their_unit() {
+    for (text, size) in [("3", 3 << 10), ("10 MB", 10 << 20), ("1.5gb", 3 << 29), ("0,5 mb", 1 << 19), ("700 b", 700), ("0", 0)] {
+        assert_eq!(bytes(text), Some(size), "{text}");
+        assert_eq!(bytes(&size_text(size)), Some(size), "{text}");
+    }
+    for text in ["ten", "5 TBs", "-1", "99999999999999999999 GB", "MB", "nan"] {
+        assert_eq!(bytes(text), None, "{text}");
+    }
+    assert_eq!(size_text(100 << 20), "100 MB");
 }
 

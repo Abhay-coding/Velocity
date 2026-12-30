@@ -88,9 +88,9 @@ export component SwitchRow inherits Row { switch: true; accessible-role: Accessi
 export component Group inherits VerticalLayout {
     in property <string> title;
     spacing: 6px;
-    if title != "": Text { text: title; color: Theme.muted; font-size: 12px * Theme.text-scale; font-weight: 600; }
+    if title != "": Text { text: title; color: Theme.muted; font-size: 12.5px * Theme.text-scale; font-weight: 600; }
     Rectangle {
-        background: Theme.surface; border-radius: 11px; border-width: 1px; border-color: Theme.rim; clip: true;
+        background: Theme.card; border-radius: 13px; border-width: 1px; border-color: Theme.rim; clip: true;
         VerticalLayout { padding: 1px; @children }
     }
 }

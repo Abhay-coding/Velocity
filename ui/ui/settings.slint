@@ -1,4 +1,5 @@
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { Group, Row, Segments, SwitchRow } from "rows.slint";
 import { Sheet } from "batch.slint";
@@ -190,7 +191,7 @@ export component SettingsSheet inherits Sheet {
     function leave() { SettingsDesk.edit-style(2); SettingsDesk.open = false; }
     property <int> page: detached && SettingsDesk.page == 2 ? 0 : SettingsDesk.page;
     changed page => { scroll.content-y = 0px; }
-    title: @tr("Velocity" => "Settings"); wanted-width: 760px; wanted-height: 560px;
+    title: @tr("Velocity" => "Settings"); wanted-width: 800px; wanted-height: 600px; icon: FileIcon.path("settings");
     close => { finish(); }
     HorizontalLayout {
         vertical-stretch: 1; spacing: 14px;
@@ -236,31 +237,48 @@ export component SettingsSheet inherits Sheet {
                     Group {
                         title: "Personalize colors";
                         VerticalLayout {
-                            padding: 9px; spacing: 7px;
+                            padding: 13px; spacing: 11px;
                             if Theme.high-contrast: Text { text: "Windows high contrast is active."; color: Theme.muted; wrap: word-wrap; }
+                            // A click fills in the code. Preview and Apply work as with a typed one.
                             HorizontalLayout {
-                                spacing: 7px;
-                                LineEdit { placeholder-text: "Accent #RRGGBB"; accessible-label: "Accent hex color"; text <=> SettingsDesk.style-accent; }
-                                LineEdit { placeholder-text: "Tint #RRGGBB"; accessible-label: "Background tint hex color"; text <=> SettingsDesk.style-tint; }
+                                spacing: 9px; alignment: start;
+                                for swatch in [
+                                    { name: "Violet", code: "#8B5CF6", tone: #8b5cf6 }, { name: "Blue", code: "#3B82F6", tone: #3b82f6 }, { name: "Teal", code: "#14B8A6", tone: #14b8a6 }, { name: "Green", code: "#22C55E", tone: #22c55e },
+                                    { name: "Amber", code: "#F59E0B", tone: #f59e0b }, { name: "Orange", code: "#F97316", tone: #f97316 }, { name: "Rose", code: "#F43F5E", tone: #f43f5e }, { name: "Pink", code: "#EC4899", tone: #ec4899 },
+                                ]: Button {
+                                    property <bool> chosen: SettingsDesk.style-accent == swatch.code;
+                                    text: swatch.name; accessible-name: "Accent: " + swatch.name; tip: swatch.name; hide-caption: true; quiet: true; compact: true; width: 32px; height: 32px;
+                                    clicked => { SettingsDesk.style-accent = swatch.code; SettingsDesk.edit-style(0); }
+                                    Rectangle {
+                                        x: 4px; y: 4px; width: 24px; height: 24px; border-radius: 12px; background: swatch.tone;
+                                        border-width: chosen ? 2px : 0px; border-color: Theme.ink;
+                                        if chosen: Glyph { x: 6px; y: 6px; width: 12px; height: 12px; stroke-width: 2px; commands: "M 3 8.5 L 6.5 12 L 13 4.5"; tint: #ffffff; }
+                                    }
+                                }
                             }
                             HorizontalLayout {
                                 spacing: 7px;
-                                Text { text: "Tint strength"; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                Field { hint: "Accent #RRGGBB"; name: "Accent hex color"; text <=> SettingsDesk.style-accent; }
+                                Field { hint: "Tint #RRGGBB"; name: "Background tint hex color"; text <=> SettingsDesk.style-tint; }
+                            }
+                            HorizontalLayout {
+                                spacing: 7px;
+                                Text { text: "Tint strength"; color: Theme.ink; font-size: 13px * Theme.text-scale; vertical-alignment: center; horizontal-stretch: 1; }
                                 Segments { name: "Tint strength"; options: ["Off", "10%", "20%"];
                                     chosen: round(SettingsDesk.style-strength / 10); choose(index) => { SettingsDesk.style-strength = index * 10; } }
                             }
                             HorizontalLayout {
                                 spacing: 7px;
                                 Button { text: "Choose picture…"; compact: true; clicked => { SettingsDesk.edit-style(3); } }
-                                Text { text: SettingsDesk.style-wallpaper; color: Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { text: SettingsDesk.style-wallpaper; color: Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                                 if SettingsDesk.style-wallpaper != "": Button { text: @tr("Velocity" => "Remove"); compact: true; quiet: true; clicked => { SettingsDesk.edit-style(4); } }
                             }
                             if SettingsDesk.style-wallpaper != "": Segments { name: "Picture placement"; options: ["Fit", "Fill"];
                                 chosen: SettingsDesk.style-fill ? 1 : 0; choose(index) => { SettingsDesk.style-fill = index == 1; SettingsDesk.edit-style(0); } }
                             Rectangle {
-                                height: 41px; border-radius: 6px; border-width: 1px; border-color: Theme.rim; background: Theme.selection;
-                                Text { x: 9px; text: "Selected item"; color: Theme.selection-ink; vertical-alignment: center; }
-                                Button { x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; text: "Primary action"; compact: true; primary: true; }
+                                height: max(44px, 38px * Theme.text-scale); border-radius: 10px; border-width: 1px; border-color: Theme.rim; background: Theme.selection;
+                                Text { x: 13px; text: "Selected item"; font-size: 13px * Theme.text-scale; color: Theme.selection-ink; vertical-alignment: center; }
+                                Button { width: self.min-width; height: self.min-height; x: parent.width - self.width - 7px; y: (parent.height - self.height) / 2; text: "Primary action"; compact: true; primary: true; }
                             }
                             if SettingsDesk.style-status != "": Text { text: SettingsDesk.style-status; color: Theme.danger; wrap: word-wrap; accessible-live-region: polite; }
                             HorizontalLayout {
@@ -327,11 +345,13 @@ export component SettingsSheet inherits Sheet {
                         title: @tr("Velocity" => "Sidebar section order");
                         for section[index] in SettingsDesk.sidebar-sections: Row {
                             property <[string]> section-names: [@tr("Velocity" => "Personal folders"), @tr("Velocity" => "Favorites"), @tr("Velocity" => "Cloud folders"), @tr("Velocity" => "Computer and devices"), @tr("Velocity" => "Tags")];
-                            icon: FileIcon.path("folder"); title: section-names[section]; last: index == SettingsDesk.sidebar-sections.length - 1;
+                            icon: section == 0 ? "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z" : section == 1 ? FileIcon.path("favorite") : section == 2 ? "M 4.4 13 C 0.4 13 0.4 7.6 4 7.4 C 4.4 2.6 10.8 2.2 11.8 6.6 C 15.6 6.6 15.6 13 12 13 Z" :
+                                section == 3 ? "M 4 3 H 12 Q 13 3 13 4 V 10.5 H 3 V 4 Q 3 3 4 3 Z M 1.2 13 H 14.8" : FileIcon.path("tag");
+                            title: section-names[section]; last: index == SettingsDesk.sidebar-sections.length - 1;
                             HorizontalLayout {
-                                spacing: 5px;
-                                Button { text: @tr("Velocity" => "Move up"); accessible-name: self.text + " · " + section-names[section]; compact: true; enabled: index > 0; clicked => { SettingsDesk.move-sidebar-section(index, -1); } }
-                                Button { text: @tr("Velocity" => "Move down"); accessible-name: self.text + " · " + section-names[section]; compact: true; enabled: index + 1 < SettingsDesk.sidebar-sections.length; clicked => { SettingsDesk.move-sidebar-section(index, 1); } }
+                                spacing: 2px;
+                                Button { text: @tr("Velocity" => "Move up"); accessible-name: self.text + " · " + section-names[section]; tip: self.text; hide-caption: true; compact: true; quiet: true; min-width: 30px; glyph: "M 8 13 V 3 M 4 7 L 8 3 L 12 7"; enabled: index > 0; clicked => { SettingsDesk.move-sidebar-section(index, -1); } }
+                                Button { text: @tr("Velocity" => "Move down"); accessible-name: self.text + " · " + section-names[section]; tip: self.text; hide-caption: true; compact: true; quiet: true; min-width: 30px; glyph: "M 8 3 V 13 M 4 9 L 8 13 L 12 9"; enabled: index + 1 < SettingsDesk.sidebar-sections.length; clicked => { SettingsDesk.move-sidebar-section(index, 1); } }
                             }
                         }
                     }

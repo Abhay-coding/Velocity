@@ -648,7 +648,7 @@ fn window_filters_and_edits_bookmarks_at_compact_and_wide_sizes() {
         slint::Color::from_rgb_u8(255, 255, 255)
     );
     theme.set_dark(true);
-    assert_eq!(theme.get_surface(), slint::Color::from_rgb_u8(19, 20, 26));
+    assert_eq!(theme.get_surface(), slint::Color::from_rgb_u8(21, 22, 31));
     let screenshot_folder = std::env::var_os("VELOCITY_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
     for (width, height, scale, dark, grid, screenshot) in [
         (720, 550, 1., true, true, "bookmarks-grid-dark-100.png"),

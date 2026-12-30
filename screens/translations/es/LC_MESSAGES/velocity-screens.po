@@ -124,16 +124,8 @@ msgid "Open new tab"
 msgstr "Abrir una pestaña nueva"
 
 msgctxt "Velocity"
-msgid "Presets"
-msgstr "Filtros guardados"
-
-msgctxt "Velocity"
 msgid "Photos"
 msgstr "Fotos"
-
-msgctxt "Velocity"
-msgid "Folder filters and views"
-msgstr "Filtros y vistas de carpetas"
 
 msgctxt "Velocity"
 msgid "Filename filter"
@@ -180,38 +172,6 @@ msgid "File category"
 msgstr "Categoría de archivo"
 
 msgctxt "Velocity"
-msgid "Minimum size in KiB"
-msgstr "Tamaño mínimo en KiB"
-
-msgctxt "Velocity"
-msgid "Maximum size in KiB"
-msgstr "Tamaño máximo en KiB"
-
-msgctxt "Velocity"
-msgid "Min KiB"
-msgstr "Mín. KiB"
-
-msgctxt "Velocity"
-msgid "Max KiB"
-msgstr "Máx. KiB"
-
-msgctxt "Velocity"
-msgid "Modified from YYYY-MM-DD"
-msgstr "Modificado desde AAAA-MM-DD"
-
-msgctxt "Velocity"
-msgid "Modified through YYYY-MM-DD"
-msgstr "Modificado hasta AAAA-MM-DD"
-
-msgctxt "Velocity"
-msgid "Modified from (YYYY-MM-DD)"
-msgstr "Desde (AAAA-MM-DD)"
-
-msgctxt "Velocity"
-msgid "Modified through (YYYY-MM-DD)"
-msgstr "Hasta (AAAA-MM-DD)"
-
-msgctxt "Velocity"
 msgid "Include subfolders"
 msgstr "Incluir subcarpetas"
 
@@ -226,14 +186,6 @@ msgstr "Nombre del filtro guardado"
 msgctxt "Velocity"
 msgid "Name this filter"
 msgstr "Nombra este filtro"
-
-msgctxt "Velocity"
-msgid "Save preset"
-msgstr "Guardar filtro"
-
-msgctxt "Velocity"
-msgid "Saved folder filters"
-msgstr "Filtros de carpetas guardados"
 
 msgctxt "Velocity"
 msgid "Apply preset"
@@ -256,20 +208,8 @@ msgid "This folder and subfolders"
 msgstr "Esta carpeta y sus subcarpetas"
 
 msgctxt "Velocity"
-msgid "Clear rule"
-msgstr "Borrar regla"
-
-msgctxt "Velocity"
 msgid "Undo history"
 msgstr "Historial de operaciones"
-
-msgctxt "Velocity"
-msgid "Undo"
-msgstr "Deshacer"
-
-msgctxt "Velocity"
-msgid "Redo"
-msgstr "Rehacer"
 
 msgctxt "Velocity"
 msgid "No operations to redo"
@@ -288,10 +228,6 @@ msgid "A file operation is running."
 msgstr "Hay una operación en curso."
 
 msgctxt "Velocity"
-msgid "Newest operation first"
-msgstr "Operación más reciente primero"
-
-msgctxt "Velocity"
 msgid "Redo latest"
 msgstr "Rehacer la última"
 
@@ -306,10 +242,6 @@ msgstr "Elegir icono de carpeta…"
 msgctxt "Velocity"
 msgid "Reset folder icon"
 msgstr "Restablecer icono de carpeta"
-
-msgctxt "Velocity"
-msgid "Review each conflict, or apply a choice to the remaining matches."
-msgstr "Revisa cada conflicto o aplica una opción a los conflictos similares."
 
 msgctxt "Velocity"
 msgid "Merge keeps unmatched files and replaces matching files."
@@ -338,10 +270,6 @@ msgstr "Combinar carpetas"
 msgctxt "Velocity"
 msgid "Replace file"
 msgstr "Reemplazar archivo"
-
-msgctxt "Velocity"
-msgid "Apply to matching conflicts"
-msgstr "Aplicar a conflictos similares"
 
 msgctxt "Velocity"
 msgid "New name"
@@ -378,3 +306,207 @@ msgstr "Cerrar"
 msgctxt "Velocity"
 msgid "Date"
 msgstr "Fecha"
+
+msgctxt "Velocity"
+msgid "Already here"
+msgstr "Ya está aquí"
+
+msgctxt "Velocity"
+msgid "Any size"
+msgstr "Cualquier tamaño"
+
+msgctxt "Velocity"
+msgid "Any time"
+msgstr "Cualquier fecha"
+
+msgctxt "Velocity"
+msgid "At least, such as 500 KB"
+msgstr "Mínimo, por ejemplo 500 KB"
+
+msgctxt "Velocity"
+msgid "At most, such as 2 GB"
+msgstr "Máximo, por ejemplo 2 GB"
+
+msgctxt "Velocity"
+msgid "Can be redone"
+msgstr "Se puede rehacer"
+
+msgctxt "Velocity"
+msgid "Can be undone"
+msgstr "Se puede deshacer"
+
+msgctxt "Velocity"
+msgid "Coming in"
+msgstr "Entrante"
+
+msgctxt "Velocity"
+msgid "Copied"
+msgstr "Copiado"
+
+msgctxt "Velocity"
+msgid "Copies, moves, renames and deletes appear here."
+msgstr "Aquí aparecen las copias, los movimientos, los cambios de nombre y las eliminaciones."
+
+msgctxt "Velocity"
+msgid "Do the same for matching conflicts"
+msgstr "Hacer lo mismo con los conflictos similares"
+
+msgctxt "Velocity"
+msgid "Filter this folder"
+msgstr "Filtrar esta carpeta"
+
+msgctxt "Velocity"
+msgid "First day, as YYYY-MM-DD"
+msgstr "Primer día, como AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "Forget"
+msgstr "Olvidar"
+
+msgctxt "Velocity"
+msgid "Forget the remembered view"
+msgstr "Olvidar la vista recordada"
+
+msgctxt "Velocity"
+msgid "From, as YYYY-MM-DD"
+msgstr "Desde, como AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "Jump to photo month"
+msgstr "Ir a un mes de fotos"
+
+msgctxt "Velocity"
+msgid "Keep this filter"
+msgstr "Guardar este filtro"
+
+msgctxt "Velocity"
+msgid "Largest size"
+msgstr "Tamaño máximo"
+
+msgctxt "Velocity"
+msgid "Last changed"
+msgstr "Última modificación"
+
+msgctxt "Velocity"
+msgid "Last day, as YYYY-MM-DD"
+msgstr "Último día, como AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "More filters"
+msgstr "Más filtros"
+
+msgctxt "Velocity"
+msgid "Moved"
+msgstr "Movido"
+
+msgctxt "Velocity"
+msgid "Name and kind"
+msgstr "Nombre y tipo"
+
+msgctxt "Velocity"
+msgid "New folder"
+msgstr "Carpeta nueva"
+
+msgctxt "Velocity"
+msgid "Newer"
+msgstr "Más reciente"
+
+msgctxt "Velocity"
+msgid "Newer month"
+msgstr "Mes más reciente"
+
+msgctxt "Velocity"
+msgid "Newest first. Steps go back one at a time"
+msgstr "Lo más reciente primero. Los pasos se deshacen de uno en uno"
+
+msgctxt "Velocity"
+msgid "Older month"
+msgstr "Mes anterior"
+
+msgctxt "Velocity"
+msgid "One list with everything below this folder"
+msgstr "Una sola lista con todo lo que hay dentro de esta carpeta"
+
+msgctxt "Velocity"
+msgid "Over 100 MB"
+msgstr "Más de 100 MB"
+
+msgctxt "Velocity"
+msgid "Overview"
+msgstr "Vista general"
+
+msgctxt "Velocity"
+msgid "Past month"
+msgstr "Último mes"
+
+msgctxt "Velocity"
+msgid "Past week"
+msgstr "Última semana"
+
+msgctxt "Velocity"
+msgid "Past year"
+msgstr "Último año"
+
+msgctxt "Velocity"
+msgid "Photo date bar"
+msgstr "Barra de fechas de fotos"
+
+msgctxt "Velocity"
+msgid "Recycled"
+msgstr "Reciclado"
+
+msgctxt "Velocity"
+msgid "Renamed"
+msgstr "Renombrado"
+
+msgctxt "Velocity"
+msgid "Replaced"
+msgstr "Reemplazado"
+
+msgctxt "Velocity"
+msgid "Reset"
+msgstr "Restablecer"
+
+msgctxt "Velocity"
+msgid "Save filter"
+msgstr "Guardar filtro"
+
+msgctxt "Velocity"
+msgid "Saved filters"
+msgstr "Filtros guardados"
+
+msgctxt "Velocity"
+msgid "Show only the files you need, and keep the filter for later"
+msgstr "Muestra solo los archivos que necesitas y guarda el filtro para después"
+
+msgctxt "Velocity"
+msgid "Size"
+msgstr "Tamaño"
+
+msgctxt "Velocity"
+msgid "Size, date and saved filters"
+msgstr "Tamaño, fecha y filtros guardados"
+
+msgctxt "Velocity"
+msgid "Smallest size"
+msgstr "Tamaño mínimo"
+
+msgctxt "Velocity"
+msgid "Through, as YYYY-MM-DD"
+msgstr "Hasta, como AAAA-MM-DD"
+
+msgctxt "Velocity"
+msgid "Today"
+msgstr "Hoy"
+
+msgctxt "Velocity"
+msgid "Under 1 MB"
+msgstr "Menos de 1 MB"
+
+msgctxt "Velocity"
+msgid "Use another name…"
+msgstr "Usar otro nombre…"
+
+msgctxt "Velocity"
+msgid "Your folders, drives and tags in one place"
+msgstr "Tus carpetas, unidades y etiquetas en un solo lugar"

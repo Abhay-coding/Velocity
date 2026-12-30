@@ -1,4 +1,5 @@
-import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Dropdown } from "dropdown.slint";
 import { Button, Theme, VelocityWindow } from "theme.slint";
 
 export struct BookmarkRow { index: int, title: string, host: string, collection: string }
@@ -69,9 +70,9 @@ export component BookmarksWindow inherits VelocityWindow {
         padding: 14px; spacing: 9px;
         HorizontalLayout {
             spacing: 8px;
-            ComboBox {
-                model: collections; current-index <=> filter; accessible-label: "Filter by collection";
-                selected => { managing = false; removing = false; action(0, 0); }
+            Dropdown {
+                model: collections; current: filter; name: "Filter by collection"; width: 170px * Theme.text-scale;
+                picked(index) => { filter = index; managing = false; removing = false; action(0, 0); }
             }
             search := LineEdit { text <=> query; placeholder-text: "Find a bookmark"; accessible-label: "Find a bookmark";
                 horizontal-stretch: 1; edited => { action(0, 0); } }

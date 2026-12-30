@@ -1449,7 +1449,13 @@ fn compare_conflict(source: &Path, target: &Path) -> String {
         time.map_or_else(|| kind.clone(), |time| format!("{kind} · {}", crate::format_timestamp(time.as_secs())))
     };
     let name = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy();
-    format!("{name}\nSource · {}\nExisting · {}", describe(source), describe(target))
+    let time = |path: &Path| path.symlink_metadata().and_then(|metadata| metadata.modified()).ok();
+    let newer = match time(source).zip(time(target)).map(|(source, target)| source.cmp(&target)) {
+        Some(std::cmp::Ordering::Greater) => "source",
+        Some(std::cmp::Ordering::Less) => "existing",
+        _ => "",
+    };
+    format!("{name}\n{}\n{}\n{newer}", describe(source), describe(target))
 }
 
 impl Task {

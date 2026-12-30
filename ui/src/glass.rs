@@ -34,8 +34,13 @@ fn build() -> u32 {
     version.dwBuildNumber
 }
 
+/// A graphics card draws the windows.
+pub(crate) fn accelerated() -> bool {
+    TRANSPARENT.load(Ordering::Relaxed)
+}
+
 pub(crate) fn available() -> bool {
-    TRANSPARENT.load(Ordering::Relaxed) && build() >= FIRST_BUILD
+    accelerated() && build() >= FIRST_BUILD
 }
 
 /// Call after the window was shown. Hiding a window takes these with it.

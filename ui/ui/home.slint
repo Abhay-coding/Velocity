@@ -67,10 +67,13 @@ component HomeTile inherits Rectangle {
     callback open(new-tab: bool);
     callback remove();
     property <length> scale: 1px * Theme.text-scale;
-    border-radius: 9px; border-width: keys.has-focus ? 2px : 1px;
-    border-color: keys.has-focus ? Theme.accent : touch.has-hover ? Theme.line : Theme.divider;
-    background: touch.has-hover && !item.missing ? Theme.hover : Theme.surface;
-    animate background { duration: Theme.reduce-motion ? 0ms : 90ms; }
+    property <color> tone: item.glyph == "tag" ? Theme.tag(item.color) : item.glyph == "music" ? Theme.danger : item.glyph == "picture" ? Theme.picture : item.glyph == "video" ? Theme.media :
+        (item.glyph == "" && item.folder) || item.glyph == "pin" ? Theme.folder : Theme.document;
+    property <bool> lifted: touch.has-hover && !item.missing;
+    border-radius: 13px; border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent : Theme.high-contrast ? Theme.line : lifted ? tone.with-alpha(0.55) : Theme.rim;
+    background: lifted ? Theme.card-hover : Theme.card;
+    animate background, border-color { duration: Theme.reduce-motion ? 0ms : 120ms; }
     opacity: item.missing ? 0.55 : 1;
     accessible-role: button; accessible-label: item.name + (item.note == "" ? "" : ", " + item.note);
     accessible-enabled: !item.missing;
@@ -90,22 +93,23 @@ component HomeTile inherits Rectangle {
         clicked => { if !item.missing { open(false); } }
     }
     HorizontalLayout {
-        padding-left: 11px; padding-right: 8px; spacing: 10px;
+        padding-left: 12px; padding-right: 8px; spacing: 12px;
         VerticalLayout {
             alignment: center;
-            if item.glyph == "": EntryIcon { width: round(26 * scale / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; }
-            if item.glyph != "": Rectangle {
-                width: 26 * scale; height: 26 * scale;
+            Rectangle {
+                width: 38 * scale; height: 38 * scale; border-radius: 11px;
+                background: Theme.high-contrast ? transparent : tone.with-alpha(Theme.dark ? 0.15 : 0.11);
+                if item.glyph == "": EntryIcon { width: round(24 * scale / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; }
                 if item.glyph == "tag": Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.tag(item.color); }
-                if item.glyph != "tag": Image { width: 24 * scale; height: 24 * scale; source: PlaceArt.of(item.glyph); }
+                if item.glyph != "" && item.glyph != "tag": Image { width: round(24 * scale / 1phx) * 1phx; height: self.width; source: PlaceArt.of(item.glyph); }
             }
         }
         VerticalLayout {
-            alignment: center; spacing: 2px; horizontal-stretch: 1;
-            Text { text: item.name; color: Theme.ink; font-size: 13 * scale; font-weight: 500; overflow: elide; horizontal-stretch: 1; }
+            alignment: center; spacing: item.used >= 0 ? 6px : 2px; horizontal-stretch: 1;
+            Text { text: item.name; color: Theme.ink; font-size: 13.5 * scale; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
             if item.used >= 0: Rectangle {
-                height: 5px; border-radius: 2.5px; background: Theme.divider;
-                Rectangle { x: 0px; width: parent.width * clamp(item.used, 0, 1); height: 100%; border-radius: 2.5px; background: item.used > 0.9 ? Theme.danger : Theme.accent; }
+                height: 6px; border-radius: 3px; background: Theme.line;
+                Rectangle { x: 0px; width: parent.width * clamp(item.used, 0, 1); height: 100%; border-radius: 3px; background: Theme.high-contrast ? Theme.accent : item.used > 0.9 ? Theme.danger : @linear-gradient(90deg, Theme.document, Theme.media); }
             }
             if item.note != "" || item.missing: Text { text: item.missing ? "Not available" : item.note; color: Theme.muted; font-size: 11 * scale; overflow: elide; }
         }
@@ -132,7 +136,7 @@ export component HomePage inherits Rectangle {
     property <length> scale: 1px * Theme.text-scale;
     property <length> side: root.width < 520px ? 14px : 30px;
     property <length> room: max(120px, min(root.width - 2 * side, 1080px));
-    property <int> across: max(1, floor((room + 10px) / (212 * scale + 10px)));
+    property <int> across: max(1, floor((room + 12px) / (224 * scale + 12px)));
     property <bool> editing;
     property <int> asked: HomeDesk.asked;
     changed asked => {
@@ -144,10 +148,16 @@ export component HomePage inherits Rectangle {
         content-width: self.width; content-height: max(self.height, body.preferred-height);
         // The wheel works between the blocks as well.
         body := VerticalLayout {
-            x: (page.width - room) / 2; width: room; padding-top: 22px; padding-bottom: 26px; spacing: 20px; alignment: start;
+            x: (page.width - room) / 2; width: room; padding-top: root.height < 420px ? 18px : 30px; padding-bottom: 30px; spacing: 22px; alignment: start;
+            VerticalLayout {
+                spacing: 3px;
+                Text { text: @tr("Velocity" => "Overview"); color: Theme.ink; font-size: 25 * scale; font-weight: 700; letter-spacing: -0.3px; overflow: elide; accessible-role: text; }
+                Text { text: @tr("Velocity" => "Your folders, drives and tags in one place"); color: Theme.muted; font-size: 13.5 * scale; overflow: elide; }
+            }
             Rectangle {
-                height: 42 * scale; border-radius: 11px; border-width: field.has-focus ? 2px : 1px;
-                border-color: field.has-focus ? Theme.accent : Theme.line; background: Theme.surface;
+                height: 46 * scale; border-radius: 13px;
+                drop-shadow-blur: Theme.high-contrast ? 0px : 16px; drop-shadow-offset-y: Theme.high-contrast ? 0px : 4px; drop-shadow-color: Theme.high-contrast || Theme.frosted ? transparent : field.has-focus ? Theme.accent.with-alpha(0.16) : Theme.shadow; border-width: field.has-focus ? 2px : 1px;
+                border-color: field.has-focus ? Theme.accent : Theme.rim; background: Theme.control;
                 TouchArea { mouse-cursor: text; clicked => { activate(); field.focus(); } }
                 Path { x: 14px; y: (parent.height - self.height) / 2; width: 15px; height: 15px; viewbox-width: 16; viewbox-height: 16; commands: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15"; stroke: field.has-focus ? Theme.accent : Theme.muted; stroke-width: 1.5px; }
                 Text { x: 40px; height: 100%; width: parent.width - 54px; visible: field.text == ""; text: "Search this PC or type a folder"; color: Theme.muted; font-size: 13.5 * scale; vertical-alignment: center; overflow: elide; }
@@ -164,21 +174,21 @@ export component HomePage inherits Rectangle {
             }
             if HomeDesk.message != "": Text { text: HomeDesk.message; color: Theme.danger; font-size: 12 * scale; wrap: word-wrap; accessible-live-region: polite; }
             for block[index] in HomeDesk.blocks: VerticalLayout {
-                spacing: 8px;
+                spacing: 9px;
                 HorizontalLayout {
                     height: 26 * scale; spacing: 2px;
-                    Text { text: block.title; color: Theme.ink; font-size: 13.5 * scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
+                    Text { text: block.title; color: Theme.ink; font-size: 14.5 * scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; }
                     if block.id == "files" && editing: Button { text: "Clear"; accessible-name: "Clear recent files"; quiet: true; compact: true; clicked => { HomeDesk.clear-recent(); } }
                     if editing: Button { text: "Up"; accessible-name: "Move " + block.title + " up"; quiet: true; compact: true; enabled: index > 0; clicked => { HomeDesk.arrange(block.id, -1); } }
                     if editing: Button { text: "Down"; accessible-name: "Move " + block.title + " down"; quiet: true; compact: true; enabled: index + 1 < HomeDesk.blocks.length; clicked => { HomeDesk.arrange(block.id, 1); } }
                     if editing: Button { text: "Hide"; accessible-name: "Hide " + block.title; quiet: true; compact: true; clicked => { HomeDesk.arrange(block.id, 0); } }
                 }
                 Rectangle {
-                    property <length> wide: (room - (across - 1) * 10px) / across;
-                    property <length> high: (block.id == "drives" ? 62 : 52) * scale;
-                    height: ceil(block.items.length / across) * (high + 10px) - 10px;
+                    property <length> wide: (room - (across - 1) * 12px) / across;
+                    property <length> high: (block.id == "drives" ? 78 : 62) * scale;
+                    height: ceil(block.items.length / across) * (high + 12px) - 12px;
                     for item[at] in block.items: HomeTile {
-                        x: mod(at, across) * (parent.wide + 10px); y: floor(at / across) * (parent.high + 10px); width: parent.wide; height: parent.high;
+                        x: mod(at, across) * (parent.wide + 12px); y: floor(at / across) * (parent.high + 12px); width: parent.wide; height: parent.high;
                         item: item; removable: block.id == "pins" || block.id == "files";
                         open(new-tab) => { activate(); HomeDesk.open(slot, block.id, item.address, new-tab); }
                         remove => { HomeDesk.forget(block.id, item.address); }

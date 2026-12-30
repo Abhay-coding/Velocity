@@ -249,9 +249,9 @@ impl Tour<'_> {
         sleep(Duration::from_secs(2)).await;
         let (kept, tile) = on_ui(self.ui, |ui| (ui.get_first().revision, ui.get_first().view.tile)).await?;
         ensure(kept == revision && tile == 300, "A new thumbnail size read the folder again")?;
-        self.click(615., 119.).await?;
+        self.click(610., 155.).await?;
         self.shot("thumbnails-large").await?;
-        self.click(615., 119.).await?;
+        self.click(610., 155.).await?;
         on_ui(self.ui, |ui| ui.invoke_change_view(6, 5000)).await?;
         ensure(on_ui(self.ui, |ui| ui.get_first().view.tile).await? == 320, "The size has no upper limit")?;
         on_ui(self.ui, |ui| ui.invoke_change_view(6, 112)).await?;
@@ -273,9 +273,9 @@ impl Tour<'_> {
         })
         .await?;
         self.shot("folder-sizes").await?;
-        self.click(615., 119.).await?;
+        self.click(610., 155.).await?;
         self.shot("view-menu").await?;
-        self.click(615., 119.).await?;
+        self.click(610., 155.).await?;
         on_ui(self.ui, |ui| ui.invoke_change_view(7, 0)).await?;
         Ok(())
     }

@@ -937,11 +937,19 @@ pub(crate) fn available_output(folder: &Path, name: &OsStr) -> io::Result<PathBu
 }
 
 impl Receipt {
-    pub(crate) fn history_label(&self) -> String {
-        let verb = if self.replacement { "Replace" } else if self.bin.is_some() { "Recycle" }
-            else if self.new_folder { "Folder" } else if self.transfer == Transfer::Copy { "Copy" }
-            else { "Move or rename" };
-        format!("{verb} · {}", self.destination.display())
+    /// What the undo history says: the kind (see UndoStep in folder-tools.slint), the name, and where it was or what it was called.
+    pub(crate) fn history_step(&self) -> (i32, String, String) {
+        let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let renamed = self.source != self.destination && self.source.parent() == self.destination.parent();
+        let kind = if self.replacement { 4 } else if self.bin.is_some() { 2 } else if self.new_folder { 3 }
+            else if self.transfer == Transfer::Copy { 0 } else if renamed { 5 } else { 1 };
+        let folder = |path: &Path| path.parent().unwrap_or(path).display().to_string();
+        let detail = match kind {
+            5 => format!("{} → {}", name(&self.source), name(&self.destination)),
+            1 => format!("{} → {}", folder(&self.source), folder(&self.destination)),
+            _ => folder(&self.destination),
+        };
+        (kind, name(&self.destination), detail)
     }
     fn empty_folder(path: PathBuf, fingerprint: Identity) -> Self {
         Self {

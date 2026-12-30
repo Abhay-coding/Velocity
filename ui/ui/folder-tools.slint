@@ -1,7 +1,8 @@
-import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
-import { Button, Theme } from "theme.slint";
-import { Field } from "field.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Badge, Button, Glyph, Theme } from "theme.slint";
+import { Field, Label } from "field.slint";
 import { Sheet } from "batch.slint";
+import { Switch } from "rows.slint";
 
 export global FolderTools {
     in property <bool> open;
@@ -16,107 +17,286 @@ export global FolderTools {
     in-out property <bool> recursive;
     in property <[string]> names;
     in property <string> message;
+    // The message names something that went wrong.
+    in property <bool> failed;
     callback show();
     callback act(int);
+    // The date that many days ago, as the date fields write it.
+    pure callback day(int) -> string;
 }
 
-export component FolderToolsSheet inherits Sheet {
-    title: @tr("Velocity" => "Folder filters and views"); wanted-width: 520px; wanted-height: 440px;
-    close => { FolderTools.act(0); }
-    ScrollView {
-        vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
-        VerticalLayout {
-            spacing: 7px;
-            HorizontalLayout {
-                spacing: 6px;
-                Field { text <=> FolderTools.query; name: @tr("Velocity" => "Filename filter"); hint: @tr("Velocity" => "Filename contains"); horizontal-stretch: 1; init => { self.focus-field(); } }
-                ComboBox { model: [@tr("Velocity" => "All items"), @tr("Velocity" => "Folders"), @tr("Velocity" => "Images"), @tr("Velocity" => "Documents"), @tr("Velocity" => "Videos"), @tr("Velocity" => "Audio"), @tr("Velocity" => "Archives"), @tr("Velocity" => "Other")]; current-index <=> FolderTools.category; accessible-label: @tr("Velocity" => "File category"); }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                Field { text <=> FolderTools.minimum; name: @tr("Velocity" => "Minimum size in KiB"); hint: @tr("Velocity" => "Min KiB"); }
-                Field { text <=> FolderTools.maximum; name: @tr("Velocity" => "Maximum size in KiB"); hint: @tr("Velocity" => "Max KiB"); }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                Field { text <=> FolderTools.since; name: @tr("Velocity" => "Modified from YYYY-MM-DD"); hint: @tr("Velocity" => "Modified from (YYYY-MM-DD)"); }
-                Field { text <=> FolderTools.until; name: @tr("Velocity" => "Modified through YYYY-MM-DD"); hint: @tr("Velocity" => "Modified through (YYYY-MM-DD)"); }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                Button { text: @tr("Velocity" => "Include subfolders"); compact: true; filter: true; active: FolderTools.recursive; clicked => { FolderTools.recursive = !FolderTools.recursive; } }
-                Rectangle { horizontal-stretch: 1; }
-                Button { text: @tr("Velocity" => "Apply filter"); primary: true; compact: true; clicked => { FolderTools.act(1); } }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                Field { text <=> FolderTools.name; name: @tr("Velocity" => "Saved filter name"); hint: @tr("Velocity" => "Name this filter"); }
-                Button { text: @tr("Velocity" => "Save preset"); compact: true; clicked => { FolderTools.act(2); } }
-            }
-            if FolderTools.names.length > 0: HorizontalLayout {
-                spacing: 6px;
-                ComboBox { model: FolderTools.names; current-index <=> FolderTools.selected; accessible-label: @tr("Velocity" => "Saved folder filters"); }
-                Button { text: @tr("Velocity" => "Apply preset"); compact: true; enabled: FolderTools.selected >= 0; clicked => { FolderTools.act(3); } }
-                Button { text: @tr("Velocity" => "Remove"); quiet: true; compact: true; enabled: FolderTools.selected >= 0; clicked => { FolderTools.act(4); } }
-            }
-            Rectangle { height: 1px; background: Theme.divider; }
-            Text { text: @tr("Velocity" => "Remember the current view"); color: Theme.ink; font-weight: 600; }
-            HorizontalLayout {
-                spacing: 6px;
-                Button { text: @tr("Velocity" => "This folder"); compact: true; clicked => { FolderTools.act(5); } }
-                Button { text: @tr("Velocity" => "This folder and subfolders"); compact: true; clicked => { FolderTools.act(6); } }
-                Button { text: @tr("Velocity" => "Clear rule"); quiet: true; compact: true; clicked => { FolderTools.act(7); } }
-            }
-            Text { text: FolderTools.message; color: Theme.muted; wrap: word-wrap; accessible-live-region: polite; }
+// A choice that stays pressed, with its symbol.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> symbol;
+    in property <string> name: text;
+    in property <bool> active;
+    in property <color> tone: Theme.icon;
+    // Room at the end for a button. The text then starts at the left.
+    in property <length> tail;
+    callback clicked();
+    min-height: max(32px, 29px * Theme.text-scale); min-width: 0px; horizontal-stretch: 1; preferred-width: 60px;
+    border-radius: 9px; border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : active ? Theme.accent.with-alpha(0.55) : touch.has-hover ? Theme.line : Theme.rim;
+    background: touch.pressed ? Theme.pressed : active ? Theme.selection : touch.has-hover ? Theme.card-hover : Theme.card;
+    animate background, border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 110ms; }
+    forward-focus: keys;
+    accessible-role: button; accessible-label: name; accessible-checkable: true; accessible-checked: active;
+    accessible-action-default => { clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { keys.focus(); root.clicked(); } }
+    keys := FocusScope {
+        width: 0px; height: 0px; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    HorizontalLayout {
+        alignment: tail > 0px ? LayoutAlignment.stretch : LayoutAlignment.center; spacing: 7px; padding-left: tail > 0px ? 11px : 6px; padding-right: 6px + tail;
+        if symbol != "": VerticalLayout { alignment: center; Glyph { width: 15px; height: 15px; commands: symbol; tint: Theme.high-contrast && active ? Theme.selection-ink : tone; } }
+        Text {
+            text: root.text; color: active ? Theme.selection-ink : Theme.ink; font-size: 12.5px * Theme.text-scale; font-weight: active ? 600 : 500;
+            vertical-alignment: center; overflow: elide; accessible-role: none; min-width: 0px;
         }
     }
 }
 
+component Heading inherits Text {
+    color: Theme.muted; font-size: 12px * Theme.text-scale; font-weight: 600; overflow: elide;
+}
+
+export component FolderToolsSheet inherits Sheet {
+    title: @tr("Velocity" => "Filter this folder"); note: @tr("Velocity" => "Show only the files you need, and keep the filter for later");
+    icon: "M 1.5 2.5 H 14.5 L 9.8 8.2 V 12.5 L 6.2 14 V 8.2 Z";
+    wanted-width: 580px; wanted-height: 700px;
+    // The last choice of dates. Dates written by hand belong to none.
+    property <int> span: FolderTools.since == "" && FolderTools.until == "" ? 0 : -1;
+    function dates(choice: int, days: int) { FolderTools.since = days < 0 ? "" : FolderTools.day(days); FolderTools.until = ""; span = choice; }
+    function sizes(low: string, high: string) { FolderTools.minimum = low; FolderTools.maximum = high; }
+    function clear-all() { FolderTools.query = ""; FolderTools.category = 0; FolderTools.recursive = false; sizes("", ""); dates(0, -1); }
+    close => { FolderTools.act(0); }
+    area := ScrollView {
+        vertical-stretch: 1; horizontal-scrollbar-policy: always-off; content-width: self.visible-width;
+        VerticalLayout {
+            width: area.visible-width; padding-right: 10px; padding-bottom: 4px; spacing: 14px; alignment: start;
+            if FolderTools.names.length > 0: VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Saved filters"); }
+                shelf := Rectangle {
+                    property <int> across: self.width < 420px * Theme.text-scale ? 2 : 3;
+                    property <length> wide: (self.width - (across - 1) * 6px) / across;
+                    property <length> high: max(32px, 29px * Theme.text-scale);
+                    height: ceil(FolderTools.names.length / across) * (high + 6px) - 6px;
+                    for name[index] in FolderTools.names: Rectangle {
+                        x: mod(index, shelf.across) * (shelf.wide + 6px); y: floor(index / shelf.across) * (shelf.high + 6px); width: shelf.wide; height: shelf.high;
+                        Chip {
+                            width: parent.width; height: parent.height;
+                            text: name; name: @tr("Velocity" => "Apply preset") + " " + name; symbol: "M 4 1.5 H 12 V 14.5 L 8 11.2 L 4 14.5 Z"; tone: Theme.accent; tail: 22px;
+                            active: FolderTools.selected == index;
+                            clicked => { FolderTools.selected = index; FolderTools.act(3); }
+                        }
+                        Button {
+                            x: parent.width - 27px; y: (parent.height - self.height) / 2; width: 24px; height: 24px;
+                            text: @tr("Velocity" => "Remove") + " " + name; quiet: true; hide-caption: true; compact: true; glyph: "M 4.5 4.5 L 11.5 11.5 M 11.5 4.5 L 4.5 11.5"; glyph-color: Theme.muted;
+                            clicked => { FolderTools.selected = index; FolderTools.act(4); }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Name and kind"); }
+                Field { text <=> FolderTools.query; name: @tr("Velocity" => "Filename filter"); hint: @tr("Velocity" => "Filename contains"); init => { self.focus-field(); } accepted => { FolderTools.act(1); } }
+                for line in 2: HorizontalLayout {
+                    spacing: 6px;
+                    property <[{ text: string, symbol: string, tone: color }]> kinds: [
+                        { text: @tr("Velocity" => "All items"), symbol: "M 2 2 H 7 V 7 H 2 Z M 9 2 H 14 V 7 H 9 Z M 2 9 H 7 V 14 H 2 Z M 9 9 H 14 V 14 H 9 Z", tone: Theme.icon },
+                        { text: @tr("Velocity" => "Folders"), symbol: "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z", tone: Theme.folder },
+                        { text: @tr("Velocity" => "Images"), symbol: "M 1 2 H 15 V 14 H 1 Z M 1 12 L 6 7 L 9 10 L 12 7 L 15 10 M 10 5 H 12", tone: Theme.picture },
+                        { text: @tr("Velocity" => "Documents"), symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13 M 5 8 H 11 M 5 11 H 9", tone: Theme.document },
+                        { text: @tr("Velocity" => "Videos"), symbol: "M 1 2 H 15 V 14 H 1 Z M 6 5 L 11 8 L 6 11 Z", tone: Theme.media },
+                        { text: @tr("Velocity" => "Audio"), symbol: "M 6 11 V 4 L 13 2 V 10 M 6 11 A 2 2 0 1 1 2 11 A 2 2 0 1 1 6 11 M 13 10 A 2 2 0 1 1 9 10 A 2 2 0 1 1 13 10", tone: Theme.danger },
+                        { text: @tr("Velocity" => "Archives"), symbol: "M 1 2 H 15 V 6 H 1 Z M 2 6 V 14 H 14 V 6 M 6 9 H 10", tone: Theme.folder },
+                        { text: @tr("Velocity" => "Other"), symbol: "M 3 1 H 9 L 13 5 V 15 H 3 Z M 9 1 V 5 H 13", tone: Theme.icon }
+                    ];
+                    for place in 4: Chip {
+                        text: kinds[line * 4 + place].text; symbol: kinds[line * 4 + place].symbol; tone: kinds[line * 4 + place].tone;
+                        name: @tr("Velocity" => "File category") + ": " + self.text;
+                        active: FolderTools.category == line * 4 + place; clicked => { FolderTools.category = line * 4 + place; }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Size"); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Chip { text: @tr("Velocity" => "Any size"); active: FolderTools.minimum == "" && FolderTools.maximum == ""; clicked => { sizes("", ""); } }
+                    Chip { text: @tr("Velocity" => "Under 1 MB"); active: FolderTools.minimum == "" && FolderTools.maximum == "1 MB"; clicked => { sizes("", "1 MB"); } }
+                    Chip { text: "1 – 100 MB"; active: FolderTools.minimum == "1 MB" && FolderTools.maximum == "100 MB"; clicked => { sizes("1 MB", "100 MB"); } }
+                    Chip { text: @tr("Velocity" => "Over 100 MB"); active: FolderTools.minimum == "100 MB" && FolderTools.maximum == ""; clicked => { sizes("100 MB", ""); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field { text <=> FolderTools.minimum; name: @tr("Velocity" => "Smallest size"); hint: @tr("Velocity" => "At least, such as 500 KB"); accepted => { FolderTools.act(1); } }
+                    Field { text <=> FolderTools.maximum; name: @tr("Velocity" => "Largest size"); hint: @tr("Velocity" => "At most, such as 2 GB"); accepted => { FolderTools.act(1); } }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Last changed"); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Chip { text: @tr("Velocity" => "Any time"); active: span == 0; clicked => { dates(0, -1); } }
+                    Chip { text: @tr("Velocity" => "Today"); active: span == 1; clicked => { dates(1, 0); } }
+                    Chip { text: @tr("Velocity" => "Past week"); active: span == 2; clicked => { dates(2, 7); } }
+                    Chip { text: @tr("Velocity" => "Past month"); active: span == 3; clicked => { dates(3, 30); } }
+                    Chip { text: @tr("Velocity" => "Past year"); active: span == 4; clicked => { dates(4, 365); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field { text <=> FolderTools.since; name: @tr("Velocity" => "First day, as YYYY-MM-DD"); hint: @tr("Velocity" => "From, as YYYY-MM-DD"); edited => { span = -1; } accepted => { FolderTools.act(1); } }
+                    Field { text <=> FolderTools.until; name: @tr("Velocity" => "Last day, as YYYY-MM-DD"); hint: @tr("Velocity" => "Through, as YYYY-MM-DD"); edited => { span = -1; } accepted => { FolderTools.act(1); } }
+                }
+            }
+            deep := Rectangle {
+                height: max(48px, 42px * Theme.text-scale); border-radius: 10px; border-width: 1px; border-color: deep-keys.has-focus ? Theme.accent : Theme.rim;
+                background: deep-hit.has-hover ? Theme.card-hover : Theme.card;
+                accessible-role: AccessibleRole.switch; accessible-label: @tr("Velocity" => "Include subfolders"); accessible-checkable: true; accessible-checked: FolderTools.recursive;
+                accessible-action-default => { FolderTools.recursive = !FolderTools.recursive; }
+                deep-hit := TouchArea { mouse-cursor: pointer; clicked => { deep-keys.focus(); FolderTools.recursive = !FolderTools.recursive; } }
+                deep-keys := FocusScope {
+                    width: 0px; height: 0px; focus-on-click: false;
+                    key-pressed(event) => { if event.text == Key.Space || event.text == Key.Return { FolderTools.recursive = !FolderTools.recursive; return accept; } return reject; }
+                }
+                HorizontalLayout {
+                    padding-left: 13px; padding-right: 13px; spacing: 11px;
+                    VerticalLayout { alignment: center; Glyph { commands: "M 1.5 3 H 5 L 6 4.5 H 10 V 8 H 1.5 Z M 3.5 8 V 12 H 7 M 7 10 H 14.5 V 14 H 7 Z"; } }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: @tr("Velocity" => "Include subfolders"); color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 500; overflow: elide; accessible-role: none; }
+                        Text { text: @tr("Velocity" => "One list with everything below this folder"); color: Theme.muted; font-size: 11.5px * Theme.text-scale; overflow: elide; accessible-role: none; }
+                    }
+                    VerticalLayout { alignment: center; Switch { on: FolderTools.recursive; hot: deep-hit.has-hover; focused: deep-keys.has-focus; } }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Keep this filter"); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field { horizontal-stretch: 1; text <=> FolderTools.name; name: @tr("Velocity" => "Saved filter name"); hint: @tr("Velocity" => "Name this filter"); accepted => { FolderTools.act(2); } }
+                    Button { text: @tr("Velocity" => "Save filter"); enabled: FolderTools.name != ""; inset: 14px; clicked => { FolderTools.act(2); } }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: @tr("Velocity" => "Remember the current view"); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Chip { text: @tr("Velocity" => "This folder"); clicked => { FolderTools.act(5); } }
+                    Chip { text: @tr("Velocity" => "This folder and subfolders"); horizontal-stretch: 2; clicked => { FolderTools.act(6); } }
+                    Chip { text: @tr("Velocity" => "Forget"); name: @tr("Velocity" => "Forget the remembered view"); clicked => { FolderTools.act(7); } }
+                }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.divider; }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 8px;
+        Text {
+            text: FolderTools.message; color: FolderTools.failed ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+            accessible-live-region: polite;
+        }
+        Button { text: @tr("Velocity" => "Reset"); quiet: true; inset: 12px; min-height: 32px; clicked => { clear-all(); } }
+        Button { text: @tr("Velocity" => "Apply filter"); primary: true; inset: 16px; min-height: 32px; clicked => { FolderTools.act(1); } }
+    }
+}
+
+// kind: 0 copied, 1 moved, 2 recycled, 3 new folder, 4 replaced, 5 renamed. more: other items of the same step.
+export struct UndoStep { kind: int, name: string, detail: string, more: int }
 
 export global UndoDesk {
     in-out property <bool> open;
     in property <bool> busy;
-    in property <[string]> undo;
-    in property <[string]> redo;
+    in property <[UndoStep]> undo;
+    in property <[UndoStep]> redo;
     callback show();
 }
 
 export component UndoSheet inherits Sheet {
-    title: @tr("Velocity" => "Undo history"); wanted-width: 560px; wanted-height: 400px;
+    title: @tr("Velocity" => "Undo history"); note: @tr("Velocity" => "Newest first. Steps go back one at a time");
+    icon: "M 5 2 L 2 5 L 5 8 M 2 5 H 10 A 4 4 0 0 1 10 13 H 5";
+    wanted-width: 560px; wanted-height: 470px;
     callback reverse(bool);
     callback closed();
     close => { UndoDesk.open = false; closed(); }
     property <bool> show-redo;
-    property <[string]> history: show-redo ? UndoDesk.redo : UndoDesk.undo;
+    property <[UndoStep]> history: show-redo ? UndoDesk.redo : UndoDesk.undo;
+    property <length> line: 54px * Theme.text-scale;
     HorizontalLayout {
-        spacing: 6px;
-        Button { text: @tr("Velocity" => "Undo"); filter: true; active: !show-redo; compact: true; init => { self.focus-button(); } clicked => { show-redo = false; } }
-        Button { text: @tr("Velocity" => "Redo"); filter: true; active: show-redo; compact: true; clicked => { show-redo = true; } }
+        vertical-stretch: 0; spacing: 6px;
+        Chip { text: @tr("Velocity" => "Can be undone") + "  ·  " + UndoDesk.undo.length; active: !show-redo; init => { self.focus(); } clicked => { show-redo = false; } }
+        Chip { text: @tr("Velocity" => "Can be redone") + "  ·  " + UndoDesk.redo.length; active: show-redo; clicked => { show-redo = true; } }
     }
-    if history.length == 0: Text {
-        text: show-redo ? @tr("Velocity" => "No operations to redo") : @tr("Velocity" => "No operations to undo");
-        color: Theme.muted; vertical-stretch: 1; vertical-alignment: center;
+    if history.length == 0: VerticalLayout {
+        vertical-stretch: 1; alignment: center; spacing: 10px;
+        HorizontalLayout { alignment: center; Badge { size: 52px; symbol: "M 5 2 L 2 5 L 5 8 M 2 5 H 10 A 4 4 0 0 1 10 13 H 5"; } }
+        Text { text: show-redo ? @tr("Velocity" => "No operations to redo") : @tr("Velocity" => "No operations to undo"); color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600; horizontal-alignment: center; }
+        Text { text: @tr("Velocity" => "Copies, moves, renames and deletes appear here."); color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
     }
-    if history.length > 0: ListView {
-        vertical-stretch: 1; accessible-label: @tr("Velocity" => "File operation history");
-        for operation[index] in history: Rectangle {
-            height: max(35px, 30px * Theme.text-scale);
-            background: index == 0 ? Theme.selection : Theme.surface; border-radius: 5px;
-            Text {
-                x: 8px; width: parent.width - 16px; height: parent.height;
-                text: operation; color: index == 0 ? Theme.selection-ink : Theme.ink;
-                overflow: elide; vertical-alignment: center; accessible-label: operation;
+    if history.length > 0: Rectangle {
+        vertical-stretch: 1; border-radius: 12px; border-width: 1px; border-color: Theme.rim; background: Theme.card; clip: true;
+        ListView {
+            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; horizontal-scrollbar-policy: always-off;
+            accessible-label: @tr("Velocity" => "File operation history");
+            for step[index] in history: Rectangle {
+                property <color> tone: step.kind == 0 ? Theme.document : step.kind == 2 ? Theme.danger : step.kind == 3 ? Theme.folder : step.kind == 4 ? Theme.media : Theme.picture;
+                property <string> verb: step.kind == 0 ? @tr("Velocity" => "Copied") : step.kind == 1 ? @tr("Velocity" => "Moved") : step.kind == 2 ? @tr("Velocity" => "Recycled") :
+                    step.kind == 3 ? @tr("Velocity" => "New folder") : step.kind == 4 ? @tr("Velocity" => "Replaced") : @tr("Velocity" => "Renamed");
+                height: line; border-radius: 9px;
+                background: index == 0 ? Theme.selection : transparent;
+                accessible-role: list-item; accessible-label: verb + " " + step.name + (step.more > 0 ? " +" + step.more : "") + ", " + step.detail; accessible-item-selected: index == 0;
+                // The line of time runs behind the symbols.
+                if history.length > 1: Rectangle {
+                    x: 24px; width: 2px; y: index == 0 ? parent.height / 2 : 0px; height: index == 0 || index == history.length - 1 ? parent.height / 2 : parent.height; background: Theme.line;
+                }
+                Rectangle { x: 9px; y: (parent.height - 32px) / 2; width: 32px; height: 32px; border-radius: 16px; background: Theme.chrome; }
+                Badge {
+                    x: 9px; y: (parent.height - self.height) / 2; size: 32px; border-radius: 16px; tone: parent.tone;
+                    symbol: step.kind == 0 ? "M 5 5 H 14 V 14 H 5 Z M 2 11 V 2 H 11" : step.kind == 1 ? "M 2 8 H 13 M 9 4 L 13 8 L 9 12" : step.kind == 2 ? "M 1 4 H 15 M 6 4 V 2 H 10 V 4 M 3 4 L 4 14 H 12 L 13 4" :
+                        step.kind == 3 ? "M 9 13 H 1 V 3 H 6 L 8 5 H 14 V 8 M 13 10 V 16 M 10 13 H 16" : step.kind == 4 ? "M 2 5 H 14 L 11 2 M 14 11 H 2 L 5 14" : "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
+                }
+                HorizontalLayout {
+                    padding-left: 52px; padding-right: 12px; spacing: 10px;
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1; spacing: 1px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: verb; color: index == 0 ? Theme.selection-ink : Theme.muted; font-size: 13px * Theme.text-scale; accessible-role: none; }
+                            Text { horizontal-stretch: 1; text: step.name; color: index == 0 ? Theme.selection-ink : Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600; overflow: elide; accessible-role: none; }
+                        }
+                        Text { text: step.detail; color: index == 0 ? Theme.selection-ink : Theme.muted; font-size: 11.5px * Theme.text-scale; overflow: elide; accessible-role: none; }
+                    }
+                    if step.more > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 20px * Theme.text-scale; border-radius: self.height / 2; background: Theme.card-hover;
+                            HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: "+" + step.more; color: index == 0 ? Theme.selection-ink : Theme.muted; font-size: 11.5px * Theme.text-scale; font-weight: 600; vertical-alignment: center; accessible-role: none; } }
+                        }
+                    }
+                }
             }
         }
     }
     HorizontalLayout {
-        spacing: 6px;
+        vertical-stretch: 0; spacing: 8px;
         Text {
-            text: UndoDesk.busy ? @tr("Velocity" => "A file operation is running.") : @tr("Velocity" => "Newest operation first");
-            color: Theme.muted; horizontal-stretch: 1; vertical-alignment: center;
+            text: UndoDesk.busy ? @tr("Velocity" => "A file operation is running.") : "";
+            color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; vertical-alignment: center; accessible-live-region: polite;
         }
         Button {
-            text: show-redo ? @tr("Velocity" => "Redo latest") : @tr("Velocity" => "Undo latest"); primary: true; compact: true;
+            text: show-redo ? @tr("Velocity" => "Redo latest") : @tr("Velocity" => "Undo latest"); primary: true; inset: 16px; min-height: 32px;
             enabled: !UndoDesk.busy && history.length > 0;
             clicked => { root.reverse(show-redo); }
         }

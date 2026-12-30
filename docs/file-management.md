@@ -76,9 +76,9 @@ A phone sends one file at a time. Thumbnails and previews go between the files o
 
 **View** offers the sizes File Explorer has, with the same keys. Each pane remembers its own view.
 
-In a local folder, press **Ctrl+F** and open **Presets** to filter by filename, category, size, or modified date. Turn on **Include subfolders** to browse matching items together. Save a named preset to reuse its criteria in another folder. Use **Remember the current view** to save the layout for the current folder or apply it to its subfolders.
+In a local folder, press **Ctrl+F** and open **More filters** to filter by filename, kind, size, or modified date. Pick a ready-made size or date, or write your own, such as `500 KB` or `2026-08-31`. Turn on **Include subfolders** to browse matching items together. Name the filter and choose **Save filter** to use it again in another folder. Use **Remember the current view** to save the layout for the current folder or apply it to its subfolders.
 
-In **Photos**, use the date bar or month menu to jump between groups by modified date. To customize a local folder, right-click it and use **Choose folder icon…**. Icon images are read from their saved local file paths.
+In **Photos**, use the date bar, the arrows or the month menu to jump between groups by modified date. To customize a local folder, right-click it and use **Choose folder icon…**. Icon images are read from their saved local file paths.
 
 Open **Settings → Browsing** to reorder sections. Use **Settings → Appearance → Language** to switch between English, Spanish, and French. Some messages and Windows-provided labels retain their original language.
 

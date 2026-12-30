@@ -67,9 +67,10 @@ export component TabChip inherits Rectangle {
     property <bool> carried: TabDesk.dragging && TabDesk.held == id && touch.pressed;
     property <bool> warm: touch.has-hover || cross.has-hover;
     property <bool> roomy: self.width >= 78px * Theme.text-scale;
-    border-top-left-radius: 8px; border-top-right-radius: 8px; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px;
-    background: active ? (Theme.high-contrast ? Theme.selection : Theme.surface) : warm ? Theme.hover : transparent;
-    border-width: 1px; border-color: keys.has-focus ? Theme.accent : active || Theme.high-contrast ? Theme.line : transparent;
+    border-radius: 10px;
+    background: active ? (Theme.high-contrast ? Theme.selection : Theme.control) : warm ? Theme.hover : transparent;
+    border-width: 1px; border-color: keys.has-focus ? Theme.accent : Theme.high-contrast ? Theme.line : active ? Theme.rim : transparent;
+    drop-shadow-blur: active && lead && !Theme.high-contrast ? 9px : 0px; drop-shadow-offset-y: active && lead && !Theme.high-contrast ? 2px : 0px; drop-shadow-color: active && lead && !Theme.frosted ? Theme.shadow : transparent;
     opacity: carried ? 0.45 : 1;
     animate background, opacity { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 110ms; }
     accessible-role: tab; accessible-label: address; accessible-item-selected: active;
@@ -78,8 +79,9 @@ export component TabChip inherits Rectangle {
     forward-focus: keys;
 
     if active && !Theme.high-contrast: Rectangle {
-        x: 9px; y: parent.height - self.height; width: parent.width - 18px; height: 2px; border-radius: 1px;
+        x: (parent.width - self.width) / 2; y: parent.height - self.height; width: min(28px, parent.width - 18px); height: 3px; border-radius: 1.5px;
         background: lead ? Theme.accent : Theme.line;
+        drop-shadow-blur: lead ? 8px : 0px; drop-shadow-color: lead ? Theme.accent.with-alpha(0.6) : transparent;
     }
     keys := FocusScope {
         focus-on-click: false; width: 0px; height: 0px;

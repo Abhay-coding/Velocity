@@ -1670,7 +1670,7 @@ fn the_drawer_and_the_folder_lists_follow_a_drag() {
     // It is drawn where it answers. The lists once were a sidebar and a header away from that.
     let pixel = |x: f32, y: f32| { let pixel = drawn[y.round() as usize * 1200 + x.round() as usize]; [pixel.r, pixel.g, pixel.b] };
     let (inside, middle) = (pixel(first.x + 3., first.y + 40.), first.y + 40.);
-    assert_eq!(inside, [0x19, 0x1b, 0x22]);
+    assert_eq!(inside, [0x1a, 0x1b, 0x26]);
     assert_eq!(pixel(first.x + first.width - 3., middle), inside);
     assert_ne!(pixel(first.x - 3., middle), inside);
     assert_ne!(pixel(first.x + first.width + 3., middle), inside);
@@ -2017,4 +2017,230 @@ fn a_tab_is_dragged_to_a_place_a_pane_and_back() {
     ui.global::<crate::Theme>().set_sidebar_tabs(true);
     rest(150);
     picture(&desk, "27-tabs-in-the-sidebar");
+}
+
+/// Draws the main screens with real files. The pictures are kept when DRAWER_SHOTS names a folder.
+#[test]
+fn every_screen_works_as_it_looks() {
+    if alone("every_screen_works_as_it_looks") {
+        return;
+    }
+    private_clipboard();
+    let root = tempfile::tempdir().unwrap();
+    let studio = root.path().join("Studio");
+    let camera = root.path().join("Camera");
+    let other = root.path().join("Second drive");
+    for folder in ["Clients", "Invoices", "Moodboards", "Archive 2025"] {
+        fs::create_dir_all(studio.join(folder)).unwrap();
+        fs::create_dir_all(other.join(folder)).unwrap();
+    }
+    fs::create_dir_all(&camera).unwrap();
+    let size = |name: &str, bytes: usize| fs::write(studio.join(name), vec![b'x'; bytes]).unwrap();
+    for (name, bytes) in [("Brand guide.pdf", 2_400_000), ("Budget 2026.xlsx", 48_000), ("Launch film.mp4", 3_600_000), ("Meeting notes.md", 4_200), ("Pitch deck.pptx", 1_800_000), ("Source files.zip", 2_900_000), ("Theme.mp3", 1_100_000), ("main.rs", 900), ("Contract.docx", 64_000)] {
+        size(name, bytes);
+    }
+    let paint = |path: &Path, wide: bool, tone: [u8; 3]| {
+        let (width, height) = if wide { (480, 320) } else { (320, 420) };
+        image::RgbImage::from_fn(width, height, |x, y| {
+            let hill = (height as f32 * (0.62 + 0.09 * (x as f32 / 47.).sin())) as u32;
+            let light = if y > hill { 0.35 } else { 0.65 + 0.35 * y as f32 / height as f32 };
+            image::Rgb(tone.map(|part| (part as f32 * light) as u8))
+        })
+        .save(path)
+        .unwrap();
+    };
+    paint(&studio.join("Cover shot.png"), true, [255, 150, 90]);
+    let day = Duration::from_secs(24 * 60 * 60);
+    let begin = std::time::UNIX_EPOCH + day * 20_640;
+    for month in 0..6u32 {
+        for shot in 0..7u32 {
+            let path = camera.join(format!("IMG {month}{shot:02}.png"));
+            paint(&path, shot % 3 != 0, [(90 + month * 30) as u8, (120 + shot * 18) as u8, (240 - month * 28) as u8]);
+            fs::File::options().write(true).open(&path).unwrap().set_modified(begin - day * (month * 30 + shot)).unwrap();
+        }
+    }
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let tasks = Arc::default();
+    let headless = Headless { window: window.clone(), started: Instant::now(), tasks: Arc::clone(&tasks) };
+    slint::platform::set_platform(Box::new(Apart(headless, Default::default(), Default::default()))).unwrap();
+    super::decorations::start(Some(root.path().join("colors.toml")));
+    super::folder_tools::configure(Some(root.path().join("filters.toml")));
+    for (name, color) in [("Clients", 7), ("Invoices", 4), ("Moodboards", 1)] {
+        super::decorations::set(&studio.join(name), color).unwrap();
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ui = WorkspaceWindow::new().unwrap();
+    let native = Arc::new(velocity_native::FolderProvider::new(vec![], &[]).unwrap());
+    let browser = Browser::new(&ui, runtime.handle().clone(), native, None, Commands::new(None), (false, 4));
+    browser.wire_commands(&ui);
+    window.set_size(PhysicalSize::new(1200, 760));
+    ui.show().unwrap();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    // As a graphics card shows it.
+    ui.global::<crate::Theme>().set_accelerated(true);
+    assert!(browser.open_tab(&ui, camera.clone(), true));
+    assert!(browser.open_tab(&ui, studio.clone(), true));
+    ui.invoke_begin_browsing();
+    let desk = Desk { ui, window, tasks };
+    let rest = |time: u64| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(time) {
+            std::thread::sleep(Duration::from_millis(5));
+            desk.turn();
+        }
+    };
+    desk.open(&studio);
+    desk.until("all files", |ui| ui.get_first().rows.row_count() == 14);
+    let at = desk.names().iter().position(|name| name == "Clients").unwrap();
+    desk.ui.invoke_select_row(at as i32);
+    rest(400);
+    let list = picture(&desk, "30-list");
+    // The places keep their colored icons. They once turned into gray lines.
+    let vivid = (90..600).flat_map(|y| (14..44).map(move |x| y * 1200 + x)).map(|at| list[at])
+        .filter(|pixel| pixel.r.max(pixel.g).max(pixel.b) - pixel.r.min(pixel.g).min(pixel.b) > 70).count();
+    assert!(vivid > 400, "The sidebar has {vivid} colored pixels");
+    desk.press(&[Key::Control], "a");
+    rest(150);
+    picture(&desk, "31-list-all");
+    desk.ui.invoke_change_view(0, 1);
+    rest(500);
+    picture(&desk, "32-grid");
+
+    // One dialog for name, kind, size, date and saved filters.
+    let sheet = desk.ui.global::<crate::FolderTools>();
+    sheet.invoke_show();
+    sheet.set_name("Large work files".into());
+    sheet.set_minimum("1 MB".into());
+    sheet.invoke_act(2);
+    assert!(!sheet.get_failed(), "{}", sheet.get_message());
+    for name in ["Notes from this week", "Pictures"] {
+        sheet.set_name(name.into());
+        sheet.invoke_act(2);
+    }
+    sheet.set_name("".into());
+    sheet.set_category(0);
+    rest(400);
+    picture(&desk, "33-filters");
+    sheet.set_minimum("large".into());
+    sheet.invoke_act(1);
+    assert!(sheet.get_failed() && sheet.get_open(), "A size that cannot be read keeps the dialog open");
+    sheet.set_minimum("2 MB".into());
+    sheet.set_since(sheet.invoke_day(0));
+    sheet.invoke_act(1);
+    assert!(!sheet.get_open());
+    desk.until("only large files", |ui| ui.get_first().rows.row_count() == 3);
+    let mut large = desk.names();
+    large.sort();
+    assert_eq!(large, ["Brand guide.pdf", "Launch film.mp4", "Source files.zip"]);
+    sheet.invoke_show();
+    assert_eq!(sheet.get_minimum(), "2 MB", "The limit is written as it was typed");
+    sheet.invoke_act(0);
+    desk.ui.invoke_clear_filter();
+    desk.until("everything again", |ui| ui.get_first().rows.row_count() == 14);
+
+    // A copy that meets the same names is reviewed one by one.
+    fs::write(other.join("Meeting notes.md"), "an older version").unwrap();
+    fs::File::options().write(true).open(other.join("Meeting notes.md")).unwrap().set_modified(begin).unwrap();
+    fs::write(other.join("Contract.docx"), "x").unwrap();
+    let wanted = ["Contract.docx", "Meeting notes.md"].map(|name| studio.join(name));
+    clipboard::put(&wanted, false).unwrap();
+    desk.open(&other);
+    desk.press(&[Key::Control], "v");
+    let jobs = desk.ui.global::<crate::FileDesk>();
+    let asked = || jobs.get_transfers().iter().find(|job| job.state == 4);
+    desk.until("a review", |_| asked().is_some());
+    jobs.set_transfers_open(true);
+    rest(400);
+    picture(&desk, "34-conflict");
+    let job = asked().unwrap();
+    assert_eq!((job.conflict_name.as_str(), job.conflict_kind, job.conflict_newer, job.conflict_remaining), ("Contract.docx", 1, 2, 2));
+    assert_eq!(jobs.invoke_conflict_answer(job.id, job.conflict_step, 4, "".into(), true), "");
+    desk.until("both kept", |_| asked().is_none() && fs::read_dir(&other).unwrap().count() == 8);
+    jobs.set_transfers_open(false);
+    desk.until("the copy ended", |ui| !ui.get_transfer_busy());
+
+    // The history names what each step did.
+    fs::write(other.join("draft.txt"), "x").unwrap();
+    desk.ui.invoke_refresh();
+    desk.until("the draft", |_| desk.names().iter().any(|name| name == "draft.txt"));
+    // The newest file is first. Going there with the keyboard also drops the marks of the pasted files.
+    assert_eq!(desk.names()[0], "draft.txt");
+    desk.ui.invoke_focus_list();
+    desk.press(&[], Key::Home);
+    desk.until("one row", |ui| ui.get_first().selected == 0 && !ui.get_first().rows.iter().any(|row| row.marked));
+    desk.press(&[], Key::F2);
+    desk.until("the name field", |ui| ui.get_renaming());
+    desk.press(&[Key::Control], "a");
+    for letter in ["f", "i", "n", "a", "l"] {
+        desk.press(&[], letter);
+    }
+    desk.press(&[], Key::Return);
+    desk.until("the new name", |_| other.join("final").exists() || other.join("final.txt").exists());
+    desk.until("the rename ended", |ui| !ui.get_transfer_busy());
+    let history = desk.ui.global::<crate::UndoDesk>();
+    history.invoke_show();
+    rest(400);
+    let steps: Vec<_> = history.get_undo().iter().collect();
+    assert_eq!((steps[0].kind, steps[0].more), (5, 0));
+    assert!(steps[0].name.starts_with("final") && steps[0].detail.starts_with("draft.txt → final"), "{:?}", steps[0]);
+    assert_eq!((steps[1].kind, steps[1].more), (0, 1));
+    picture(&desk, "35-undo");
+    desk.press(&[], Key::Escape);
+    assert!(!history.get_open());
+
+    // The date bar follows the grid.
+    desk.open(&camera);
+    desk.ui.invoke_change_view(0, 5);
+    desk.until("photo months", |ui| ui.get_first().photo_months.row_count() >= 5);
+    rest(900);
+    picture(&desk, "36-photos");
+    let before = desk.ui.invoke_list_scroll();
+    // The month opens a list that works with the keyboard alone.
+    let position = LogicalPosition::new(330., 200.);
+    desk.window.dispatch_event(WindowEvent::PointerMoved { position });
+    desk.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+    desk.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    rest(300);
+    picture(&desk, "36-photos-months");
+    for key in [Key::DownArrow, Key::DownArrow, Key::Return] {
+        desk.press(&[], key);
+    }
+    rest(300);
+    picture(&desk, "36-photos-later");
+    assert!(desk.ui.invoke_list_scroll() > before + 100., "The chosen month is in view");
+    desk.ui.invoke_change_view(0, 0);
+    desk.ui.invoke_enter_address("Overview".into());
+    rest(100);
+    desk.ui.invoke_new_tab();
+    rest(700);
+    picture(&desk, "37-overview");
+
+    let empty = studio.join("Clients");
+    desk.open(&empty);
+    rest(300);
+    picture(&desk, "38-empty");
+    let settings = desk.ui.global::<crate::SettingsDesk>();
+    for (page, name) in [(0, "39-settings"), (1, "40-settings-browsing")] {
+        settings.invoke_show_page(page);
+        rest(400);
+        picture(&desk, name);
+    }
+    settings.set_open(false);
+    desk.ui.global::<crate::Theme>().set_dark(false);
+    desk.open(&studio);
+    rest(500);
+    picture(&desk, "41-light");
+    desk.ui.invoke_change_view(0, 1);
+    rest(500);
+    picture(&desk, "42-light-grid");
+    sheet.invoke_show();
+    rest(400);
+    picture(&desk, "43-light-filters");
+    sheet.invoke_act(0);
+    desk.ui.global::<crate::Theme>().set_dark(true);
+    desk.ui.global::<crate::Theme>().set_high_contrast(true);
+    desk.ui.invoke_change_view(0, 0);
+    rest(400);
+    picture(&desk, "44-contrast");
 }

@@ -1,6 +1,6 @@
 import { FileDesk, Question, TransferPanel } from "files.slint";
-import { FolderTools, FolderToolsSheet, UndoDesk, UndoSheet } from "folder-tools.slint";
-export { FolderTools, UndoDesk }
+import { FolderTools, FolderToolsSheet, UndoDesk, UndoSheet, UndoStep } from "folder-tools.slint";
+export { FolderTools, UndoDesk, UndoStep }
 import { DeviceShareDesk, DeviceShareSheet, RecycleShotDesk, RecycleShotSheet } from "paired-tools.slint";
 export { DeviceShareDesk, RecycleShotDesk }
 import { FileIcon, FileMenu, ExplorerCommand, FileCommand } from "file-menu.slint";
@@ -76,7 +76,8 @@ component HomeCard inherits Button {
     horizontal-stretch: 1;
     min-height: 0px;
     hide-caption: true;
-    border-radius: 10px;
+    border-radius: 14px;
+    background: Theme.high-contrast ? (self.hovered ? Theme.hover : Theme.control) : self.hovered ? Theme.card-hover : Theme.card;
     property <bool> dense: self.height < 58px || self.width < 170px;
     property <bool> large: !dense && self.height >= 104px * Theme.text-scale;
     property <length> chip: dense ? 30px : large ? 48px : 40px;
@@ -85,8 +86,8 @@ component HomeCard inherits Button {
     property <bool> show-note: note != "" && !dense && self.height >= 62px * Theme.text-scale;
     Rectangle {
         x: root.dense ? 10px : root.large ? 20px : 16px; y: (parent.height - self.height) / 2;
-        width: root.chip; height: root.chip; border-radius: 9px;
-        background: Theme.high-contrast ? Theme.canvas : root.tone.with-alpha(Theme.dark ? 0.16 : 0.12);
+        width: root.chip; height: root.chip; border-radius: root.chip * 0.29;
+        background: Theme.high-contrast ? Theme.canvas : root.tone.with-alpha(Theme.dark ? 0.18 : 0.13);
         Path {
             width: root.large ? 21px : 18px; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             viewbox-width: 16; viewbox-height: 16;
@@ -1641,14 +1642,14 @@ export component SearchBar inherits VelocityWindow {
                     changed height => { available-height = self.height; }
                     changed width => { available-width = self.width; }
                     property <length> header-height: search-results.length > 0 && !quick-view && !launcher-view ? 30px * Theme.text-scale : 0px;
-                    background: Theme.surface;
+                    background: Theme.panel;
                     horizontal-stretch: 1;
-                    border-radius: 12px; clip: true;
+                    border-radius: 14px; clip: true;
                     border-width: 1px;
                     border-color: Theme.rim;
                     if table.header-height > 0px: Rectangle {
                         x: 1px; y: 1px; width: parent.width - 2px; height: table.header-height - 1px;
-                        background: Theme.chrome; border-top-left-radius: 11px; border-top-right-radius: 11px;
+                        background: Theme.high-contrast ? Theme.chrome : Theme.card; border-top-left-radius: 13px; border-top-right-radius: 13px;
                         Text { x: 42px; text: "Name"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         if wide: Text { x: 54px + table.name-column; text: "Location"; color: Theme.muted; font-size: 11px * Theme.text-scale; vertical-alignment: center; }
                         Text {
@@ -1682,11 +1683,11 @@ export component SearchBar inherits VelocityWindow {
                                 + (item.suggested ? ", Suggested match" : "");
                             accessible-item-selected: selected == index || marked;
                             Rectangle {
-                                x: 4px; y: 1px; width: parent.width - 8px; height: parent.height - 2px; border-radius: 6px;
+                                x: 5px; y: 1px; width: parent.width - 10px; height: parent.height - 2px; border-radius: 8px;
                                 background: row.pressed ? Theme.pressed : selected == index || marked ? Theme.selection : row.has-hover ? Theme.hover : transparent;
                             }
                             Rectangle {
-                                x: 4px; y: 5px; width: result-focused ? 3px : 2px; height: parent.height - 10px; border-radius: 1px;
+                                x: 5px; y: 8px; width: result-focused ? 3px : 2px; height: parent.height - 16px; border-radius: 1.5px;
                                 background: selected == index ? Theme.accent : transparent;
                             }
                             HorizontalLayout {
@@ -1786,19 +1787,19 @@ export component SearchBar inherits VelocityWindow {
                         // Tall windows fill the space under the cards with two panels.
                         property <bool> roomy-home: table.available-height >= 540px * Theme.text-scale && table.available-width >= 760px * Theme.text-scale;
                         // Padding, heading, quick searches and gaps around the cards and panels.
-                        property <length> home-chrome: 48px + 126px * Theme.text-scale;
+                        property <length> home-chrome: 48px + 128px * Theme.text-scale;
                         property <length> panel-height: min(440px * Theme.text-scale, table.available-height - folders.grid-height - home-chrome);
                         width: min(parent.width, 1720px * Theme.text-scale); x: (parent.width - self.width) / 2; height: parent.height;
                         padding: table.available-width > 600px && table.available-height > 360px ? 24px : 10px;
                         spacing: table.available-height > 360px ? 12px : 6px;
                         alignment: roomy-home ? LayoutAlignment.center : LayoutAlignment.start;
                         if roomy-home: HorizontalLayout {
-                            height: 60px * Theme.text-scale; spacing: 12px;
+                            height: 62px * Theme.text-scale; spacing: 12px;
                             VerticalLayout {
                                 spacing: 2px; horizontal-stretch: 1;
                                 Text {
                                     text: "What are you looking for?"; color: Theme.ink; overflow: elide;
-                                    font-size: 26px * Theme.text-scale; font-weight: 700; letter-spacing: -0.3px;
+                                    font-size: 28px * Theme.text-scale; font-weight: 700; letter-spacing: -0.4px;
                                     accessible-role: text;
                                 }
                                 Text {
@@ -1887,7 +1888,7 @@ export component SearchBar inherits VelocityWindow {
                             spacing: folders.gap; vertical-stretch: 1;
                             Rectangle {
                                 horizontal-stretch: 2; min-width: 0px; preferred-width: 0px;
-                                border-radius: 10px; border-width: roomy-home ? 1px : 0px; border-color: Theme.rim;
+                                border-radius: 14px; border-width: roomy-home ? 1px : 0px; border-color: Theme.rim; background: roomy-home ? Theme.card : transparent;
                                 VerticalLayout {
                                     property <bool> empty-panel: roomy-home && quick-items.length == 0;
                                     padding: roomy-home ? 12px : 0px; padding-left: roomy-home ? 16px : 0px;
@@ -1983,7 +1984,7 @@ export component SearchBar inherits VelocityWindow {
                             if roomy-home: Rectangle {
                                 // Same width as one card, so the panels line up with the grid above.
                                 width: folders.tile-width; height: panel-height;
-                                border-radius: 10px; border-width: 1px; border-color: Theme.rim;
+                                border-radius: 14px; border-width: 1px; border-color: Theme.rim; background: Theme.card;
                                 VerticalLayout {
                                     padding: 8px; padding-top: 12px; padding-bottom: 12px; spacing: 2px;
                                     HorizontalLayout {
@@ -2696,7 +2697,7 @@ export component SearchBar inherits VelocityWindow {
     // A job may need a password or a choice while the results are shown.
     if !browsing && (FileDesk.transfers-open || FileDesk.transfers-asking > 0): TransferPanel {
         width: min(root.width - 20px, max(430px, 380px * Theme.text-scale));
-        height: min(root.height - 60px, max(330px, 300px * Theme.text-scale));
+        height: min(root.height - 60px, max(FileDesk.transfers-asking > 0 ? 470px : 330px, (FileDesk.transfers-asking > 0 ? 440px : 300px) * Theme.text-scale));
         x: root.width - self.width - 14px;
         y: root.height - self.height - max(46px, 40px * Theme.text-scale);
         close => { FileDesk.transfers-open = false; result-keys.focus(); }

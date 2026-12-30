@@ -124,11 +124,10 @@ impl State {
             ui.set_can_redo_transfer(!history.redo.is_empty());
             let desk = ui.global::<crate::UndoDesk>();
             if desk.get_open() {
-                let rows = |stack: &[Vec<Receipt>]| -> ModelRc<slint::SharedString> {
+                let rows = |stack: &[Vec<Receipt>]| -> ModelRc<crate::UndoStep> {
                     let rows = stack.iter().rev().filter_map(|step| {
-                        let mut label = step.first()?.history_label();
-                        if step.len() > 1 { label.push_str(&format!(" · {} steps", step.len())); }
-                        Some(label.into())
+                        let (kind, name, detail) = step.first()?.history_step();
+                        Some(crate::UndoStep { kind, name: name.into(), detail: detail.into(), more: step.len() as i32 - 1 })
                     }).collect::<Vec<_>>();
                     ModelRc::new(VecModel::from(rows))
                 };
@@ -232,6 +231,9 @@ pub(super) fn row(job: &Job) -> TransferRow {
     if job.problems.len() > SHOWN {
         problems.push(format!("and {} more", job.problems.len() - SHOWN));
     }
+    // One line each: the name, the incoming item, the existing one, and which of the two is newer.
+    let review: Vec<_> = if job.phase == Phase::Asking { job.conflict_details.lines().collect() } else { Vec::new() };
+    let said = |line: usize| slint::SharedString::from(review.get(line).copied().unwrap_or_default());
     TransferRow {
         id: job.id,
         title: job.title.as_str().into(),
@@ -253,8 +255,11 @@ pub(super) fn row(job: &Job) -> TransferRow {
         conflict_step: job.conflict_step,
         conflict_kind: job.pending_conflicts.front().map_or(-1, |conflict| conflict.shape),
         conflict_remaining: job.pending_conflicts.len() as i32,
-        conflict_details: if job.phase == Phase::Asking { job.conflict_details.as_str().into() } else { "".into() },
-        retry: job.can_retry(),
+        conflict_name: said(0),
+        conflict_incoming: said(1),
+        conflict_existing: said(2),
+        conflict_newer: match said(3).as_str() { "source" => 1, "existing" => 2, _ => 0 },
+                retry: job.can_retry(),
         reveal: job.folder.is_some(),
         originals: job.has_originals(),
         warned: job.locked().is_some_and(|(_, wrong)| wrong),

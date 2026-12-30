@@ -216,6 +216,7 @@ impl Desk {
             theme.set_cascade_folders(saved.cascade_folders);
             theme.set_text_size(TEXT_SIZES[saved.text_size.min(TEXT_SIZES.len() - 1)]);
             theme.set_glass(saved.glass && ready);
+            theme.set_accelerated(glass::accelerated());
             glass::dress(ui);
             let sheet = ui.global::<SettingsDesk>();
             sheet.set_theme(look as i32);
@@ -306,6 +307,7 @@ pub(crate) fn mirror(source: &Theme, target: &Theme) {
     target.set_windows_accent_on_light(source.get_windows_accent_on_light());
     target.set_windows_accent(source.get_windows_accent());
     target.set_glass(source.get_glass());
+    target.set_accelerated(source.get_accelerated());
 }
 
 /// Call after a window beside the main one was shown.
