@@ -172,7 +172,7 @@ $run = $null
 try {
     Copy-Item -LiteralPath $exe -Destination $binary
     foreach ($name in 'profile', 'temp') { $null = [IO.Directory]::CreateDirectory((Join-Path $stage $name)) }
-    $config = @('[search]', ('roots = ' + (ConvertTo-Json -InputObject @($root) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
+    $config = @('[search]', 'only_roots = true', ('roots = ' + (ConvertTo-Json -InputObject @($root) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
     if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
     [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
     # The question of a first start would stay open over everything else.

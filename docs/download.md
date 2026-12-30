@@ -21,7 +21,7 @@ Build from a clean checkout with PowerShell 7 and the Windows x64 MSVC Rust tool
 ./tools/package-standalone.ps1
 ```
 
-Extract the ZIP from `target` into a writable folder and run `velocity-ui.exe`. Select **Choose folder** and search by filename when the index is ready. Portable settings live beside the executable. To upgrade, close Velocity and replace the executable in that folder.
+Extract the ZIP from `target` into a writable folder and run `velocity-ui.exe`. Velocity indexes the built-in drives by itself. Search by filename while it does; more results appear as each drive is ready. Portable settings live beside the executable. To upgrade, close Velocity and replace the executable in that folder.
 
 ## Local installer pilot
 

@@ -132,6 +132,14 @@ fn drives() -> Vec<Place> {
     found
 }
 
+/// Drives that are part of this PC and can be read now.
+pub(crate) fn built_in_drives() -> Vec<PathBuf> {
+    drives().into_iter().filter_map(|place| match place.destination {
+        Destination::Folder(path) if place.glyph == "drive" => Some(path),
+        _ => None,
+    }).filter(|path| crate::file_jobs::has_recycle_bin(path) && std::fs::read_dir(path).is_ok()).collect()
+}
+
 /// Opens a drive or disk to ask about it. That needs no rights and wakes nothing.
 fn ask(name: &str) -> Option<File> {
     std::fs::OpenOptions::new().access_mode(0).share_mode(7).open(name).ok()

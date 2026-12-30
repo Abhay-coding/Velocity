@@ -1,6 +1,8 @@
 [search]
 # Use absolute paths. TOML single quotes keep Windows backslashes literal.
 roots = ['C:\Users\you\Documents']
+# Search only these folders. Otherwise every built-in drive is indexed as well.
+# only_roots = true
 # Opt into raw snapshots for whole NTFS drive roots with an accessible journal.
 # ntfs_snapshots = true
 

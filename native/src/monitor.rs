@@ -13,7 +13,7 @@ use std::{
 use tokio::sync::{oneshot, Notify};
 use tracing::{debug, warn};
 
-use crate::{FolderProvider, IndexProvider as _};
+use crate::{changes, folder::Exclusions, scope, FolderProvider, IndexProvider as _};
 
 #[derive(Default)]
 pub(crate) enum Pending {
@@ -38,6 +38,8 @@ struct Signals {
     dirty: Vec<Mutex<Pending>>,
     written: Notify,
     contents: Vec<Mutex<Written>>,
+    /// Whole drives that were added without being asked for, with their rules.
+    drives: Vec<Option<(PathBuf, Arc<Exclusions>)>>,
     stop: AtomicBool,
 }
 
@@ -58,7 +60,23 @@ const MISSED_DELAY: Duration = Duration::from_secs(300);
 #[cfg(windows)]
 const SAVE_LISTS: Duration = Duration::from_secs(20 * 60);
 
+/// Something on a drive changes all day. After an update, its next one waits this many times
+/// as long as the update took, so that following a drive never keeps the processor busy.
+const REST: u32 = 20;
+const LONGEST_REST: Duration = Duration::from_secs(300);
+
 impl Signals {
+    /// Drops what happens in folders that a drive leaves out. Programs write there all the time.
+    fn concerning(&self, index: usize, mut paths: HashSet<PathBuf>) -> HashSet<PathBuf> {
+        if let Some((root, exclusions)) = &self.drives[index] {
+            paths.retain(|path| {
+                path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(scope::BUILD_MARK))
+                    || !exclusions.matches(&root.join(path), false)
+            });
+        }
+        paths
+    }
+
     fn flag(&self, index: usize, root: &Path, reason: &str) {
         debug!(root = %root.display(), reason, "Folder needs reconciliation");
         *self.dirty[index].lock().unwrap() = Pending::Scan;
@@ -67,6 +85,10 @@ impl Signals {
 
     #[cfg(windows)]
     fn wrote(&self, index: usize, paths: Option<HashSet<PathBuf>>) {
+        let paths = paths.map(|paths| self.concerning(index, paths));
+        if paths.as_ref().is_some_and(HashSet::is_empty) {
+            return;
+        }
         let mut written = self.contents[index].lock().unwrap();
         match paths {
             Some(paths) if written.paths.len() + paths.len() <= MAX_WRITTEN => written.paths.extend(paths),
@@ -77,13 +99,18 @@ impl Signals {
 
     #[cfg(windows)]
     fn paths(&self, index: usize, paths: HashSet<PathBuf>) {
+        let paths = self.concerning(index, paths);
+        if paths.is_empty() {
+            return;
+        }
+        let most = if self.drives[index].is_some() { changes::MOST } else { 32 };
         let mut pending = self.dirty[index].lock().unwrap();
         match &mut *pending {
             Pending::Clean => *pending = Pending::Paths(paths),
             Pending::Paths(previous) => previous.extend(paths),
             Pending::Scan | Pending::Journal => return,
         }
-        if matches!(&*pending, Pending::Paths(paths) if paths.len() > 32) {
+        if matches!(&*pending, Pending::Paths(paths) if paths.len() > most) {
             *pending = Pending::Scan;
         }
         self.changed.notify_one();
@@ -122,6 +149,7 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
         dirty: roots.iter().map(|_| Mutex::default()).collect(),
         written: Notify::new(),
         contents: roots.iter().map(|_| Mutex::default()).collect(),
+        drives: roots.iter().map(|root| provider.is_automatic(root).then(|| (root.clone(), provider.exclusions()))).collect(),
         stop: AtomicBool::new(false),
     });
     let _stop = StopOnDrop(signals.clone());
@@ -137,7 +165,11 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
         let (ready, signal) = oneshot::channel();
         let signals = signals.clone();
         #[cfg(windows)]
-        let watcher = watcher.clone();
+        let watcher = if signals.drives[index].is_some() {
+            Arc::new(crate::windows::watch_drive) as Arc<Watch>
+        } else {
+            watcher.clone()
+        };
         match std::thread::Builder::new()
             .name("velocity-folder-watch".into())
             .spawn(move || {
@@ -185,6 +217,8 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
     let mut writes_due = None;
     let mut walk_due = None;
     let mut last_walk = None::<tokio::time::Instant>;
+    let mut rested = tokio::time::Instant::now();
+    let mut waiting = false;
     loop {
         if provider.stop.load(Ordering::Acquire) {
             break;
@@ -234,6 +268,7 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
                 }
                 continue;
             },
+            _ = tokio::time::sleep_until(rested), if waiting => {},
             _ = journal_tick.tick(), if cfg!(windows) && provider.ntfs_batch_bytes.is_some() => {},
             _ = fallback_tick.tick(), if !polling.is_empty() => {
                 for &index in &polling {
@@ -242,11 +277,18 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
             },
         }
         let status = provider.status();
+        let resting = tokio::time::Instant::now() < rested;
+        waiting = false;
         let mut dirty: Vec<_> = signals
             .dirty
             .iter()
             .zip(&status.roots)
-            .map(|(dirty, root)| {
+            .zip(&signals.drives)
+            .map(|((dirty, root), drive)| {
+                if resting && drive.is_some() {
+                    waiting |= !matches!(*dirty.lock().unwrap(), Pending::Clean);
+                    return Pending::Clean;
+                }
                 let pending = std::mem::take(&mut *dirty.lock().unwrap());
                 if root.paused { Pending::Clean } else { pending }
             })
@@ -264,8 +306,13 @@ async fn monitor_with(provider: Arc<FolderProvider>, #[cfg(windows)] watcher: Ar
             let affected = dirty.iter().enumerate().filter_map(|(index, pending)| {
                 (!matches!(pending, Pending::Clean)).then_some(index)
             }).collect::<Vec<_>>();
+            let drive = affected.iter().any(|&index| signals.drives[index].is_some());
+            let started = tokio::time::Instant::now();
             if let Err(error) = provider.rebuild_roots(Some(dirty), false, true).await {
                 warn!(%error, "Could not reconcile changed folders");
+            }
+            if drive {
+                rested = tokio::time::Instant::now() + (started.elapsed() * REST).min(LONGEST_REST);
             }
             if provider.pause_epoch.load(Ordering::Acquire) != epoch {
                 for index in affected {

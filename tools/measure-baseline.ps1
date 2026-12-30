@@ -174,7 +174,7 @@ try {
         if ('desktop' -in $Parts) {
             $binary = Join-Path $stage 'velocity-acceptance.exe'
             Copy-Item -LiteralPath $acceptance -Destination $binary
-            $config = @('[search]', ('roots = ' + (ConvertTo-Json -InputObject @($fixture) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
+            $config = @('[search]', 'only_roots = true', ('roots = ' + (ConvertTo-Json -InputObject @($fixture) -Compress)), '[hotkey]', 'key = "Ctrl+Shift+F9"')
             if ($SoftwareRenderer) { $config += @('[ui]', 'software_renderer = true') }
             [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config)
             # The question of a first start would cover the window.

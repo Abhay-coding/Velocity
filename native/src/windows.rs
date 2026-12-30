@@ -122,6 +122,12 @@ pub(crate) fn watch(
     watch_with_buffer(root, stop, &mut [0u32; 8192], signal)
 }
 
+/// Follow a whole drive. Something changes there all the time, so this has room for more
+/// notices and ignores new attributes and permissions, which the next full scan reads.
+pub(crate) fn watch_drive(root: &Path, stop: &AtomicBool, signal: &mut dyn FnMut(Notice)) -> io::Result<()> {
+    watch_filtered(root, stop, &mut vec![0u32; 65_536], FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME, signal)
+}
+
 /// Report files whose contents changed. This needs its own watch, because the
 /// other one cannot tell a write from a change of permissions.
 pub(crate) fn watch_contents(

@@ -162,11 +162,12 @@ impl<C: Fn() -> bool + Sync> Walk<'_, C> {
         let parent = Arc::<Path>::from(folder.path);
         let key = folder::normalized_parent_key(&parent);
         let mut below = Vec::new();
+        let on_the_way = self.exclusions.rules().leads_to_kept(&parent);
         for child in children {
             if (self.cancelled)() {
                 return Vec::new();
             }
-            if let Err((path, reason)) = self.child(child, &parent, &key, part, &mut below) {
+            if let Err((path, reason)) = self.child(child, &parent, &key, on_the_way, part, &mut below) {
                 part.skips.add(&path, &reason);
             }
         }
@@ -179,6 +180,7 @@ impl<C: Fn() -> bool + Sync> Walk<'_, C> {
         child: io::Result<fs::DirEntry>,
         parent: &Arc<Path>,
         key: &Arc<str>,
+        on_the_way: bool,
         part: &mut Part,
         below: &mut Vec<Folder>,
     ) -> Result<(), (PathBuf, String)> {
@@ -187,7 +189,12 @@ impl<C: Fn() -> bool + Sync> Walk<'_, C> {
         // Windows already returned these with the listing, so this reads nothing from the disk.
         let metadata = child.metadata();
         let directory = kind.is_dir();
-        if self.exclusions.matches_child(&child.file_name(), directory, || child.path()) {
+        let excluded = if on_the_way {
+            self.exclusions.matches(&child.path(), directory)
+        } else {
+            self.exclusions.matches_child(&child.file_name(), directory, || child.path())
+        };
+        if excluded {
             return Err((child.path(), "excluded".into()));
         }
         // Windows reports junctions as symlinks. Other folders can lead out of the scope as well.
@@ -222,6 +229,17 @@ fn reuse_entry(previous: &[Arc<Entry>], fresh: Arc<Entry>, metadata: Metadata) -
     fresh
 }
 
+/// The entry of `folder` and of everything below it, or nothing when it cannot be listed.
+pub(crate) fn walk_folder<C: Fn() -> bool + Sync>(
+    entry: Arc<Entry>,
+    exclusions: &Exclusions,
+    pace: Pace,
+    cancelled: &C,
+) -> Vec<Arc<Entry>> {
+    let folder = Folder { path: entry.parent.join(&entry.name), entry: Some(entry) };
+    run(folder, exclusions, pace, &[], cancelled, |_| {}).0
+}
+
 /// Everything below `root` in index order.
 pub(crate) fn walk<C: Fn() -> bool + Sync>(
     root: &Path,
@@ -229,10 +247,21 @@ pub(crate) fn walk<C: Fn() -> bool + Sync>(
     pace: Pace,
     previous: &[Arc<Entry>],
     cancelled: &C,
+    progress: impl FnMut(u64),
+) -> (Vec<Arc<Entry>>, Skips) {
+    run(Folder { path: root.to_owned(), entry: None }, exclusions, pace, previous, cancelled, progress)
+}
+
+fn run<C: Fn() -> bool + Sync>(
+    first: Folder,
+    exclusions: &Exclusions,
+    pace: Pace,
+    previous: &[Arc<Entry>],
+    cancelled: &C,
     mut progress: impl FnMut(u64),
 ) -> (Vec<Arc<Entry>>, Skips) {
     let walk = Walk {
-        queue: Mutex::new(Queue { folders: vec![Folder { path: root.to_owned(), entry: None }], busy: 0 }),
+        queue: Mutex::new(Queue { folders: vec![first], busy: 0 }),
         more: Condvar::new(),
         found: AtomicU64::new(0),
         exclusions,

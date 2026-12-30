@@ -261,6 +261,9 @@ pub(super) struct Visit {
     #[serde(default)]
     pub marks: Marks,
     pub scroll: f32,
+    /// Results of the search box. The visit before it is where the search began.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub searching: bool,
 }
 
 impl Visit {
@@ -273,6 +276,7 @@ impl Visit {
             selected: None,
             marks: Marks::default(),
             scroll: 0.,
+            searching: false,
         }
     }
 }
@@ -448,6 +452,7 @@ impl Pane {
             selected: visit.selected.clone(),
             marks: Marks::default(),
             scroll: visit.scroll,
+            searching: visit.searching,
         });
         PaneSnapshot {
             history: history.collect(),
@@ -463,7 +468,52 @@ impl Pane {
     pub fn view(&self) -> &Visit {
         &self.history[self.current]
     }
+    /// The place whose contents the search box can look through, if it has any.
+    pub fn searchable_place(&self) -> Option<&Location> {
+        let origin = if self.view().searching { self.current.checked_sub(1)? } else { self.current };
+        Some(&self.history[origin].location)
+            .filter(|place| matches!(place, Location::Folder { .. } | Location::Archive { .. } | Location::Phone { .. }))
+    }
+
+    /// Shows what matches `text`. Typing on changes the same visit, so that Back leaves the search.
+    pub fn search(&mut self, text: String, everywhere: bool) -> bool {
+        if text.trim().is_empty() {
+            return self.leave_search();
+        }
+        let place = self.searchable_place().filter(|_| !everywhere).cloned();
+        let mut next = Visit::new(place.unwrap_or(Location::Indexed));
+        next.recursive = next.location != Location::Indexed;
+        next.query = text;
+        let view = self.view();
+        if (&view.location, &view.query, view.recursive) == (&next.location, &next.query, next.recursive) {
+            return false;
+        }
+        let replaces = view.searching || view.location == Location::Indexed;
+        next.searching = view.searching || !replaces;
+        if replaces {
+            self.history.truncate(self.current);
+            self.history.push(next);
+        } else {
+            self.layout.category = Category::All;
+            self.push(next);
+        }
+        true
+    }
+
+    /// Goes back to where the search began.
+    pub fn leave_search(&mut self) -> bool {
+        if self.view().searching && self.current > 0 {
+            self.history.truncate(self.current);
+            self.current -= 1;
+            return true;
+        }
+        self.view().location == Location::Indexed && !std::mem::take(&mut self.history[self.current].query).is_empty()
+    }
+
     pub fn clear_filter(&mut self) -> bool {
+        if self.view().searching {
+            return self.leave_search();
+        }
         let view = self.view();
         if view.query.is_empty() && !view.recursive && view.limits == Default::default() {
             return false;
@@ -491,6 +541,12 @@ impl Pane {
         next.query = query;
         next.recursive = recursive;
         next.limits = view.limits.clone();
+        if view.searching {
+            next.searching = true;
+            self.history.truncate(self.current);
+            self.history.push(next);
+            return true;
+        }
         self.push(next);
         true
     }
@@ -1606,6 +1662,8 @@ impl Workspace {
                 pane.problem = match error.kind() {
                     io::ErrorKind::NotFound => "Folder is unavailable".into(),
                     io::ErrorKind::PermissionDenied => "Access to this folder was denied".into(),
+                    // The search says what is wrong with the text.
+                    io::ErrorKind::InvalidInput if pane.view().location == Location::Indexed => error.to_string(),
                     _ => format!("Could not load this location · {error}"),
                 };
             }
@@ -1617,6 +1675,35 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_begins_and_ends_in_its_folder() {
+        let mut workspace = Workspace::default();
+        workspace.new_tab(TabSnapshot::at(Location::folder(PathBuf::from(r"C:\One"))));
+        let pane = workspace.active_mut().unwrap().active_mut();
+        assert!(!pane.search("  ".into(), false));
+        assert!(pane.search("a".into(), false) && pane.search("ab ".into(), false));
+        assert!(!pane.search("ab ".into(), false), "The same text needs no new list");
+        assert_eq!((pane.view().query.as_str(), pane.view().recursive, pane.history.len()), ("ab ", true, 2));
+        assert!(pane.search("ab".into(), true));
+        assert_eq!((&pane.view().location, pane.history.len()), (&Location::Indexed, 2));
+        // The folder is still known when the search comes back to it.
+        assert!(pane.search("ab".into(), false));
+        assert_eq!(pane.view().location.path(), Some(Path::new(r"C:\One")));
+        let saved: Snapshot = toml::from_str(&toml::to_string(&workspace.snapshot()).unwrap()).unwrap();
+        assert!(super::super::sessions::valid(&saved));
+        let pane = workspace.active_mut().unwrap().active_mut();
+        assert!(pane.search(String::new(), false));
+        assert_eq!((pane.view().query.as_str(), pane.view().searching, pane.history.len()), ("", false, 1));
+
+        // Pages without files of their own search the whole PC.
+        workspace.new_tab(TabSnapshot::at(Location::Computer));
+        let pane = workspace.active_mut().unwrap().active_mut();
+        assert!(pane.searchable_place().is_none() && pane.search("x".into(), false));
+        assert_eq!(pane.view().location, Location::Indexed);
+        assert!(pane.clear_filter());
+        assert_eq!(pane.view().location, Location::Computer);
+    }
 
     #[test]
     fn docking_keeps_panes_hidden_by_a_smaller_layout() {

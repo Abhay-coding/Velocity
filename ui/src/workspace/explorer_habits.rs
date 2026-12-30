@@ -2270,3 +2270,153 @@ fn every_screen_works_as_it_looks() {
     rest(400);
     picture(&desk, "44-contrast");
 }
+
+#[test]
+fn the_box_above_the_files_searches_in_place() {
+    if alone("the_box_above_the_files_searches_in_place") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let pc = root.path().join("pc");
+    let from = pc.join("from");
+    for folder in ["from/deep", "from/skipped", "other"] {
+        fs::create_dir_all(pc.join(folder)).unwrap();
+    }
+    for file in ["from/plain.txt", "from/report one.txt", "from/deep/report two.txt", "from/skipped/report four.txt", "other/report three.txt"] {
+        fs::write(pc.join(file), "made up").unwrap();
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let tasks = Arc::default();
+    slint::platform::set_platform(Box::new(Headless { window: window.clone(), started: Instant::now(), tasks: Arc::clone(&tasks) })).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let native = Arc::new(velocity_native::FolderProvider::new(vec![pc.clone()], &["**/skipped/**".into()]).unwrap());
+    runtime.block_on(velocity_core::IndexProvider::initialize(&*native)).unwrap();
+    let start = Instant::now();
+    while native.status().scanning || !native.status().searchable {
+        assert!(start.elapsed() < Duration::from_secs(10), "The fixture was not indexed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ui = WorkspaceWindow::new().unwrap();
+    let browser = Browser::new(&ui, runtime.handle().clone(), native.clone(), None, Commands::new(None), (false, 4));
+    browser.wire_commands(&ui);
+    window.set_size(PhysicalSize::new(1200, 760));
+    let places = Rc::new(std::cell::RefCell::new([(0f32, 0f32); 4]));
+    let kept = Rc::clone(&places);
+    ui.global::<crate::WindowFrame>().on_placed(move |part, _, _, width, height| kept.borrow_mut()[part as usize] = (width, height));
+    ui.show().unwrap();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.global::<crate::WindowFrame>().set_custom(true);
+    assert!(browser.open_tab(&ui, from.clone(), true));
+    ui.invoke_begin_browsing();
+    let desk = Desk { ui, window, tasks };
+    desk.open(&from);
+    let shows = |what: &str, wanted: &[&str]| {
+        desk.until(what, |ui| {
+            let mut names = desk.names();
+            names.sort();
+            !ui.get_first().loading && names == wanted
+        });
+    };
+    let folder = ["deep", "plain.txt", "report one.txt", "skipped"];
+    let here = ["report four.txt", "report one.txt", "report two.txt"];
+    let everywhere = ["report one.txt", "report three.txt", "report two.txt"];
+    let write = |text: &str| text.chars().for_each(|letter| desk.press(&[], letter));
+    shows("the folder", &folder);
+
+    // The folder is searched, also where the index does not look, and the keyboard stays in the box.
+    desk.press(&[Key::Control], "e");
+    write("repo");
+    shows("the first letters", &here);
+    write("rt");
+    desk.until("the whole word", |ui| ui.get_first().query == "report" && !ui.get_first().loading);
+    let pane = desk.ui.get_first();
+    assert!(pane.searching && !pane.indexed && pane.place == "from");
+    assert_eq!(pane.rows.iter().filter(|row| row.marked).count(), 0);
+    picture(&desk, "search-1-here");
+
+    let tap = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        desk.window.dispatch_event(WindowEvent::PointerMoved { position });
+        desk.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        desk.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        desk.turn();
+    };
+    tap(371., 153.);
+    shows("the whole PC", &everywhere);
+    tap(290., 153.);
+    shows("the folder again", &here);
+    tap(371., 153.);
+    shows("the whole PC again", &everywhere);
+    desk.press(&[Key::Control], "e");
+    desk.press(&[], Key::End);
+    assert!(desk.ui.get_first().indexed && desk.ui.get_first().place == "from");
+    picture(&desk, "search-2-everywhere");
+    // More letters stay with the wider search.
+    write(" th");
+    shows("a longer text", &["report three.txt"]);
+
+    // One key brings the folder back and empties the box.
+    desk.press(&[], Key::Escape);
+    shows("the folder after Escape", &folder);
+    assert!(!desk.ui.get_first().searching);
+    desk.press(&[Key::Control], "e");
+    write("two");
+    shows("a new text", &["report two.txt"]);
+    desk.press(&[], Key::Return);
+    desk.turn();
+    assert_eq!(desk.ui.get_first().selected, 0);
+    desk.press(&[], Key::Escape);
+    shows("the folder after Escape in the list", &folder);
+    desk.press(&[Key::Control], "e");
+    write("two");
+    shows("the text again", &["report two.txt"]);
+    desk.press(&[], Key::Backspace);
+    desk.press(&[], Key::Backspace);
+    desk.press(&[], Key::Backspace);
+    shows("the folder after the text was removed", &folder);
+
+    // Nothing to find yet is not the same as nothing there.
+    browser.add_tab(&desk.ui, super::TabSnapshot::at(super::Location::Computer));
+    desk.until("This PC", |ui| !ui.get_first().loading && ui.get_first().computer);
+    browser.index_published(&desk.ui, 1, true, false);
+    desk.ui.set_index_scanning(true);
+    desk.press(&[Key::Control], "e");
+    write("report");
+    desk.until("the first scan", |ui| ui.get_first().indexed && !ui.get_first().loading);
+    assert!(desk.names().is_empty() && desk.ui.get_first().problem.is_empty() && desk.ui.get_first().place.is_empty());
+    picture(&desk, "search-3-indexing");
+    browser.index_published(&desk.ui, 2, false, true);
+    desk.ui.set_index_scanning(false);
+    shows("results after the first scan", &everywhere);
+
+    // A split view, a small window and light colors keep the box and its choices in reach. The cross ends the search.
+    desk.open(&from);
+    desk.ui.invoke_select_arrangement(2);
+    desk.press(&[Key::Control], "e");
+    write("report");
+    shows("a search beside another pane", &here);
+    desk.ui.set_dark(false);
+    desk.turn();
+    picture(&desk, "search-4-light-split");
+    desk.window.set_size(PhysicalSize::new(800, 760));
+    desk.turn();
+    picture(&desk, "search-5-narrow");
+    desk.ui.invoke_select_arrangement(0);
+    desk.window.set_size(PhysicalSize::new(1200, 760));
+    desk.ui.set_dark(true);
+    desk.turn();
+    desk.turn();
+    tap(1169., 63.);
+    shows("the folder after the cross", &folder);
+
+    // On the search page the strip above moves the window. Beside the tabs it must be gone, or they get no clicks.
+    desk.ui.invoke_focus_search();
+    desk.turn();
+    desk.turn();
+    assert!(places.borrow()[0].1 > 0.);
+    desk.ui.invoke_begin_browsing();
+    desk.turn();
+    desk.turn();
+    assert_eq!(places.borrow()[0].1, 0.);
+    assert!(places.borrow()[1].0 > 0.);
+}

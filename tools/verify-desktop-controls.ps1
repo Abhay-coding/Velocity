@@ -104,7 +104,7 @@ try {
         $null = New-Item -ItemType Directory -Path $excluded
         [IO.File]::WriteAllText((Join-Path $excluded 'excluded-empty-proof.txt'), 'Excluded fixture')
         $roots = ConvertTo-Json -InputObject @($healthy, (Join-Path $stage 'missing'), $excluded) -Compress
-        $config = @('[search]', "roots = $roots", '[excludes]', 'patterns = ["**/phase-three-excluded/**"]')
+        $config = @('[search]', 'only_roots = true', "roots = $roots", '[excludes]', 'patterns = ["**/phase-three-excluded/**"]')
         if ($Integrations) { $config += @('[ui]', 'preview_enabled = false') }
         if (!$DefaultHotkey) { $config += @('[hotkey]', 'key = "Ctrl+Shift+F9"') }
         [IO.File]::WriteAllLines((Join-Path $stage 'config.toml'), [string[]]$config, [Text.UTF8Encoding]::new($false))

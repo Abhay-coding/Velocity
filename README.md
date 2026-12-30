@@ -37,7 +37,7 @@
 ## Get started
 
 1. **[Download Velocity](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe)** and put it in a folder of its own. Settings are saved beside it.
-2. **Open it and choose a folder** or a drive to search. The list of file names is built on your PC.
+2. **Open it.** Velocity lists the file names on the built-in drives by itself. You don't choose a folder, and the list stays on your PC.
 3. **Type.** Then press <kbd>↓</kbd> to select, <kbd>Space</kbd> to look and <kbd>Enter</kbd> to open.
 
 From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app. After you quit it, press the <kbd>Windows</kbd> key and type `Velocity` to open it again.

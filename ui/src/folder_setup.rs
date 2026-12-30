@@ -8,6 +8,7 @@ use std::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
 use velocity_core::{VelocityError, VelocityResult};
+use velocity_native::AutomaticScope;
 use windows::{
     core::{w, HRESULT},
     Win32::{
@@ -34,6 +35,11 @@ pub struct FolderSettings {
     pub low_impact: Option<bool>,
 }
 
+pub struct Plan {
+    pub roots: Vec<PathBuf>,
+    pub scope: AutomaticScope,
+}
+
 impl FolderSettings {
     pub fn roots(&self, configured: &[PathBuf]) -> Vec<PathBuf> {
         let mut roots = if configured.is_empty() {
@@ -46,6 +52,28 @@ impl FolderSettings {
         roots.sort();
         roots.dedup();
         roots
+    }
+
+    /// Everything that is searched: the drives of this PC, the folders the user added, and what is left out.
+    pub fn plan(&self, configured: &[PathBuf], drives: &[PathBuf]) -> Plan {
+        let inside = |folder: &Path, drives: &[PathBuf]| drives.iter().any(|drive| folder != drive && folder.starts_with(drive));
+        let chosen = self.roots(configured);
+        let automatic: Vec<_> = drives.iter().filter(|drive| !self.removed.contains(drive)).cloned().collect();
+        let (kept, others): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|folder| inside(folder, &automatic));
+        let mut roots = automatic.clone();
+        roots.extend(others.into_iter().filter(|folder| !automatic.contains(folder)));
+        let left_out = self.removed.iter().filter(|folder| inside(folder, &automatic)).cloned().collect();
+        Plan { roots, scope: AutomaticScope { drives: automatic, kept, left_out } }
+    }
+
+    /// What the user left out of the drives, for the list in the window.
+    pub fn left_out(&self, drives: &[PathBuf]) -> Vec<PathBuf> {
+        self.removed.iter().filter(|folder| drives.iter().any(|drive| folder.starts_with(drive))).cloned().collect()
+    }
+
+    /// Searches a folder again that was left out.
+    pub fn restore(&mut self, folder: &Path) {
+        self.removed.retain(|path| path != folder);
     }
 
     pub fn edit(&mut self, folder: PathBuf, add: bool) {
@@ -83,6 +111,31 @@ mod tests {
         let persisted: FolderSettings =
             toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
         assert_eq!(persisted.roots(&[configured]), [added]);
+    }
+
+    #[test]
+    fn drives_are_searched_without_a_choice_and_the_user_can_leave_folders_out() {
+        let drives = [PathBuf::from(r"C:\"), PathBuf::from(r"D:\")];
+        let mut settings = FolderSettings::default();
+        assert_eq!(settings.plan(&[], &drives).roots, drives);
+        assert!(settings.plan(&[], &[]).roots.is_empty());
+
+        // Choices from before stay choices.
+        settings.edit(r"C:\Tools\.notes".into(), true);
+        settings.edit(r"\\server\share".into(), true);
+        settings.edit(r"D:\Old".into(), false);
+        let plan = settings.plan(&[], &drives);
+        assert_eq!(plan.roots, [drives[0].clone(), drives[1].clone(), r"\\server\share".into()]);
+        assert_eq!(plan.scope.kept, [PathBuf::from(r"C:\Tools\.notes")]);
+        assert_eq!(plan.scope.left_out, [PathBuf::from(r"D:\Old")]);
+
+        settings.edit(drives[1].clone(), false);
+        let plan = settings.plan(&[], &drives);
+        assert_eq!(plan.scope.drives, [drives[0].clone()]);
+        assert!(!plan.roots.contains(&drives[1]) && plan.scope.left_out.is_empty());
+        assert_eq!(settings.left_out(&drives).len(), 2);
+        settings.restore(&drives[1]);
+        assert_eq!(settings.plan(&[], &drives).scope.drives, drives);
     }
 }
 
@@ -161,6 +214,10 @@ pub fn save(path: &Path, settings: &impl Serialize) -> VelocityResult<()> {
 
 pub fn choose(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {
     choose_titled(window, w!("Choose a folder to search"))
+}
+
+pub fn choose_left_out(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {
+    choose_titled(window, w!("Choose a folder to leave out of the search"))
 }
 
 pub(crate) fn choose_titled(

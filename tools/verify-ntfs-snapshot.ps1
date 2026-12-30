@@ -73,7 +73,7 @@ function Test-DesktopJournal([string]$Root, [string]$Stage) {
     $null = [IO.Directory]::CreateDirectory($before)
     [IO.File]::WriteAllText((Join-Path $before 'desktop-journal-old.txt'), 'Synthetic desktop fixture')
     Copy-Item -LiteralPath target/debug/velocity-ui.exe -Destination $Stage
-    @('[search]', "roots = ['$Root']", 'ntfs_snapshots = true') |
+    @('[search]', 'only_roots = true', "roots = ['$Root']", 'ntfs_snapshots = true') |
         Set-Content -LiteralPath (Join-Path $Stage 'config.toml') -Encoding Ascii
     $previousFixture = $env:VELOCITY_NTFS_DESKTOP_FIXTURE
     $previousRenderer = $env:SLINT_BACKEND

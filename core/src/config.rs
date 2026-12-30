@@ -24,6 +24,8 @@ pub struct Config {
 pub struct SearchConfig {
     pub backend: SearchBackend,
     pub roots: Vec<PathBuf>,
+    /// Search the chosen folders and nothing else. Otherwise every built-in drive is searched as well.
+    pub only_roots: bool,
     pub ntfs_snapshots: bool,
 }
 

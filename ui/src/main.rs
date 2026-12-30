@@ -454,6 +454,11 @@ fn grouped(digits: &str) -> String {
     text
 }
 
+/// What the window asks for besides the rows of its folder list.
+const ADD_FOLDER: i32 = -1;
+const LEAVE_OUT: i32 = -2;
+const SEARCH_DRIVES: i32 = -3;
+
 fn coverage_text(status: &NativeStatus) -> String {
     if status.roots.is_empty() {
         return String::new();
@@ -672,20 +677,23 @@ fn main() -> VelocityResult<()> {
             let settings = (!temporary).then(|| folder_setup::settings_path("search-folder.toml")).transpose()?;
             let saved = settings.as_deref().map(folder_setup::load).transpose().unwrap_or_else(|err| {
                 tracing::warn!(%err, "Could not load the saved search folders");
-                setup_message = "The saved folders could not be read. Add the folders you want to search.".into();
+                setup_message = "The list of folders to leave out could not be read. Every folder is searched.".into();
                 Default::default()
             }).unwrap_or_default();
-            let effective = saved.roots(&roots);
+            // A test may only look at its own files.
+            let automatic = !temporary && !config.search.only_roots && !cfg!(feature = "desktop-acceptance");
+            let drives = if automatic { workspace::devices::built_in_drives() } else { Vec::new() };
+            let plan = saved.plan(&roots, &drives);
             let low_impact = saved.low_impact.unwrap_or(config.indexing.low_impact);
-            folder_settings = Some((settings, roots, saved));
+            folder_settings = Some((settings, roots, drives, saved));
             let native = FolderProvider::new(
-                effective,
+                plan.roots,
                 if config.excludes.enabled {
                     &config.excludes.patterns
                 } else {
                     &[]
                 },
-            )?.with_low_impact(low_impact);
+            )?.with_automatic_scope(&plan.scope).with_low_impact(low_impact);
             let native = match std::env::var_os("LOCALAPPDATA").filter(|_| !temporary) {
                 Some(local) => native.with_saved_lists(PathBuf::from(local).join("Velocity").join("folders")),
                 None => native,
@@ -920,12 +928,16 @@ fn main() -> VelocityResult<()> {
             });
         });
     }
-    if let (Some(native), Some((settings, configured, saved))) = (native.as_ref(), folder_settings) {
+    let mut left_out: Option<Box<dyn Fn() -> Vec<PathBuf>>> = None;
+    if let (Some(native), Some((settings, configured, drives, saved))) = (native.as_ref(), folder_settings) {
         let weak = ui.as_weak();
         let native = native.clone();
         let monitor = monitor.clone();
         let handle = runtime.handle().clone();
         let saved = Rc::new(RefCell::new(saved));
+        ui.set_searches_drives(!drives.is_empty());
+        let (listed, listed_drives) = (saved.clone(), drives.clone());
+        left_out = Some(Box::new(move || listed.borrow().left_out(&listed_drives)));
         ui.set_low_impact_indexing(native.low_impact());
         let (mode_ui, mode_native, mode_settings, mode_saved) =
             (weak.clone(), native.clone(), settings.clone(), saved.clone());
@@ -956,12 +968,21 @@ fn main() -> VelocityResult<()> {
             );
             let configured = configured.clone();
             let saved = saved.clone();
-            let removed = if index < 0 { None } else {
-                native.status().roots.get(index as usize).map(|root| root.root.clone())
-            };
+            let drives = drives.clone();
+            // The rows below the searched folders are the ones that are left out.
+            let roots = native.status().roots;
+            let removed = usize::try_from(index).ok().and_then(|index| roots.get(index)).map(|root| root.root.clone());
+            let restored = usize::try_from(index).ok().and_then(|index| index.checked_sub(roots.len()))
+                .and_then(|index| saved.borrow().left_out(&drives).into_iter().nth(index));
             slint::Timer::single_shot(Duration::ZERO, move || {
                 let Some(ui) = weak.upgrade() else { return };
-                let outcome = if index < 0 { folder_setup::choose(ui.window()) } else { Ok(removed) };
+                let everything = index == SEARCH_DRIVES;
+                let outcome = match index {
+                    SEARCH_DRIVES => Ok(Some(PathBuf::new())),
+                    LEAVE_OUT => folder_setup::choose_left_out(ui.window()),
+                    ..=-1 => folder_setup::choose(ui.window()),
+                    _ => Ok(removed.or_else(|| restored.clone())),
+                };
                 let selected = match outcome {
                     Ok(selected) => selected,
                     Err(err) => {
@@ -975,15 +996,21 @@ fn main() -> VelocityResult<()> {
                     return;
                 };
                 let mut next = saved.borrow().clone();
-                next.edit(folder, index < 0);
-                let roots = next.roots(&configured);
+                if everything {
+                    drives.iter().for_each(|drive| next.restore(drive));
+                } else if let Some(folder) = restored {
+                    next.restore(&folder);
+                } else {
+                    next.edit(folder, index == ADD_FOLDER);
+                }
+                let plan = next.plan(&configured, &drives);
                 if let Some(previous) = monitor.take() {
                     previous.abort();
                 }
                 // The provider serializes this change with an in-progress index publication.
                 let task = {
                     let native = native.clone();
-                    handle.spawn(async move { native.replace_roots(roots).await })
+                    handle.spawn(async move { native.replace_scope(plan.roots, Some(&plan.scope)).await })
                 };
                 let _ = slint::spawn_local(async move {
                     let result = task.await.map_err(|err| err.to_string()).and_then(|result| result.map_err(|err| err.to_string()));
@@ -1363,7 +1390,7 @@ fn main() -> VelocityResult<()> {
                 let Some(ui) = weak.upgrade() else { return };
                 let status = native.status();
                 if let Some(window) = workspace.upgrade() {
-                    indexed_workspace.index_published(&window, status.revision);
+                    indexed_workspace.index_published(&window, status.revision, status.scanning, status.searchable);
                 }
                 let roots = status.roots.iter().map(|root| {
                     let skipped = root.state == RootState::Skipped;
@@ -1383,8 +1410,14 @@ fn main() -> VelocityResult<()> {
                         skipped,
                         scanning: root.state == RootState::Scanning,
                         needs_retry: matches!(root.state, RootState::AccessDenied | RootState::Unavailable),
+                        left_out: false,
                     }
-                }).collect::<Vec<_>>();
+                }).chain(left_out.iter().flat_map(|left_out| left_out()).map(|folder| FolderItem {
+                    path: folder.to_string_lossy().into_owned().into(),
+                    status: "Left out of the search".into(),
+                    left_out: true,
+                    ..Default::default()
+                })).collect::<Vec<_>>();
                 let rows = ui.get_folder_roots();
                 if rows.iter().map(|row| row.path).eq(roots.iter().map(|row| row.path.clone())) {
                     for (index, (current, next)) in rows.iter().zip(roots).enumerate() {

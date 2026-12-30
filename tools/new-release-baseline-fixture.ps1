@@ -103,6 +103,6 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $fixture 'manifest.json') -Encoding utf8
 $roots = ConvertTo-Json -InputObject @($root, $OfflineRoot) -Compress
-@('[search]', "roots = $roots", '', '[ui]', 'max_results = 100') |
+@('[search]', 'only_roots = true', "roots = $roots", '', '[ui]', 'max_results = 100') |
     Set-Content -LiteralPath (Join-Path $fixture 'config.toml') -Encoding utf8
 Join-Path $fixture 'manifest.json'

@@ -806,3 +806,87 @@ msgstr "Aquí aparecen las copias, los movimientos, las eliminaciones y los arch
 msgctxt "Velocity"
 msgid "File operations"
 msgstr "Operaciones de archivo"
+
+msgctxt "Velocity"
+msgid "Every drive is left out of the search."
+msgstr "Todas las unidades están excluidas de la búsqueda."
+
+msgctxt "Velocity"
+msgid "Folders you left out stay out."
+msgstr "Las carpetas excluidas siguen excluidas."
+
+msgctxt "Velocity"
+msgid "Search this PC"
+msgstr "Buscar en este equipo"
+
+msgctxt "Velocity"
+msgid "What Velocity searches"
+msgstr "Dónde busca Velocity"
+
+msgctxt "Velocity"
+msgid "Leave out a folder"
+msgstr "Excluir una carpeta"
+
+msgctxt "Velocity"
+msgid "For USB and network folders, or a folder that is left out"
+msgstr "Para carpetas USB y de red, o una carpeta excluida"
+
+msgctxt "Velocity"
+msgid "Search again"
+msgstr "Volver a buscar aquí"
+
+msgctxt "Velocity"
+msgid "Leave out"
+msgstr "Excluir"
+
+msgctxt "Velocity"
+msgid "Where to search"
+msgstr "Dónde buscar"
+
+msgctxt "Velocity"
+msgid "Everywhere"
+msgstr "Todo el equipo"
+
+msgctxt "Velocity"
+msgid "Still indexing. More results will appear."
+msgstr "Indexando todavía. Aparecerán más resultados."
+
+msgctxt "Velocity"
+msgid "All drives of this PC"
+msgstr "Todas las unidades de este equipo"
+
+msgctxt "Velocity"
+msgid "“{}” and everything inside it"
+msgstr "“{}” y todo su contenido"
+
+msgctxt "Velocity"
+msgid "Still indexing"
+msgstr "Indexando todavía"
+
+msgctxt "Velocity"
+msgid "Results appear here as soon as they are found"
+msgstr "Los resultados aparecen aquí en cuanto se encuentran"
+
+msgctxt "Velocity"
+msgid "Type a name in the search box above"
+msgstr "Escribe un nombre en el cuadro de búsqueda de arriba"
+
+msgctxt "Velocity"
+msgid "Try fewer letters"
+msgstr "Prueba con menos letras"
+
+msgctxt "Velocity"
+msgid "Try fewer letters, or search Everywhere"
+msgstr "Prueba con menos letras o busca en Todo el equipo"
+
+msgctxt "Velocity"
+msgid "Search {}"
+msgstr "Buscar en {}"
+
+msgctxt "Velocity"
+msgid "Search files"
+msgstr "Buscar archivos"
+
+msgctxt "Velocity"
+msgid "Close search"
+msgstr "Cerrar la búsqueda"

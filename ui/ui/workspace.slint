@@ -33,6 +33,7 @@ export struct WorkspacePane {
     photo-months: [string],
     photo-starts: [int],
     advanced-filter: bool,
+    searching: bool, place: string,
     location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
     indexed: bool, computer: bool, home: bool, bin: bool, archive: ArchiveView, phone: PhoneView, recursive: bool, loading: bool, descending: bool, selected: int,
     rows: [WorkspaceRow],
@@ -238,6 +239,8 @@ component PanePanel inherits Rectangle {
     callback open(int);
     callback change-sort();
     callback submit(string, bool);
+    callback look-in(bool);
+    in property <bool> indexing;
     callback clear();
     callback pick(int, bool, bool);
     callback command(FileCommand);
@@ -376,8 +379,26 @@ component PanePanel inherits Rectangle {
             if position-label != "" && slot == 1 && foldable: Button { text: "Unsplit"; tip: "Back to one pane. Two tabs become two tabs again"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("split"); clicked => { unsplit(); } }
             if position-label != "": Button { text: "Close " + position-label; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("close"); clicked => { TabDesk.pane-action(slot, 0, 3); } }
         }
+        if pane.searching: HorizontalLayout {
+            height: max(42px, 38px * Theme.text-scale);
+            padding-left: 9px; padding-right: 9px; padding-top: 5px; padding-bottom: 5px; spacing: 10px;
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 0;
+                Segments {
+                    name: @tr("Velocity" => "Where to search");
+                    options: pane.place == "" ? [@tr("Velocity" => "Everywhere")] : [@tr("Velocity" => "This folder"), @tr("Velocity" => "Everywhere")];
+                    chosen: pane.place != "" && pane.indexed ? 1 : 0;
+                    choose(index) => { activate(); look-in(pane.place == "" || index == 1); }
+                }
+            }
+            Text {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide; vertical-alignment: center;
+                text: pane.indexed ? (indexing ? @tr("Velocity" => "Still indexing. More results will appear.") : @tr("Velocity" => "All drives of this PC")) : @tr("Velocity" => "“{}” and everything inside it", pane.place);
+                color: indexing && pane.indexed ? Theme.ink : Theme.muted; font-size: 12px * Theme.text-scale; accessible-live-region: polite;
+            }
+        }
         HorizontalLayout {
-            visible: filter-expanded || pane.indexed || pane.query != "" || pane.recursive || pane.advanced-filter || pane.view.category != 0;
+            visible: !pane.searching && (filter-expanded || pane.query != "" || pane.recursive || pane.advanced-filter || pane.view.category != 0);
             height: self.visible ? max(38px, 35px * Theme.text-scale) : 0px;
             padding-left: 9px; padding-right: 9px; padding-top: 5px; padding-bottom: 5px;
             spacing: 5px; vertical-stretch: 0;
@@ -430,7 +451,7 @@ component PanePanel inherits Rectangle {
                 clicked => { activate(); FolderTools.show(); }
             }
         }
-        if (filter-expanded || pane.query != "" || pane.recursive || pane.view.category != 0) &&
+        if !pane.searching && (filter-expanded || pane.query != "" || pane.recursive || pane.view.category != 0) &&
             !photos && pane.location != "" && !pane.indexed && !pane.archive.shown && !pane.phone.shown && !pane.bin && !pane.computer:
             HorizontalLayout {
             padding-left: 12px; padding-right: 9px; padding-bottom: 5px; spacing: 8px;
@@ -491,7 +512,7 @@ component PanePanel inherits Rectangle {
         if pane.phone.shown: PhoneBar { view: pane.phone; slot: slot; }
         if pane.view.mode == 0 && !pane.home: Rectangle {
             height: max(30px, 26px * Theme.text-scale);
-            property <length> corner: position-label == "" && !(filter-expanded || pane.indexed || pane.query != "" || pane.recursive) ? 13px : 0px;
+            property <length> corner: position-label == "" && !(filter-expanded || pane.searching || pane.query != "" || pane.recursive) ? 13px : 0px;
             background: Theme.high-contrast ? Theme.band : Theme.card; border-top-left-radius: self.corner; border-top-right-radius: self.corner;
             HorizontalLayout {
                 padding-left: 38px; padding-right: 18px; spacing: 10px;
@@ -879,11 +900,13 @@ component PanePanel inherits Rectangle {
                     }
                 }
                 Text {
-                    text: pane.query != "" ? "Nothing here matches “" + pane.query + "”" : pane.bin ? "The Recycle Bin is empty" : pane.title != "" ? "Nothing has this tag yet" : pane.advanced-filter || pane.view.category != 0 || photos ? "Nothing here fits this view" : "This folder is empty";
+                    text: pane.indexed && pane.query != "" && indexing ? @tr("Velocity" => "Still indexing") : pane.indexed && pane.query == "" ? @tr("Velocity" => "Search this PC") : pane.query != "" ? "Nothing here matches “" + pane.query + "”" : pane.bin ? "The Recycle Bin is empty" : pane.title != "" ? "Nothing has this tag yet" : pane.advanced-filter || pane.view.category != 0 || photos ? "Nothing here fits this view" : "This folder is empty";
                     color: Theme.ink; font-size: 17px * Theme.text-scale; font-weight: 700; horizontal-alignment: center; overflow: elide;
                 }
                 Text {
-                    text: pane.query != "" ? "Try fewer letters, or clear the filter" :
+                    text: pane.indexed && pane.query != "" && indexing ? @tr("Velocity" => "Results appear here as soon as they are found") : pane.indexed && pane.query == "" ? @tr("Velocity" => "Type a name in the search box above") :
+                        pane.searching ? (pane.indexed || pane.place == "" ? @tr("Velocity" => "Try fewer letters") : @tr("Velocity" => "Try fewer letters, or search Everywhere")) :
+                        pane.query != "" ? "Try fewer letters, or clear the filter" :
                         pane.advanced-filter || pane.view.category != 0 ? "Choose another kind, or clear the filter" : photos ? "Photos shows pictures and videos only" :
                         pane.hidden > 0 ? pane.hidden + (pane.hidden == 1 ? " item is hidden. " : " items are hidden. ") + (BarDesk.hidden-key == "" ? "The View menu can show hidden items" : BarDesk.hidden-key + " shows hidden items") :
                         plain ? "Drop files here to add them" : "";
@@ -939,7 +962,18 @@ export component WorkspaceShell inherits Rectangle {
     out property <length> header-height: detached || browsing ? 0px : title-height + max(60px, 52px * Theme.text-scale);
     // A sheet lies over the window, so less of the upper edge moves it.
     in property <bool> covered;
-    callback search-everywhere();
+    // Shows results in place of the folder. An empty text ends the search.
+    callback search-here(string, bool);
+    in property <bool> index-scanning;
+    property <string> shown-search: current.searching ? current.query : "";
+    property <int> shown-pane: active-pane;
+    // The box follows the tab, but never what is being typed.
+    changed shown-search => { if !typing.running { finder.text = shown-search; } }
+    changed shown-pane => { typing.running = false; finder.text = shown-search; }
+    function find-now() { typing.running = false; search-here(finder.text, current.searching && current.indexed); }
+    function list-first() { if current.selected < 0 && current.rows.length > 0 { select-row(0); } focus-list(); }
+    function end-search() { finder.text = ""; find-now(); focus-list(); }
+    public function focus-finder() { close-menus(); finder.focus(); finder.select-all(); }
     callback open-settings();
     callback shrink();
     out property <length> sidebar-space: compact-mode || (!browsing && window-width < 900px) ? 0px : rail.width + 10px;
@@ -955,7 +989,7 @@ export component WorkspaceShell inherits Rectangle {
     // A tab that went away from under the pointer leaves its hint behind.
     property <bool> dragging-tab: TabDesk.dragging;
     changed dragging-tab => { Hint.text = ""; }
-    changed active-tab => { Hint.text = ""; }
+    changed active-tab => { Hint.text = ""; typing.running = false; finder.text = shown-search; }
     in property <int> active-pane: 0;
     in property <bool> split;
     in property <WorkspacePane> first;
@@ -1038,6 +1072,7 @@ export component WorkspaceShell inherits Rectangle {
             if TourDesk.open { TourDesk.refocus += 1; return; }
             if command-origin == 1 && editing-address { address.focus(); }
             else if command-origin == 2 { focus-filter(); }
+            else if command-origin == 4 { finder.focus(); }
             else { focus-list(); }
         }
     }
@@ -1190,10 +1225,10 @@ export component WorkspaceShell inherits Rectangle {
     property <length> bar-menu-width;
     function bar-run(id: string) { close-menus(); focus-list(); BarDesk.run(id); }
     function close-menus() { tab-menu = false; tab-choices = false; workspace-menu = false; view-menu = false; sort-menu = false; more-menu = false; TabDesk.menu = false; }
-    public function focus-filter() { if active-pane == 3 { quad.focus-filter(); } else if active-pane == 2 { lower.focus-filter(); } else if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
+    public function focus-filter() { if current.searching { focus-finder(); } else if active-pane == 3 { quad.focus-filter(); } else if active-pane == 2 { lower.focus-filter(); } else if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
     public function edit-address() { editing-address = true; address.focus(); address.select-all(); }
     function remember-command-focus() {
-        command-origin = renaming || PlaceDesk.renaming >= 0 ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused || lower.filter-focused || quad.filter-focused) ? 2 : 0;
+        command-origin = renaming || PlaceDesk.renaming >= 0 ? 3 : address.has-focus ? 1 : (left.filter-focused || right.filter-focused || lower.filter-focused || quad.filter-focused) ? 2 : finder.has-focus ? 4 : 0;
     }
     function show-commands(mode: int) { close-menus(); remember-command-focus(); CommandState.show(mode); }
     public function reveal-tab(index: int) {
@@ -1463,7 +1498,7 @@ export component WorkspaceShell inherits Rectangle {
                                     clicked => { enter-crumb(crumbs.length - 2); }
                                 }
                                 Text {
-                                    text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                    text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : @tr("Velocity" => "Everywhere") : crumbs[crumbs.length - 1].name;
                                     color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
                                     horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                                 }
@@ -1485,27 +1520,50 @@ export component WorkspaceShell inherits Rectangle {
                                 }
                             }
                         }
-                        // Everything on the left, only this folder on the right.
-                        UiverseInputSurface {
+                        // The text looks through this folder or the whole PC. The button on the right only filters names in the list.
+                        search-box := UiverseInputSurface {
                             property <bool> small: keyboard.width < 700px * Theme.text-scale;
-                            width: small ? 71px : clamp(keyboard.width * 0.24, 176px * Theme.text-scale, 270px * Theme.text-scale); horizontal-stretch: 0;
-                            HorizontalLayout {
-                                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; padding-right: 2px; spacing: 1px;
-                                Button {
-                                    text: detached ? "Search" : "Search everywhere"; hide-caption: small; align-left: true; fill-width: true; horizontal-stretch: 1; quiet: true; soft: true; text-size: 13px;
-                                    accessible-name: detached ? "Return to Velocity Search" : "Search all indexed files"; tip: detached ? self.accessible-name : "Search every indexed drive";
-                                    glyph: FileIcon.path("search"); art: CommandArt.of("search");
-                                    clicked => { close-menus(); if detached { return-to-search(); } else { search-everywhere(); } }
+                            property <bool> slim: small && !finder.has-focus && finder.text == "";
+                            width: slim ? 71px : small ? min(230px * Theme.text-scale, keyboard.width * 0.46) : clamp(keyboard.width * 0.26, 190px * Theme.text-scale, 320px * Theme.text-scale); horizontal-stretch: 0;
+                            focused: finder.has-focus;
+                            TouchArea { width: parent.width - 36px; mouse-cursor: text; clicked => { focus-finder(); } }
+                            Glyph { x: slim ? 11px : 10px; y: (parent.height - self.height) / 2; commands: FileIcon.path("search"); tint: finder.has-focus ? Theme.accent : Theme.icon; }
+                            Text {
+                                x: 33px; width: max(0px, parent.width - 72px); height: parent.height; visible: !slim && finder.text == "";
+                                text: current.place == "" ? @tr("Velocity" => "Search this PC") : @tr("Velocity" => "Search {}", current.place);
+                                color: Theme.muted; font-size: 13px * Theme.text-scale; overflow: elide; vertical-alignment: center; accessible-role: none;
+                            }
+                            finder := TextInput {
+                                x: 33px; width: max(0px, parent.width - (self.text == "" ? 72px : 98px)); height: parent.height;
+                                color: Theme.ink; font-size: 13px * Theme.text-scale; single-line: true; vertical-alignment: center;
+                                selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                                accessible-role: text-input; accessible-label: @tr("Velocity" => "Search files");
+                                accessible-placeholder-text: current.place == "" ? @tr("Velocity" => "Search this PC") : @tr("Velocity" => "Search {}", current.place);
+                                edited => { close-menus(); if self.text == "" { find-now(); } else { typing.running = false; typed += 1; } }
+                                accepted => { find-now(); list-first(); }
+                                key-pressed(event) => {
+                                    if event.text == Key.Escape { end-search(); return accept; }
+                                    if event.text == Key.DownArrow { find-now(); list-first(); return accept; }
+                                    return reject;
                                 }
-                                VerticalLayout { alignment: center; Rectangle { width: 1px; height: 16px; background: Theme.line; } }
-                                search-button := Button {
-                                    text: "Filter"; accessible-name: "Filter this folder, Control F"; tip: "Filter this folder"; tip-key: BarDesk.filter-key;
-                                    min-width: 32px; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("filter"); art: CommandArt.of("filter"); art-size: 17px;
-                                    clicked => {
-                                        close-menus();
-                                        if active-pane == 3 { quad.toggle-filter(); } else if active-pane == 2 { lower.toggle-filter(); } else if active-pane == 1 { right.toggle-filter(); }
-                                        else { left.toggle-filter(); }
-                                    }
+                            }
+                            typing := Timer { interval: 160ms; running: false; triggered => { find-now(); } }
+                            property <int> typed;
+                            changed typed => { typing.running = true; }
+                            if finder.text != "": Button {
+                                x: parent.width - (current.searching ? 31px : 65px); y: (parent.height - self.height) / 2; width: 26px; height: 26px;
+                                text: @tr("Velocity" => "Close search"); tip-key: "Esc"; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("close");
+                                clicked => { end-search(); }
+                            }
+                            Rectangle { visible: !current.searching; x: parent.width - 36px; y: (parent.height - 16px) / 2; width: 1px; height: 16px; background: Theme.line; }
+                            search-button := Button {
+                                x: parent.width - 34px; y: 1px; width: 32px; height: parent.height - 2px;
+                                text: "Filter"; accessible-name: "Filter this folder, Control F"; tip: "Filter this folder"; tip-key: BarDesk.filter-key;
+                                visible: !current.searching; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("filter"); art: CommandArt.of("filter"); art-size: 17px;
+                                clicked => {
+                                    close-menus();
+                                    if active-pane == 3 { quad.toggle-filter(); } else if active-pane == 2 { lower.toggle-filter(); } else if active-pane == 1 { right.toggle-filter(); }
+                                    else { left.toggle-filter(); }
                                 }
                             }
                         }
@@ -1645,6 +1703,8 @@ export component WorkspaceShell inherits Rectangle {
                     open(index) => { activate-pane(0); open-row(index); }
                     submit(text, recursive) => { activate-pane(0); apply-filter(text, recursive); }
                     clear => { activate-pane(0); clear-filter(); }
+                    look-in(everywhere) => { activate-pane(0); search-here(current.query, everywhere); focus-list(); }
+                    indexing: root.index-scanning;
                     change-sort => { activate-pane(0); change-sort(); }
                     pick(index, toggle, range) => { activate-pane(0); pick-row(index, toggle, range); }
                     command(kind) => { activate-pane(0); file-command(kind); }
@@ -1672,6 +1732,8 @@ export component WorkspaceShell inherits Rectangle {
                     open(index) => { activate-pane(1); open-row(index); }
                     submit(text, recursive) => { activate-pane(1); apply-filter(text, recursive); }
                     clear => { activate-pane(1); clear-filter(); }
+                    look-in(everywhere) => { activate-pane(1); search-here(current.query, everywhere); focus-list(); }
+                    indexing: root.index-scanning;
                     change-sort => { activate-pane(1); change-sort(); }
                     pick(index, toggle, range) => { activate-pane(1); pick-row(index, toggle, range); }
                     command(kind) => { activate-pane(1); file-command(kind); }
@@ -1701,6 +1763,8 @@ export component WorkspaceShell inherits Rectangle {
                     open(index) => { activate-pane(2); open-row(index); }
                     submit(text, recursive) => { activate-pane(2); apply-filter(text, recursive); }
                     clear => { activate-pane(2); clear-filter(); }
+                    look-in(everywhere) => { activate-pane(2); search-here(current.query, everywhere); focus-list(); }
+                    indexing: root.index-scanning;
                     change-sort => { activate-pane(2); change-sort(); }
                     pick(index, toggle, range) => { activate-pane(2); pick-row(index, toggle, range); }
                     command(kind) => { activate-pane(2); file-command(kind); }
@@ -1728,6 +1792,8 @@ export component WorkspaceShell inherits Rectangle {
                     open(index) => { activate-pane(3); open-row(index); }
                     submit(text, recursive) => { activate-pane(3); apply-filter(text, recursive); }
                     clear => { activate-pane(3); clear-filter(); }
+                    look-in(everywhere) => { activate-pane(3); search-here(current.query, everywhere); focus-list(); }
+                    indexing: root.index-scanning;
                     change-sort => { activate-pane(3); change-sort(); }
                     pick(index, toggle, range) => { activate-pane(3); pick-row(index, toggle, range); }
                     command(kind) => { activate-pane(3); file-command(kind); }

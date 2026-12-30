@@ -126,7 +126,7 @@ $fixture = [IO.Directory]::CreateDirectory((Join-Path $stage 'fixture')).FullNam
 [IO.File]::WriteAllText((Join-Path $fixture 'pilot-search-result.txt'), 'Velocity installer and update fixture')
 $scope = ConvertTo-Json -InputObject @($fixture) -Compress
 $config = Join-Path $settings 'config.toml'
-[IO.File]::WriteAllLines($config, [string[]]@('[search]', "roots = $scope"))
+[IO.File]::WriteAllLines($config, [string[]]@('[search]', 'only_roots = true', "roots = $scope"))
 [IO.File]::WriteAllText((Join-Path $settings 'shortcut.toml'), 'key = "Ctrl+Shift+F9"')
 $before = (Get-FileHash -LiteralPath $config).Hash
 $shortcut = (Get-FileHash -LiteralPath (Join-Path $settings 'shortcut.toml')).Hash

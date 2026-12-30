@@ -45,7 +45,7 @@ try {
             [IO.File]::Create((Join-Path $root 'report-needle.txt')).Dispose()
         }
         Copy-Item -LiteralPath target/release/velocity-ui.exe -Destination $fixture
-        $config = @('[search]', ('roots = [' + (ConvertTo-Json -InputObject $root -Compress) + ']'),
+        $config = @('[search]', 'only_roots = true', ('roots = [' + (ConvertTo-Json -InputObject $root -Compress) + ']'),
             '[excludes]', 'patterns = ["**/System Volume Information/**", "**/$RECYCLE.BIN/**"]')
         [IO.File]::WriteAllLines((Join-Path $fixture 'config.toml'), $config, [Text.UTF8Encoding]::new($false))
 

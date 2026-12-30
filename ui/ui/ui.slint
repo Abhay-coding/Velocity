@@ -372,6 +372,7 @@ struct FolderItem {
     skipped: bool,
     scanning: bool,
     needs-retry: bool,
+    left-out: bool,
 }
 
 struct CalendarDay {
@@ -466,7 +467,7 @@ export component SearchBar inherits VelocityWindow {
     shell := WorkspaceShell {
         x: 0px; y: 0px; width: root.width; height: root.height;
         covered: root.covered;
-        search-everywhere => { focus-search(); }
+        index-scanning: root.index-scanning;
         open-settings => { SettingsDesk.show(); }
         shrink => { toggle-compact(); }
         context-requested(index, mx, my) => {
@@ -591,6 +592,7 @@ export component SearchBar inherits VelocityWindow {
     callback show-other <=> shell.show-other;
     callback apply-filter <=> shell.apply-filter;
     callback clear-filter <=> shell.clear-filter;
+    callback search-here <=> shell.search-here;
     callback save-workspace <=> shell.save-workspace;
     callback load-workspace <=> shell.load-workspace;
     callback refresh-workspaces <=> shell.refresh-workspaces;
@@ -626,6 +628,7 @@ export component SearchBar inherits VelocityWindow {
     public function close-address() { shell.close-address(); }
     public function edit-address() { shell.edit-address(); }
     public function focus-filter() { shell.focus-filter(); }
+    public function focus-finder() { shell.focus-finder(); }
     public function toggle-places() { shell.toggle-places(); }
     public function resize-places(size: float) { shell.resize-places(size); }
     out property <length> places-visible-width <=> shell.places-visible-width;
@@ -775,6 +778,9 @@ export component SearchBar inherits VelocityWindow {
     in property <string> event-coverage;
     in property <bool> native-backend;
     in property <bool> needs-folder;
+    // The drives of this PC are searched without being chosen.
+    in property <bool> searches-drives;
+    function start-searching() { if !choosing-folder { change-folder(searches-drives ? -3 : -1); } }
     in property <string> empty-scope;
     in property <int> empty-retry-root: -1;
     in property <bool> empty-skipped-root;
@@ -1137,8 +1143,9 @@ export component SearchBar inherits VelocityWindow {
             x: 17px; width: parent.width - 170px; height: parent.height; text: "Velocity"; color: WindowFrame.active ? Theme.ink : Theme.muted;
             font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; accessible-role: none;
         }
-        DragArea { x: 0px; y: 0px; width: max(0px, parent.width - WindowFrame.buttons-width); height: root.covered ? 10px : parent.height; live: !root.browsing; }
     }
+    // Always there, also beside the tabs. If it went away with the strip, Windows would go on moving the window from its place.
+    DragArea { x: root.sidebar-space; y: 0px; width: max(0px, root.width - self.x - WindowFrame.buttons-width); height: root.covered ? min(10px, shell.title-height) : shell.title-height; live: shell.title-height > 0px; }
     HorizontalLayout {
         visible: !root.detached && !root.browsing;
         x: root.sidebar-space; y: shell.title-height; width: root.width - self.x; height: max(0px, root.header-height - self.y);
@@ -1211,7 +1218,7 @@ export component SearchBar inherits VelocityWindow {
                     }
                     if event.text == Key.Return {
                         if needs-folder && !latest-pdf {
-                            change-folder(-1);
+                            start-searching();
                         } else if has-selection {
                             if event.modifiers.control { result-opened-folder(detail.id); }
                             else { result-opened(detail.id); }
@@ -2089,12 +2096,12 @@ export component SearchBar inherits VelocityWindow {
                             alignment: center;
                             UiverseFolderCard {
                                 height: min(132px, max(0px, table.height - table.header-height - (needs-folder ? 130px : 66px)));
-                                choose => { if needs-folder && !choosing-folder { change-folder(-1); } }
+                                choose => { if needs-folder { start-searching(); } }
                                 reduce-motion: Theme.reduce-motion;
                             }
                         }
                         Text {
-                            text: latest-pdf ? (searching ? "Checking Downloads…" : failed ? status-text : "No PDF files found in Downloads.") : needs-folder ? "Where should Velocity search?" : searching ? "" : failed ?
+                            text: latest-pdf ? (searching ? "Checking Downloads…" : failed ? status-text : "No PDF files found in Downloads.") : needs-folder ? (searches-drives ? @tr("Velocity" => "Every drive is left out of the search.") : "Where should Velocity search?") : searching ? "" : failed ?
                                 (syntax-hint != "" ? "Check the filter above." : status-text) :
                                 result-summary == "" ? "Type at least two characters to search." :
                                 event-coverage != "" ? "No matching events in the observed time range." :
@@ -2108,19 +2115,19 @@ export component SearchBar inherits VelocityWindow {
                             font-size: (needs-folder ? 19px : 13px) * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap;
                         }
                         if needs-folder && !latest-pdf && table.available-height > 275px * Theme.text-scale: Text {
-                            text: "Start with one folder. You can add more later.";
+                            text: searches-drives ? @tr("Velocity" => "Folders you left out stay out.") : "Start with one folder. You can add more later.";
                             horizontal-alignment: center; wrap: word-wrap;
                             color: Theme.muted; font-size: 13px * Theme.text-scale;
                         }
                         if needs-folder && !latest-pdf: HorizontalLayout {
                             alignment: center;
                             Button {
-                                text: "Choose folder";
+                                text: searches-drives ? @tr("Velocity" => "Search this PC") : "Choose folder";
                                 glyph: "M 1 4 H 6 L 8 6 H 15 V 14 H 1 Z";
                                 min-height: max(34px, 28px * Theme.text-scale);
                                 primary: true;
                                 enabled: !choosing-folder;
-                                clicked => { change-folder(-1); }
+                                clicked => { start-searching(); }
                             }
                         }
                         if empty-query: Text {
@@ -2522,10 +2529,11 @@ export component SearchBar inherits VelocityWindow {
                     height: max(34px, 32px * Theme.text-scale);
                     spacing: 6px;
                     Text {
-                        text: "Search folders"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600;
+                        text: searches-drives ? @tr("Velocity" => "What Velocity searches") : "Search folders"; color: Theme.ink; font-size: 14px * Theme.text-scale; font-weight: 600;
                         vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
                     }
-                    Button { text: "Add folder"; primary: true; enabled: !choosing-folder; clicked => { change-folder(-1); } }
+                    if searches-drives: Button { text: @tr("Velocity" => "Leave out a folder"); primary: true; enabled: !choosing-folder; clicked => { change-folder(-2); } }
+                    Button { text: "Add folder"; tip: searches-drives ? @tr("Velocity" => "For USB and network folders, or a folder that is left out") : ""; primary: !searches-drives; enabled: !choosing-folder; clicked => { change-folder(-1); } }
                     Button { text: "Close"; quiet: true; clicked => { folders-open = false; input.focus-input(); } }
                 }
                 ListView {
@@ -2543,19 +2551,19 @@ export component SearchBar inherits VelocityWindow {
                                 Text { text: folder.path; color: Theme.ink; overflow: elide; font-size: 13px * Theme.text-scale; }
                                 Text { text: folder.status; color: Theme.muted; overflow: elide; font-size: 12px * Theme.text-scale; }
                             }
-                            if !folder.skipped: Button {
+                            if !folder.skipped && !folder.left-out: Button {
                                 text: folder.paused ? "Resume" : "Pause"; quiet: true;
                                 accessible-name: self.text + " folder " + folder.path;
                                 enabled: !choosing-folder && (!folder.paused || (!index-paused && !index-command-pending));
                                 clicked => { root-action(index, true); }
                             }
-                            if !folder.skipped && !folder.scanning && !folder.paused: Button {
+                            if !folder.skipped && !folder.left-out && !folder.scanning && !folder.paused: Button {
                                 text: folder.needs-retry ? "Retry" : "Reindex"; quiet: true;
                                 accessible-name: self.text + " folder " + folder.path;
                                 enabled: !choosing-folder && !index-paused && !index-command-pending;
                                 clicked => { root-action(index, false); }
                             }
-                            Button { text: "Remove"; quiet: true; accessible-name: "Remove folder " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
+                            Button { text: folder.left-out ? @tr("Velocity" => "Search again") : searches-drives ? @tr("Velocity" => "Leave out") : "Remove"; quiet: true; accessible-name: self.text + " " + folder.path; enabled: !choosing-folder; clicked => { change-folder(index); } }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.line; }
                     }

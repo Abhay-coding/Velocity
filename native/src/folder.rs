@@ -9,7 +9,7 @@ use std::{
 
 use glob::{MatchOptions, Pattern};
 
-use crate::{Entry, Metadata as EntryMetadata, RootCoverage, RootState};
+use crate::{scope::Rules, Entry, Metadata as EntryMetadata, RootCoverage, RootState};
 
 #[derive(Clone)]
 pub(crate) struct Exclusions {
@@ -20,6 +20,7 @@ pub(crate) struct Exclusions {
     others: Vec<Pattern>,
     #[cfg(windows)]
     cache_directory: Option<String>,
+    rules: Rules,
 }
 
 impl Exclusions {
@@ -38,8 +39,17 @@ impl Exclusions {
                     others,
                     #[cfg(windows)]
                     cache_directory: None,
+                    rules: Rules::default(),
                 }
             })
+    }
+
+    pub(crate) fn with_rules(&self, rules: Rules) -> Self {
+        Self { rules, ..self.clone() }
+    }
+
+    pub(crate) fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     #[cfg(windows)]
@@ -53,6 +63,7 @@ impl Exclusions {
             .patterns
             .iter()
             .map(|pattern| pattern.as_str().to_owned())
+            .chain(self.rules.describe())
             .collect();
         (patterns, self.cache_directory.clone())
     }
@@ -64,8 +75,11 @@ impl Exclusions {
         #[cfg(not(windows))]
         let simple = self.others.is_empty();
         if simple {
-            return velocity_temporary(name.as_encoded_bytes(), is_directory)
-                || is_directory && self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder));
+            let named = is_directory && self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder));
+            if is_directory && !self.rules.is_empty() && (named || self.rules.concerns(&name.to_string_lossy())) {
+                return self.matches(&path(), true);
+            }
+            return named || velocity_temporary(name.as_encoded_bytes(), is_directory);
         }
         self.matches(&path(), is_directory)
     }
@@ -88,7 +102,12 @@ impl Exclusions {
         if !is_directory && parts.next_back().is_some_and(|name| velocity_temporary(name.as_bytes(), false)) {
             return true;
         }
-        if parts.any(|part| velocity_temporary(part.as_bytes(), true) || self.folders.iter().any(|folder| part.eq_ignore_ascii_case(folder))) {
+        let named = |part: &str| self.folders.iter().any(|folder| part.eq_ignore_ascii_case(folder));
+        let by_name = self.rules.is_empty();
+        if parts.any(|part| velocity_temporary(part.as_bytes(), true) || by_name && named(part)) {
+            return true;
+        }
+        if !by_name && self.rules.excludes(path, is_directory, named) {
             return true;
         }
         if self.others.is_empty() {

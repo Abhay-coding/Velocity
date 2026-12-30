@@ -404,7 +404,7 @@ export component SettingsSheet inherits Sheet {
                     Group {
                         title: "What is searched";
                         if indexes: Row {
-                            icon: FileIcon.path("search"); title: "Search folders"; note: "Choose the drives and folders Velocity keeps ready for search";
+                            icon: FileIcon.path("search"); title: "Search folders"; note: "See what Velocity searches, and choose what to leave out";
                             Button { text: "Manage…"; accessible-name: "Manage search folders"; tip: ""; compact: true; clicked => { leave(); manage-folders(); } }
                         }
                         if indexes: SwitchRow {

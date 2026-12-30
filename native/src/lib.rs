@@ -1,3 +1,4 @@
+mod changes;
 mod folder;
 mod indexing_priority;
 mod inside;
@@ -11,6 +12,7 @@ mod query;
 mod ranked;
 #[cfg(windows)]
 mod saved;
+mod scope;
 mod suggestions;
 mod walk;
 #[cfg(windows)]
@@ -49,6 +51,7 @@ use velocity_core::{
 
 use folder::Exclusions;
 pub use inside::{Inside, InsideFile, Listing};
+pub use scope::AutomaticScope;
 use names::Names;
 use monitor::Pending;
 use query::Term;
@@ -255,7 +258,7 @@ struct State {
 }
 
 pub struct FolderProvider {
-    exclusions: Arc<Exclusions>,
+    exclusions: RwLock<Arc<Exclusions>>,
     state: Arc<RwLock<State>>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -274,11 +277,12 @@ pub struct FolderProvider {
 
 impl FolderProvider {
     pub fn allows_quick_path(&self, path: &Path, is_directory: bool) -> bool {
+        let exclusions = self.exclusions();
         let state = self.state.read().unwrap();
         state.status.roots.iter().any(|root| {
             root.state == RootState::Ready && path.starts_with(&root.root)
                 && !path.ancestors().take_while(|ancestor| ancestor.starts_with(&root.root))
-                    .any(|ancestor| self.exclusions.matches(ancestor, ancestor != path || is_directory))
+                    .any(|ancestor| exclusions.matches(ancestor, ancestor != path || is_directory))
         })
     }
     fn normalize_roots(mut roots: Vec<PathBuf>) -> VelocityResult<Vec<PathBuf>> {
@@ -318,7 +322,7 @@ impl FolderProvider {
             ..State::default()
         };
         Ok(Self {
-            exclusions: Arc::new(exclusions),
+            exclusions: RwLock::new(Arc::new(exclusions)),
             state: Arc::new(RwLock::new(state)),
             stop: Arc::default(),
             paused: Arc::default(),
@@ -336,6 +340,27 @@ impl FolderProvider {
         })
     }
 
+    fn exclusions(&self) -> Arc<Exclusions> {
+        self.exclusions.read().unwrap().clone()
+    }
+
+    /// Search whole drives, except for what this scope leaves out of them.
+    pub fn with_automatic_scope(self, scope: &AutomaticScope) -> Self {
+        self.set_automatic_scope(scope);
+        self
+    }
+
+    fn set_automatic_scope(&self, scope: &AutomaticScope) {
+        let mut exclusions = self.exclusions.write().unwrap();
+        let next = exclusions.with_rules(scope::Rules::new(scope));
+        *exclusions = Arc::new(next);
+    }
+
+    /// Whether the drive was added without being asked for.
+    fn is_automatic(&self, root: &Path) -> bool {
+        self.exclusions().rules().is_drive(root)
+    }
+
     /// Request NTFS snapshots for configured volume roots. Folder indexing
     /// remains available when the current Windows token cannot open a volume.
     #[cfg(windows)]
@@ -348,7 +373,7 @@ impl FolderProvider {
     #[cfg(windows)]
     pub fn with_snapshot_cache(mut self, directory: PathBuf) -> Self {
         if directory.is_absolute() && directory.parent().is_some() {
-            Arc::make_mut(&mut self.exclusions).exclude_cache(&directory);
+            Arc::make_mut(self.exclusions.get_mut().unwrap()).exclude_cache(&directory);
             self.snapshot_cache = Some(Arc::new(ntfs::disk::Cache::new(directory)));
         }
         self
@@ -367,7 +392,7 @@ impl FolderProvider {
     async fn save_lists(&self) {
         let Some(lists) = self.lists.clone() else { return };
         let guard = self.rebuild.clone().lock_owned().await;
-        let (state, exclusions) = (self.state.clone(), self.exclusions.clone());
+        let (state, exclusions) = (self.state.clone(), self.exclusions());
         let _ = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let _priority = indexing_priority::Background::enter(true);
@@ -460,9 +485,18 @@ impl FolderProvider {
 
     /// Replace the configured scope between monitor runs, retaining readable snapshots.
     pub async fn replace_roots(&self, roots: Vec<PathBuf>) -> VelocityResult<()> {
+        self.replace_scope(roots, None).await
+    }
+
+    /// Replace the roots and what is left out of the drives among them. The next monitor run
+    /// applies the scope. Until then searches use the previous list.
+    pub async fn replace_scope(&self, roots: Vec<PathBuf>, scope: Option<&AutomaticScope>) -> VelocityResult<()> {
         let roots = Self::normalize_roots(roots)?;
         self.pause_epoch.fetch_add(1, Ordering::AcqRel);
         let _rebuild = self.rebuild.lock().await;
+        if let Some(scope) = scope {
+            self.set_automatic_scope(scope);
+        }
         #[cfg(windows)]
         if let Some(lists) = &self.lists {
             self.roots().iter().filter(|known| !roots.contains(known)).for_each(|removed| lists.remove(removed));
@@ -581,7 +615,7 @@ impl FolderProvider {
         }
         let (roots, exclusions, state, stop, epoch) = (
             self.roots(),
-            self.exclusions.clone(),
+            self.exclusions(),
             self.state.clone(),
             self.stop.clone(),
             self.pause_epoch.clone(),
@@ -749,6 +783,21 @@ impl FolderProvider {
                         let folder_source = coverage[index].ntfs.is_none();
                         #[cfg(not(windows))]
                         let folder_source = true;
+                        if folder_source && exclusions.rules().is_drive(root) && coverage[index].state == RootState::Ready {
+                            let found = changes::apply(root, &exclusions, &by_root[index], paths, pace, &cancelled);
+                            if cancelled() { break; }
+                            if let Some(found) = found {
+                                if let Some(path) = &coverage[index].canonical { visited.insert(path.clone()); }
+                                if let changes::Outcome::Changed(found) = found {
+                                    debug!(root = %root.display(), paths = paths.len(), "Updated changed folders in the drive list");
+                                    coverage[index].entries = found.len() as u64;
+                                    coverage[index].last_successful_update = now_unix();
+                                    by_root[index] = Arc::new(found);
+                                    changed = true;
+                                }
+                                continue;
+                            }
+                        }
                         let independent = roots.len() == 1 || roots.iter().enumerate().all(|(other_index, other)| {
                             index == other_index || (!root.starts_with(other) && !other.starts_with(root)
                                 && coverage[other_index].state != RootState::Skipped)

@@ -56,6 +56,8 @@ pub(super) mod folder_views;
 mod folder_drag;
 #[path = "folder_key.rs"]
 mod folder_key;
+#[path = "tab_clicks.rs"]
+mod tab_clicks;
 #[path = "recycle_shot.rs"]
 mod recycle_shot;
 #[path = "archive_browsing.rs"]
@@ -195,7 +197,9 @@ pub(crate) fn start_controls(
                 folder_views::verify(&search, &workspace, &stage).await?;
                 recycle_shot::verify(&search, &workspace, &stage).await?;
                 folder_drag::verify(&search, &workspace, &stage).await?;
-                folder_key::verify(&search, &workspace).await
+                folder_key::verify(&search, &workspace).await?;
+                // Windows+E left the window in front, so the mouse can reach it.
+                tab_clicks::verify(&workspace, &stage).await
             }.await;
             let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); });
             result

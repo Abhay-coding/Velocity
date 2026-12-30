@@ -33,7 +33,7 @@ if ($Pass -eq 'Seed') {
     Copy-Item -LiteralPath $exe -Destination $binary
     $roots = ConvertTo-Json -InputObject @($fixture) -Compress
     [IO.File]::WriteAllLines((Join-Path $stagePath 'config.toml'), [string[]]@(
-        '[search]', "roots = $roots", "ntfs_snapshots = $($Ntfs.IsPresent.ToString().ToLowerInvariant())",
+        '[search]', 'only_roots = true', "roots = $roots", "ntfs_snapshots = $($Ntfs.IsPresent.ToString().ToLowerInvariant())",
         '[hotkey]', 'key = "Ctrl+Shift+F9"'
     ))
     # Nothing opens over the search, and the real Start menu stays as it is.

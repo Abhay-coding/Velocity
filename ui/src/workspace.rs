@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -15,7 +15,6 @@ use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use tokio::{runtime::Handle, sync::Semaphore};
 use velocity_core::{
     config::SearchPlacement,
-    index_provider::{SearchKind, SearchQuery},
     IndexProvider,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -46,6 +45,7 @@ mod duplicates;
 mod explorer_habits;
 mod favorites;
 pub(crate) mod folder_tools;
+mod here;
 mod home;
 mod file_commands;
 mod found;
@@ -57,7 +57,7 @@ mod peek;
 mod recycle_shot;
 mod paired_devices;
 mod photos;
-mod devices;
+pub(crate) mod devices;
 pub(crate) mod hidden;
 mod places;
 #[cfg(any(test, feature = "desktop-acceptance"))]
@@ -89,6 +89,10 @@ pub(crate) use {drag::rehearse, thumbnails::REQUESTS as THUMBNAIL_REQUESTS};
 thread_local! {
     static DETACHED: RefCell<HashMap<u64, WorkspaceWindow>> = RefCell::default();
 }
+const INDEXED: u8 = 0;
+const SCANNING: u8 = 1;
+/// Nothing can be found yet.
+const FIRST_SCAN: u8 = 2;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn for_each_detached(mut update: impl FnMut(&WorkspaceWindow)) {
@@ -104,6 +108,8 @@ struct Services {
     slots: Arc<Semaphore>,
     index: Arc<dyn IndexProvider>,
     index_revision: AtomicU64,
+    /// How far the index is.
+    indexing: AtomicU8,
     sessions: Sessions,
     preview: (bool, u64),
     keeper: Arc<resume::Keeper>,
@@ -153,6 +159,7 @@ impl Browser {
                 runtime,
                 index,
                 index_revision: AtomicU64::new(0),
+                indexing: AtomicU8::new(INDEXED),
                 slots: Arc::new(Semaphore::new(4)),
                 keeper: Arc::new(resume::Keeper::new(path.as_ref().map(|file| file.with_file_name("last-session.toml")))),
                 sessions: Sessions::new(path),
@@ -428,7 +435,11 @@ impl Browser {
         true
     }
 
-    pub(crate) fn index_published(&self, ui: &WorkspaceWindow, revision: u64) {
+    /// Called several times a second.
+    pub(crate) fn index_published(&self, ui: &WorkspaceWindow, revision: u64, scanning: bool, searchable: bool) {
+        let stage = if !scanning { INDEXED } else if searchable { SCANNING } else { FIRST_SCAN };
+        self.services.indexing.store(stage, Ordering::Relaxed);
+        for_each_detached(|window| window.set_index_scanning(scanning));
         if self
             .services
             .index_revision
@@ -529,28 +540,23 @@ impl Browser {
         self.services.runtime.spawn(async move {
             let key = request.key;
             let listing = if request.view.location == Location::Indexed {
-                if request.view.query.trim().is_empty() {
+                if request.view.query.trim().is_empty() || services.indexing.load(Ordering::Relaxed) == FIRST_SCAN {
+                    // The results come as soon as the first drive is ready.
                     Ok(model::Listing::default())
                 } else {
                     services
                         .index
-                        .search(SearchQuery {
-                            scope: None,
-                            text: request.view.query,
-                            max_results: 1_000,
-                            offset: 0,
-                            roots: Vec::new(),
-                            rank: velocity_core::index_provider::Ranking::Newest,
-                            only: None,
-                            close: 0,
-                            inside: false,
-                            kind: SearchKind::All,
-                        })
+                        .search(here::query(request.view.query, None))
                         .await
                         .map(|results| model::indexed(results, request.descending, &request.layout))
-                        .map_err(io::Error::other)
+                        .map_err(|error| match error {
+                            velocity_core::VelocityError::InvalidQuery(advice) => io::Error::new(io::ErrorKind::InvalidInput, advice),
+                            error => io::Error::other(error),
+                        })
                 }
             } else {
+                let known = here::known(&*services.index, &request).await
+                    .map(|results| model::indexed(results, request.descending, &request.layout));
                 let Ok(slot) = services.slots.clone().acquire_owned().await else {
                     return;
                 };
@@ -576,7 +582,7 @@ impl Browser {
                     if let Some(path) = request.view.location.phone() {
                         return phones::list(&request, path, &publish);
                     }
-                    model::list_progressive(&request, publish)
+                    here::list(&request, known, publish)
                 })
                 .await
                 .unwrap_or_else(|error| Err(io::Error::other(error)))
@@ -910,6 +916,9 @@ impl Browser {
         });
         handle!(on_apply_filter, |this, ui, query, recursive| {
             this.navigate(&ui, |pane| pane.filter(query.trim().to_owned(), recursive));
+        });
+        handle!(on_search_here, |this, ui, text, everywhere| {
+            this.search_here(&ui, text.into(), everywhere);
         });
         handle!(on_clear_filter, |this, ui| {
             this.navigate(&ui, |pane| {
@@ -1255,10 +1264,11 @@ impl Browser {
                     self.eject(ui, here.as_deref().and_then(|path| path.ancestors().last()));
                 }
                 // The closing command list gives the focus back to the files first.
-                Action::Address | Action::Filter => {
+                Action::Address | Action::Filter | Action::SearchBox => {
                     let weak = ui.as_weak();
                     slint::Timer::single_shot(Duration::ZERO, move || match weak.upgrade() {
                         Some(ui) if action == Action::Address => ui.invoke_edit_address(),
+                        Some(ui) if action == Action::SearchBox => ui.invoke_focus_finder(),
                         Some(ui) => ui.invoke_focus_filter(),
                         None => {}
                     });
@@ -1643,10 +1653,10 @@ fn pane_label(pane: &model::Pane) -> (String, String) {
         Location::Phone { path } => (folder_name(path), crate::phones::display(path)),
         Location::Computer => ("This PC".into(), "This PC".into()),
         Location::Home => ("Overview".into(), "Overview".into()),
-        Location::Indexed if visit.query.is_empty() => ("Search".into(), "Indexed search".into()),
+        Location::Indexed if visit.query.is_empty() => ("Search".into(), "Search this PC".into()),
         Location::Indexed => (
             visit.query.clone(),
-            format!("Indexed search · {}", visit.query),
+            format!("Everywhere · {}", visit.query),
         ),
     }
 }
@@ -1657,6 +1667,17 @@ fn display(path: &Path) -> String {
 
 fn folder_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// What the search box calls the place it looks through.
+fn place_name(place: &Location) -> String {
+    match place {
+        Location::Folder { path } | Location::Phone { path } => folder_name(path),
+        Location::Archive { path, inside } => {
+            inside.rsplit('/').next().filter(|name| !name.is_empty()).map_or_else(|| folder_name(path), str::to_owned)
+        }
+        _ => String::new(),
+    }
 }
 
 fn crumbs(path: &Path) -> Vec<&Path> {
@@ -1698,7 +1719,7 @@ fn paint_navigation(ui: &WorkspaceWindow, tab: &model::Tab) {
 
 fn scope_name(visit: &model::Visit) -> &'static str {
     match &visit.location {
-        Location::Indexed => "Indexed search",
+        Location::Indexed => "Everywhere",
         Location::Computer => "Drives and devices",
         Location::Home => "Overview",
         location if location.is_bin() => "Recycle Bin",
@@ -1730,7 +1751,7 @@ fn status_text(pane: &Pane, (marked, bytes): (usize, u64)) -> String {
     } else if pane.lock.is_some() && pane.entries.is_empty() {
         "Locked archive".into()
     } else if visit.location == Location::Indexed && visit.query.is_empty() {
-        "Enter a query to search indexed files".into()
+        "Type a name to search this PC".into()
     } else {
         let count = pane.entries.len();
         let selection = if marked > 0 {
@@ -1815,6 +1836,8 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
         hidden: pane.hidden as i32,
         problem: pane.problem.as_str().into(),
         indexed: visit.location == Location::Indexed,
+        searching: visit.searching || visit.location == Location::Indexed,
+        place: pane.searchable_place().map(place_name).unwrap_or_default().into(),
         computer: matches!(visit.location, Location::Computer | Location::Namespace { .. }),
         home: visit.location == Location::Home,
         bin: visit.location.is_bin(),

@@ -71,6 +71,7 @@ pub(crate) enum Action {
     Up,
     Address,
     Filter,
+    SearchBox,
     Places,
     Toolbar,
     ExplorerMenu,
@@ -88,7 +89,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 70] = [
+    pub(crate) const ALL: [Self; 71] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
@@ -145,6 +146,7 @@ impl Action {
         Self::Up,
         Self::Address,
         Self::Filter,
+        Self::SearchBox,
         Self::Places,
         Self::Toolbar,
         Self::ExplorerMenu,
@@ -178,7 +180,7 @@ impl Action {
             Self::Split => "Toggle split panes",
             Self::NewTab => "New tab",
             Self::CloseTab => "Close tab",
-            Self::SearchTab => "New indexed search tab",
+            Self::SearchTab => "New search tab",
             Self::ReopenTab => "Reopen closed tab",
             Self::DuplicateTab => "Duplicate tab",
             Self::DetachTab => "Detach tab",
@@ -219,6 +221,7 @@ impl Action {
             Self::Up => "Up one folder",
             Self::Address => "Edit folder address",
             Self::Filter => "Filter this folder",
+            Self::SearchBox => "Search files",
             Self::Places => "Show or hide place names",
             Self::Toolbar => "Customize toolbar",
             Self::ExplorerMenu => "File Explorer menu",
@@ -265,6 +268,7 @@ impl Action {
             Self::Up => "Up",
             Self::Address => "Address",
             Self::Filter => "Filter",
+            Self::SearchBox => "Search",
             Self::Places => "Places",
             Self::Toolbar => "Toolbar",
             Self::OpenWith => "Open with",
@@ -299,7 +303,7 @@ impl Action {
             Self::Tour => "tour",
             Self::Terminal | Self::PowerShell => "terminal",
             Self::Notepad | Self::CopyName | Self::NewTextFile => "text",
-            Self::FindTab | Self::SearchTab | Self::Discovery | Self::TemporarySearch => "search",
+            Self::FindTab | Self::SearchTab | Self::SearchBox | Self::Discovery | Self::TemporarySearch => "search",
             Self::VisitedFolders | Self::OpenWorkspace | Self::OpenWith => "open",
             Self::SwitchPane => "convert",
             Self::Preview => "preview",
@@ -408,6 +412,7 @@ impl Action {
             Self::Up => "Alt+Up",
             Self::Address => "Ctrl+L",
             Self::Filter => "Ctrl+F",
+            Self::SearchBox => "Ctrl+E",
             Self::Places => "F9",
             Self::HiddenItems => "Ctrl+H",
             Self::Settings => "Ctrl+,",
@@ -463,6 +468,11 @@ impl Commands {
                 Ok(preferences) => {
                     // All of them first: two actions may have traded their keys.
                     settings.preferences = preferences;
+                    // This command is newer than some saved keys, and those stay with what the user chose.
+                    let bindings = &mut settings.preferences.bindings;
+                    if !bindings.contains_key(&Action::SearchBox) && bindings.values().any(|chord| chord == Action::SearchBox.default_key()) {
+                        bindings.insert(Action::SearchBox, String::new());
+                    }
                     let refused: Vec<_> = settings
                         .preferences
                         .bindings
@@ -548,7 +558,6 @@ fn also(chord: &str) -> Option<Action> {
         "F11" => Action::Preview,
         "F3" => Action::Split,
         "Alt+D" => Action::Address,
-        "Ctrl+E" => Action::Filter,
         _ => return None,
     })
 }
@@ -1342,6 +1351,10 @@ fn traded_shortcuts_and_the_toolbar_survive_a_restart() {
     let keys = [Action::Copy, Action::Cut, Action::Delete, Action::Rename].map(|action| again.shortcut_label(action).to_string());
     assert_eq!(keys, ["Ctrl+X", "Ctrl+C", "", "F2"]);
     assert_eq!(again.toolbar().unwrap(), ["copy", "terminal"]);
+    let older = folder.path().join("older.toml");
+    std::fs::write(&older, format!("[bindings]\n{} = \"Ctrl+E\"\n", Action::Terminal.id())).unwrap();
+    let older = Commands::new(Some(older));
+    assert_eq!([Action::Terminal, Action::SearchBox].map(|action| older.shortcut_label(action).to_string()), ["Ctrl+E", ""]);
     for (index, action) in Action::ALL.into_iter().enumerate() {
         let key = action.default_key();
         assert!(!action.id().is_empty(), "{action:?} cannot be saved");
@@ -1353,7 +1366,7 @@ fn traded_shortcuts_and_the_toolbar_survive_a_restart() {
 #[test]
 fn keys_from_file_explorer_work_and_the_keys_of_tabs_and_panes_stay_taken() {
     assert_eq!(also("Alt+D"), Some(Action::Address));
-    assert_eq!(also("Ctrl+E"), Some(Action::Filter));
+    assert_eq!(also("Ctrl+E"), None);
     let commands = Commands::new(None);
     // A second key is free to be given away.
     commands.assign(Action::Copy, "Alt+D").unwrap();
