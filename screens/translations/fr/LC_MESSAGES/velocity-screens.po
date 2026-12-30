@@ -506,3 +506,303 @@ msgstr "Utiliser un autre nom…"
 msgctxt "Velocity"
 msgid "Your folders, drives and tags in one place"
 msgstr "Vos dossiers, lecteurs et étiquettes au même endroit"
+
+msgctxt "Velocity"
+msgid "{} sent to the Windows Recycle Bin"
+msgstr "{} envoyés dans la Corbeille de Windows"
+
+msgctxt "Velocity"
+msgid "{} completed"
+msgstr "{} terminés"
+
+msgctxt "Velocity"
+msgid "{} skipped"
+msgstr "{} ignorés"
+
+msgctxt "Velocity"
+msgid "{} failed"
+msgstr "{} en échec"
+
+msgctxt "Velocity"
+msgid "{} not started"
+msgstr "{} non commencés"
+
+msgctxt "Velocity"
+msgid "{} extracted"
+msgstr "{} extraits"
+
+msgctxt "Velocity"
+msgid "{} copied from the phone"
+msgstr "{} copiés depuis le téléphone"
+
+msgctxt "Velocity"
+msgid "No problems found in {}"
+msgstr "Aucun problème trouvé dans {}"
+
+msgctxt "Velocity"
+msgid "{} right"
+msgstr "{} corrects"
+
+msgctxt "Velocity"
+msgid "{} left out, because the name is taken"
+msgstr "{} non inclus, car le nom est déjà pris"
+
+msgctxt "Velocity"
+msgid "{} left out"
+msgstr "{} non inclus"
+
+msgctxt "Velocity"
+msgid "{} not extracted"
+msgstr "{} non extraits"
+
+msgctxt "Velocity"
+msgid "{} not tested"
+msgstr "{} non testés"
+
+msgctxt "Velocity"
+msgid "Canceled"
+msgstr "Annulé"
+
+msgctxt "Velocity"
+msgid "Undo unavailable for this operation"
+msgstr "Cette opération ne peut pas être annulée"
+
+msgctxt "Velocity"
+msgid "{} of {} can be undone"
+msgstr "{} sur {} peuvent être annulés"
+
+msgctxt "Velocity"
+msgid "Check the Windows Recycle Bin for the remaining items"
+msgstr "Consultez la Corbeille de Windows pour les autres éléments"
+
+msgctxt "Velocity"
+msgid "Copy {} to {}"
+msgstr "Copier {} vers {}"
+
+msgctxt "Velocity"
+msgid "Move {} to {}"
+msgstr "Déplacer {} vers {}"
+
+msgctxt "Velocity"
+msgid "Extract {} to {}"
+msgstr "Extraire {} vers {}"
+
+msgctxt "Velocity"
+msgid "Extract {}"
+msgstr "Extraire {}"
+
+msgctxt "Velocity"
+msgid "Test {}"
+msgstr "Tester {}"
+
+msgctxt "Velocity"
+msgid "Move {} to the Recycle Bin"
+msgstr "Déplacer {} vers la Corbeille"
+
+msgctxt "Velocity"
+msgid "{} from {}"
+msgstr "{} de {}"
+
+msgctxt "Velocity"
+msgid "1 file"
+msgstr "1 fichier"
+
+msgctxt "Velocity"
+msgid "{} files"
+msgstr "{} fichiers"
+
+msgctxt "Velocity"
+msgid "1 item"
+msgstr "1 élément"
+
+msgctxt "Velocity"
+msgid "{} items"
+msgstr "{} éléments"
+
+msgctxt "Velocity"
+msgid "1 problem"
+msgstr "1 problème"
+
+msgctxt "Velocity"
+msgid "{} problems"
+msgstr "{} problèmes"
+
+msgctxt "Velocity"
+msgid "1 archive"
+msgstr "1 archive"
+
+msgctxt "Velocity"
+msgid "{} archives"
+msgstr "{} archives"
+
+msgctxt "Velocity"
+msgid "{} needs a password"
+msgstr "{} nécessite un mot de passe"
+
+msgctxt "Velocity"
+msgid "That password is not right for {}. Try again"
+msgstr "Ce mot de passe est incorrect pour {}. Réessayez"
+
+msgctxt "Velocity"
+msgid "Waiting for its turn"
+msgstr "En attente de son tour"
+
+msgctxt "Velocity"
+msgid "Counting files…"
+msgstr "Décompte des fichiers…"
+
+msgctxt "Velocity"
+msgid "1 name is already in use there. Replace sends the existing files to the Recycle Bin and merges folders."
+msgstr "1 nom est déjà utilisé à cet endroit. Remplacer envoie les fichiers existants dans la Corbeille et fusionne les dossiers."
+
+msgctxt "Velocity"
+msgid "{} names are already in use there. Replace sends the existing files to the Recycle Bin and merges folders."
+msgstr "{} noms sont déjà utilisés à cet endroit. Remplacer envoie les fichiers existants dans la Corbeille et fusionne les dossiers."
+
+msgctxt "Velocity"
+msgid "{} of {}"
+msgstr "{} sur {}"
+
+msgctxt "Velocity"
+msgid "{} s left"
+msgstr "{} s restantes"
+
+msgctxt "Velocity"
+msgid "{} min left"
+msgstr "{} min restantes"
+
+msgctxt "Velocity"
+msgid "{} h {} min left"
+msgstr "{} h {} min restantes"
+
+msgctxt "Velocity"
+msgid "Checking the archive"
+msgstr "Vérification de l’archive"
+
+msgctxt "Velocity"
+msgid "Paused · {}"
+msgstr "En pause · {}"
+
+msgctxt "Velocity"
+msgid "and {} more"
+msgstr "et {} de plus"
+
+msgctxt "Velocity"
+msgid "This archive unpacks to {} or more, over 100 times its own size. Some archives are made to fill a drive."
+msgstr "Cette archive occupe {} ou plus une fois extraite, plus de 100 fois sa taille. Certaines archives sont conçues pour remplir un disque."
+
+msgctxt "Velocity"
+msgid "This item is in use. Close its preview or the app using it, then try again."
+msgstr "Cet élément est en cours d’utilisation. Fermez son aperçu ou l’application qui l’utilise, puis réessayez."
+
+msgctxt "Velocity"
+msgid "This item changed. Select it again."
+msgstr "Cet élément a changé. Sélectionnez-le à nouveau."
+
+msgctxt "Velocity"
+msgid "This item is no longer at the reviewed path. Select it again."
+msgstr "Cet élément n’est plus à l’emplacement vérifié. Sélectionnez-le à nouveau."
+
+msgctxt "Velocity"
+msgid "Could not verify this item. Select it again."
+msgstr "Impossible de vérifier cet élément. Sélectionnez-le à nouveau."
+
+msgctxt "Velocity"
+msgid "Recycle Bin is available for local fixed drives"
+msgstr "La Corbeille n’est disponible que pour les disques fixes locaux"
+
+msgctxt "Velocity"
+msgid "Windows did not confirm this item in the Recycle Bin. Check the Bin before selecting it again."
+msgstr "Windows n’a pas confirmé cet élément dans la Corbeille. Vérifiez-la avant de le sélectionner à nouveau."
+
+msgctxt "Velocity"
+msgid "Move “{}” to the Recycle Bin?"
+msgstr "Déplacer « {} » vers la Corbeille ?"
+
+msgctxt "Velocity"
+msgid "Move {} to the Recycle Bin?"
+msgstr "Déplacer {} vers la Corbeille ?"
+
+msgctxt "Velocity"
+msgid "Some names are already in use. Choose what to do in Transfers"
+msgstr "Certains noms sont déjà utilisés. Choisissez quoi faire dans Transferts"
+
+msgctxt "Velocity"
+msgid "This name became taken during the transfer. Try again to review the conflict."
+msgstr "Ce nom a été pris pendant le transfert. Réessayez pour examiner le conflit."
+
+msgctxt "Velocity"
+msgid "Not enough space. This needs {} and the drive has {} free"
+msgstr "Espace insuffisant. Il faut {} et le disque a {} libres"
+
+msgctxt "Velocity"
+msgid "Stopped. The drive is full or unavailable · {}"
+msgstr "Arrêté. Le disque est plein ou indisponible · {}"
+
+msgctxt "Velocity"
+msgid "Selection changed. Review the items again."
+msgstr "La sélection a changé. Vérifiez à nouveau les éléments."
+
+msgctxt "Velocity"
+msgid "Select files or folders first"
+msgstr "Sélectionnez d’abord des fichiers ou des dossiers"
+
+msgctxt "Velocity"
+msgid "Move to Recycle Bin"
+msgstr "Mettre à la Corbeille"
+
+msgctxt "Velocity"
+msgid "Checking…"
+msgstr "Vérification…"
+
+msgctxt "Velocity"
+msgid "You can bring it back with Ctrl+Z."
+msgstr "Vous pouvez le récupérer avec Ctrl+Z."
+
+msgctxt "Velocity"
+msgid "Resume"
+msgstr "Reprendre"
+
+msgctxt "Velocity"
+msgid "Pause"
+msgstr "Pause"
+
+msgctxt "Velocity"
+msgid "Skip these"
+msgstr "Ignorer ceux-ci"
+
+msgctxt "Velocity"
+msgid "Replace"
+msgstr "Remplacer"
+
+msgctxt "Velocity"
+msgid "Replace. Existing files go to the Recycle Bin"
+msgstr "Remplacer. Les fichiers existants vont dans la Corbeille"
+
+msgctxt "Velocity"
+msgid "Extract anyway"
+msgstr "Extraire quand même"
+
+msgctxt "Velocity"
+msgid "Recycle originals"
+msgstr "Recycler les originaux"
+
+msgctxt "Velocity"
+msgid "Move the compressed files to the Recycle Bin"
+msgstr "Déplacer les fichiers compressés vers la Corbeille"
+
+msgctxt "Velocity"
+msgid "Close transfers"
+msgstr "Fermer les transferts"
+
+msgctxt "Velocity"
+msgid "No transfers yet"
+msgstr "Aucun transfert pour le moment"
+
+msgctxt "Velocity"
+msgid "Copies, moves, deletes and archives appear here with their progress."
+msgstr "Les copies, déplacements, suppressions et archives apparaissent ici avec leur progression."
+
+msgctxt "Velocity"
+msgid "File operations"
+msgstr "Opérations sur les fichiers"

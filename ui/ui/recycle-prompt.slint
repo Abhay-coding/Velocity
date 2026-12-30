@@ -1,0 +1,43 @@
+import { Button, Theme } from "theme.slint";
+import { CommandArt } from "command-art.slint";
+import { Sheet } from "batch.slint";
+
+// Asks in the middle of the window before files go to the Recycle Bin.
+export component RecyclePrompt inherits Sheet {
+    in property <string> question;
+    // The files were read, so what is confirmed is what is recycled.
+    in property <bool> ready;
+    callback confirmed();
+    title: @tr("Velocity" => "Move to Recycle Bin");
+    wanted-width: 440px; wanted-height: 206px;
+    HorizontalLayout {
+        vertical-stretch: 1; spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px * Theme.text-scale; height: self.width; border-radius: 15px;
+                background: Theme.high-contrast ? transparent : Theme.danger.with-alpha(Theme.dark ? 0.16 : 0.11);
+                Image { width: round(28px * Theme.text-scale / 1phx) * 1phx; height: self.width; source: CommandArt.of("delete"); }
+            }
+        }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; spacing: 5px;
+            Text {
+                // Three lines of a long name. The rest of the pop-up keeps its place.
+                max-height: 60px * Theme.text-scale;
+                text: question; color: Theme.ink; font-size: 14.5px * Theme.text-scale; font-weight: 600; wrap: word-wrap; overflow: elide;
+                accessible-live-region: assertive;
+            }
+            Text { text: @tr("Velocity" => "You can bring it back with Ctrl+Z."); color: Theme.muted; font-size: 12.5px * Theme.text-scale; wrap: word-wrap; }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 0; spacing: 8px; alignment: end;
+        Button { text: @tr("Velocity" => "Cancel"); clicked => { root.close(); } }
+        Button {
+            text: ready ? @tr("Velocity" => "Move to Recycle Bin") : @tr("Velocity" => "Checking…"); primary: true;
+            init => { self.focus-button(); }
+            clicked => { if ready { confirmed(); } }
+        }
+    }
+}

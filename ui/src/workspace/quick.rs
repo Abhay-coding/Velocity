@@ -337,10 +337,14 @@ impl Desk {
         }
     }
 
-    /// The user came from File Explorer, so the folder opens there.
+    /// The folder opens in File Explorer, where the user came from, unless folders belong to Velocity.
     fn reveal(&self, id: i32) {
         if let Some(folder) = self.queue.folder(id) {
-            if let Err(error) = std::process::Command::new("explorer.exe").arg(folder).spawn() {
+            let started = match crate::default_explorer::browser() {
+                Some(velocity) => std::process::Command::new(velocity).arg(crate::default_explorer::BROWSE).arg(folder).spawn(),
+                None => std::process::Command::new("explorer.exe").arg(folder).spawn(),
+            };
+            if let Err(error) = started {
                 tracing::warn!(%error, "Could not show the folder");
             }
         }

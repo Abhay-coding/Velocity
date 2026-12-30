@@ -1856,12 +1856,6 @@ export component WorkspaceShell inherits Rectangle {
                 toggle-split => { root.toggle-split(); }
                 close => { if rename-plan.length > 0 { apply-rename(false); } transfer-panel = false; organize-panel = false; focus-list(); }
             }
-            if confirm-recycle: HorizontalLayout {
-                spacing: 5px;
-                Text { text: delete-prompt; color: Theme.ink; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: assertive; }
-                Button { text: recycle-ready ? "Move to Recycle Bin" : "Checking…"; compact: true; primary: true; init => { self.focus-button(); } clicked => { if recycle-ready { confirm-delete(); focus-list(); } } }
-                Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { confirm-recycle = false; focus-list(); } }
-            }
             if FileDesk.transfers-active > 0 && !FileDesk.transfers-open: TransferStrip { }
             if FileDesk.shelf-available: Drawer {
                 destination: !current.home && current.location != "" && !current.archive.shown && !current.phone.shown && !current.bin && !current.computer;
@@ -1887,7 +1881,7 @@ export component WorkspaceShell inherits Rectangle {
                     text: @tr("Velocity" => "Transfers"); compact: true; quiet: true; art: CommandArt.of("convert"); art-size: 17px; glyph: FileIcon.path("convert"); nudge-y: -1px; active: FileDesk.transfers-open;
                     clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
                 }
-                Button { text: "File operations"; compact: true; quiet: true; art: CommandArt.of("operations"); art-size: 17px; glyph: FileIcon.path("new-folder"); nudge-y: -1px; active: transfer-panel; clicked => {
+                Button { text: @tr("Velocity" => "File operations"); compact: true; quiet: true; art: CommandArt.of("operations"); art-size: 17px; glyph: FileIcon.path("new-folder"); nudge-y: -1px; active: transfer-panel; clicked => {
                     transfer-panel = !transfer-panel; confirm-recycle = false;
                     organize-panel = false; refresh-transfer-state();
                 } }

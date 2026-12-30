@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use super::{display, folder_name, places::Destination, Browser, Location, WorkspaceWindow};
+use super::{decorations, display, folder_name, places::Destination, Browser, Location, WorkspaceWindow};
 use crate::{options, HomeBlock, HomeDesk, HomeItem};
 
 const BLOCKS: [(&str, &str); 7] = [
@@ -28,17 +28,30 @@ struct Item {
     color: i32,
     used: f32,
     missing: bool,
+    picture: Option<image::RgbaImage>,
+    decoration: i32,
 }
 
 impl Item {
     fn new(name: String, note: String, address: String, glyph: &'static str) -> Self {
-        Self { name, note, address, glyph, folder: false, category: String::new(), color: 0, used: -1., missing: false }
+        Self { name, note, address, glyph, folder: false, category: String::new(), color: 0, used: -1., missing: false, picture: None, decoration: 0 }
     }
 
     fn at(path: &Path) -> Self {
         let mut item = Self::new(folder_name(path), path.parent().map(display).unwrap_or_default(), display(path), "");
         item.category = crate::file_icon_category(path).into();
         item
+    }
+
+    /// The look that the user gave to this folder, as in the sidebar.
+    fn dressed(mut self, path: &Path) -> Self {
+        if !remote(path) {
+            self.decoration = decorations::color(path);
+            if decorations::has_icon(path) {
+                self.picture = decorations::picture(path, 24 * 1024 * 1024, 64, &Default::default());
+            }
+        }
+        self
     }
 
     fn shown(self) -> HomeItem {
@@ -52,6 +65,10 @@ impl Item {
             color: self.color,
             used: self.used,
             missing: self.missing,
+            picture: self.picture.map_or_else(slint::Image::default, |picture| {
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(picture.as_raw(), picture.width(), picture.height()))
+            }),
+            decoration: self.decoration,
         }
     }
 }
@@ -251,14 +268,14 @@ impl Browser {
                         let mut item = Item::at(path);
                         item.missing = there(path) == Some(false);
                         item.folder = !remote(path) && path.is_dir();
-                        item
+                        if item.folder { item.dressed(path) } else { item }
                     }).collect(),
                     "layouts" => layouts.iter().take(FEW).map(|name| Item::new(name.clone(), "Saved layout".into(), name.clone(), "library")).collect(),
                     "files" => files.iter().filter(|path| there(path) != Some(false)).take(FEW).map(|path| Item::at(path)).collect(),
                     "folders" => folders.iter().filter(|path| there(path) != Some(false)).take(FEW).map(|path| {
                         let mut item = Item::at(path);
                         item.folder = true;
-                        item
+                        item.dressed(path)
                     }).collect(),
                     _ => places.iter().enumerate().filter_map(|(at, place)| {
                         let glyph = ["home", "desktop", "download", "document", "picture", "music", "video", "pin", "cloud", "drive", "usb", "phone", "tag"].into_iter().find(|glyph| *glyph == place.glyph)?;
@@ -278,7 +295,10 @@ impl Browser {
                                 item.note = format!("{} free of {}", crate::format_bytes(free), crate::format_bytes(total));
                             }
                         }
-                        Some(item)
+                        Some(match &place.destination {
+                            Destination::Folder(path) if block == "places" => item.dressed(path),
+                            _ => item,
+                        })
                     }).collect(),
                 };
                 if !items.is_empty() {
@@ -305,6 +325,22 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_looks_on_home_as_it_does_in_the_sidebar() {
+        let root = tempfile::tempdir().unwrap();
+        let (folder, icon) = (root.path().join("Trips"), root.path().join("sample.png"));
+        std::fs::create_dir(&folder).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 90, 255])).save(&icon).unwrap();
+        let plain = Item::at(&folder).dressed(&folder);
+        assert!(plain.picture.is_none() && plain.decoration == 0);
+        decorations::set(&folder, 4).unwrap();
+        decorations::set_icon(&folder, Some(icon)).unwrap();
+        let item = Item::at(&folder).dressed(&folder);
+        assert_eq!(item.decoration, 4);
+        assert_eq!(item.picture.as_ref().map(|picture| picture.get_pixel(4, 4).0), Some([200, 30, 90, 255]));
+        assert!(item.shown().picture.size().width > 0);
+    }
 
     #[test]
     fn blocks_keep_their_order_and_each_comes_once() {

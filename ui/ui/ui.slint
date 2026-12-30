@@ -1,4 +1,5 @@
 import { FileDesk, Question, TransferPanel } from "files.slint";
+import { RecyclePrompt } from "recycle-prompt.slint";
 import { FolderTools, FolderToolsSheet, UndoDesk, UndoSheet, UndoStep } from "folder-tools.slint";
 export { FolderTools, UndoDesk, UndoStep }
 import { CourtPoint, DeviceShareDesk, DeviceShareSheet, RecycleShotDesk, RecycleShotSheet } from "paired-tools.slint";
@@ -2445,20 +2446,7 @@ export component SearchBar inherits VelocityWindow {
                 Button { text: "Close path"; enabled: revealed-path != ""; clicked => { close-path(); } }
             }
 
-            if result-delete != "": FocusScope {
-                height: max(32px, 28px * Theme.text-scale);
-                key-pressed(event) => {
-                    if event.text == Key.Escape { result-delete = ""; result-keys.focus(); return accept; }
-                    return reject;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: result-delete; color: Theme.ink; font-size: 12px * Theme.text-scale; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; accessible-live-region: assertive; }
-                    Button { text: result-delete-ready ? "Move to Recycle Bin" : "Checking…"; compact: true; primary: true; init => { self.focus-button(); } clicked => { if result-delete-ready { result-keys.focus(); delete-results(); result-delete = ""; } } }
-                    Button { text: "Cancel"; compact: true; quiet: true; clicked => { result-keys.focus(); result-delete = ""; } }
-                }
-            }
-            if result-delete == "" && (wide || !show-saved-panel) && (has-selection || result-notice || (wide && show-shortcuts && hotkey-hint != "" && (!root.hint-in-footer || (status-text != "" && !searching && !failed)))): HorizontalLayout {
+            if (wide || !show-saved-panel) && (has-selection || result-notice || (wide && show-shortcuts && hotkey-hint != "" && (!root.hint-in-footer || (status-text != "" && !searching && !failed)))): HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: result-notice && action-notice != "" ? action-notice : status-text != "" && !searching && !failed ? status-text : result-position;
@@ -2724,6 +2712,18 @@ export component SearchBar inherits VelocityWindow {
         x: root.width - self.width - 14px;
         y: root.height - self.height - max(46px, 40px * Theme.text-scale);
         close => { FileDesk.transfers-open = false; result-keys.focus(); }
+    }
+    if browsing && root.confirm-recycle: RecyclePrompt {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        question: root.delete-prompt; ready: root.recycle-ready;
+        close => { root.confirm-recycle = false; root.focus-list(); }
+        confirmed => { root.confirm-delete(); root.focus-list(); }
+    }
+    if !browsing && result-delete != "": RecyclePrompt {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        question: result-delete; ready: result-delete-ready;
+        close => { result-keys.focus(); result-delete = ""; }
+        confirmed => { result-keys.focus(); delete-results(); result-delete = ""; }
     }
     if FileDesk.question != "" && !browsing: Question {
         x: 0px; y: 0px; width: root.width; height: root.height;

@@ -296,7 +296,7 @@ impl IndexProvider for EverythingCliAdapter {
         Ok(IndexStats {
             total_files,
             total_size: 0, // Not available from es.exe easily
-            index_size_bytes: 0,
+            index_size_bytes: None,
             last_updated: None,
             drives_indexed: vec![],
             is_indexing: false,

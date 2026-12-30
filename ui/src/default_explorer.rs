@@ -16,11 +16,16 @@ const PLACES: [&str; 2] = ["Directory", "Drive"];
 const NEW_WINDOW: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 const NEW_WINDOW_COMMAND: &str = r"shell\opennewwindow\command";
 const DELEGATE: &str = "DelegateExecute";
+/// Where the earlier delegate of the new window is kept: NO_DELEGATE, or "=" and its text.
+const OLD_DELEGATE: &str = "NewWindowDelegate";
+const NO_DELEGATE: &str = "none";
 
 #[derive(Debug, Eq, PartialEq)]
 enum State {
     Off,
     On,
+    /// Chosen, but Windows holds only a part of it or something else for the rest.
+    Broken,
     /// Another program, by its name.
     Elsewhere(String),
 }
@@ -48,7 +53,8 @@ impl Door {
         match shell.text("").filter(|verb| !verb.is_empty() && !verb.eq_ignore_ascii_case("none")) {
             Some(verb) if verb == VERB => match self.owner() {
                 Some(owner) if owner.is_file() && !same(&owner, &self.exe) => State::Elsewhere(owner.display().to_string()),
-                _ => State::On,
+                _ if self.whole() => State::On,
+                _ => State::Broken,
             },
             Some(verb) => {
                 let command = shell.at(&verb).at("command").text("").unwrap_or_default();
@@ -58,6 +64,16 @@ impl Door {
             }
             None => State::Off,
         }
+    }
+
+    /// Folders, drives and the new window all start this copy.
+    fn whole(&self) -> bool {
+        let Some(exe) = self.exe.to_str() else { return false };
+        let window = self.classes.at(NEW_WINDOW).at(NEW_WINDOW_COMMAND);
+        PLACES.into_iter().all(|place| {
+            let shell = self.classes.at(place).at("shell");
+            shell.text("").as_deref() == Some(VERB) && shell.at(VERB).at("command").text("") == Some(folder_command(exe))
+        }) && window.text("") == Some(window_command(exe)) && window.text(DELEGATE).as_deref() == Some("")
     }
 
     /// Folders open in Velocity, in this copy or in another one.
@@ -88,10 +104,13 @@ impl Door {
             let entry = shell.at(VERB);
             entry.set("", "Open in Velocity")?;
             entry.set("Icon", &format!("\"{exe}\",0"))?;
-            entry.at("command").set("", &format!("\"{exe}\" {BROWSE} \"%1\""))?;
+            entry.at("command").set("", &folder_command(exe))?;
             shell.set("", VERB)?;
         }
         let window = self.classes.at(NEW_WINDOW).at(NEW_WINDOW_COMMAND);
+        if !window.text("").is_some_and(|command| command.contains(BROWSE)) {
+            home.set(OLD_DELEGATE, &window.text(DELEGATE).map_or(NO_DELEGATE.into(), |before| format!("={before}")))?;
+        }
         match window.text("") {
             Some(before) if !before.contains(BROWSE) => home.set("NewWindow", &before)?,
             Some(_) => {}
@@ -99,7 +118,7 @@ impl Door {
         }
         // Empty, or Windows would still ask File Explorer.
         window.set(DELEGATE, "")?;
-        window.set("", &format!("\"{exe}\" {BROWSE}"))
+        window.set("", &window_command(exe))
     }
 
     /// Puts back what was there. A program that took over since then keeps its place.
@@ -123,10 +142,16 @@ impl Door {
         if window.text("").is_some_and(|command| command.contains(BROWSE)) {
             match home.text("NewWindow") {
                 Some(before) => window.set("", &before)?,
-                None => {
-                    window.remove("")?;
-                    window.remove(DELEGATE)?;
-                }
+                None => window.remove("")?,
+            }
+            match home.text(OLD_DELEGATE).as_deref() {
+                Some(before) => match before.strip_prefix('=') {
+                    Some(before) => window.set(DELEGATE, before)?,
+                    None => window.remove(DELEGATE)?,
+                },
+                // Turned on before the delegate was kept. The earlier program needs the empty one.
+                None if home.text("NewWindow").is_some() => {}
+                None => window.remove(DELEGATE)?,
             }
         }
         for key in [window, class.at(r"shell\opennewwindow"), class.at("shell"), class, self.classes.at("CLSID")] {
@@ -137,13 +162,59 @@ impl Door {
         Ok(())
     }
 
-    /// Velocity is portable, so its file can move. Folders must still open then.
-    fn repair(&self) -> Result<()> {
-        match self.owner() {
-            Some(owner) if !owner.is_file() => self.enable(),
-            _ => Ok(()),
+    /// Velocity is portable, so its file can move. Folders must still open then. With `newest` an older copy
+    /// hands over too, or an update in another folder would leave Windows with the old one.
+    fn repair(&self, newest: bool) -> Result<()> {
+        let Some(owner) = self.owner() else { return Ok(()) };
+        if !owner.is_file() || (newest && self.velocity() && (outdated(&owner, &self.exe) || (same(&owner, &self.exe) && !self.whole()))) {
+            return self.enable();
         }
+        Ok(())
     }
+}
+
+fn folder_command(exe: &str) -> String {
+    format!("\"{exe}\" {BROWSE} \"%1\"")
+}
+
+fn window_command(exe: &str) -> String {
+    format!("\"{exe}\" {BROWSE}")
+}
+
+/// Whether `old` is an earlier Velocity than `new`: by its version, and by its date within one version.
+pub(crate) fn outdated(old: &Path, new: &Path) -> bool {
+    let age = |path: &Path| path.metadata().and_then(|data| data.modified()).ok().map(|time| (version(path), time));
+    !same(old, new) && age(old).zip(age(new)).is_some_and(|(old, new)| old < new)
+}
+
+/// The version in the file of a program.
+fn version(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut());
+        // Aligned for the numbers inside.
+        let mut data = vec![0u32; (size as usize).div_ceil(4)];
+        if size == 0 || GetFileVersionInfoW(name.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let (mut info, mut length) = (std::ptr::null_mut(), 0);
+        let found = VerQueryValueW(data.as_ptr().cast(), windows_sys::core::w!("\\"), &mut info, &mut length) != 0;
+        if !found || info.is_null() || (length as usize) < size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let info = info.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        Some(u64::from(info.dwFileVersionMS) << 32 | u64::from(info.dwFileVersionLS))
+    }
+}
+
+/// The program to show a folder with, when folders belong to Velocity.
+pub(crate) fn browser() -> Option<PathBuf> {
+    if cfg!(feature = "desktop-acceptance") {
+        return None;
+    }
+    Door::here().ok().filter(Door::velocity).map(|door| door.exe)
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -162,7 +233,7 @@ pub(crate) fn asked_folder(argument: &std::ffi::OsStr) -> PathBuf {
 /// Runs in the background, because the registry can wait for the disk.
 pub(crate) fn repair() {
     std::thread::spawn(|| {
-        if let Err(error) = Door::here().and_then(|door| door.repair()) {
+        if let Err(error) = Door::here().and_then(|door| door.repair(!cfg!(debug_assertions))) {
             tracing::warn!(%error, "Could not repair opening folders");
         }
     });
@@ -234,6 +305,8 @@ fn pressed() {
 pub(crate) fn refresh(ui: &SearchBar) {
     let state = Door::here().map_or(State::Off, |door| door.state());
     let sheet = ui.global::<SettingsDesk>();
+    sheet.set_folders_broken(state == State::Broken);
+    sheet.set_folder_key(ANSWER.with_borrow(|answer| answer.as_ref().is_some_and(|(_, catcher)| catcher.is_some())));
     sheet.set_folders(state == State::On);
     sheet.set_folders_elsewhere(match state {
         State::Elsewhere(name) => name.into(),
@@ -246,8 +319,14 @@ pub(crate) fn wire(ui: &SearchBar) {
     ui.global::<SettingsDesk>().on_open_folders_here(move |on| {
         let Some(ui) = weak.upgrade() else { return };
         let problem = turn(on).err().map(|error| format!("Windows did not save this. {error:#}"));
+        // Newer versions of Windows pass Windows+E on only while Velocity runs. The switch says that it does this.
+        if on && problem.is_none() && !cfg!(feature = "desktop-acceptance") && !ui.global::<SettingsDesk>().get_starts() {
+            ui.global::<SettingsDesk>().invoke_start_with_windows(true);
+        }
         refresh(&ui);
-        ui.global::<SettingsDesk>().set_problem(problem.unwrap_or_default().into());
+        if let Some(problem) = problem {
+            ui.global::<SettingsDesk>().set_problem(problem.into());
+        }
     });
     let weak = ui.as_weak();
     ui.global::<WelcomeDesk>().on_answer(move |yes| {
@@ -308,7 +387,7 @@ mod tests {
         door.classes.at("Keep").set("", "me").unwrap();
         let before = room.0.dump();
         assert_eq!(door.state(), State::Off);
-        door.repair().unwrap();
+        door.repair(true).unwrap();
         assert_eq!(room.0.dump(), before, "Nothing changes without a yes");
         door.enable().unwrap();
         door.enable().unwrap();
@@ -334,7 +413,26 @@ mod tests {
         shell.at("openother").at("command").set("", r#""C:\Apps\Other Files.exe" "%1""#).unwrap();
         let window = door.classes.at(NEW_WINDOW).at(NEW_WINDOW_COMMAND);
         window.set("", r"C:\Apps\Other.exe").unwrap();
+        // Every way in which a program can have registered its delegate comes back.
+        for delegate in [None, Some(""), Some("{00000000-0000-0000-0000-000000000001}")] {
+            match delegate {
+                Some(delegate) => window.set(DELEGATE, delegate).unwrap(),
+                None => window.remove(DELEGATE).unwrap(),
+            }
+            let before = room.0.dump();
+            door.enable().unwrap();
+            assert_eq!(door.state(), State::On);
+            door.enable().unwrap();
+            door.disable().unwrap();
+            assert_eq!(room.0.dump(), before, "{delegate:?}");
+        }
+        // Turned on by an earlier Velocity, which did not note the delegate.
         window.set(DELEGATE, "").unwrap();
+        let earlier = room.0.dump();
+        door.enable().unwrap();
+        door.home().remove(OLD_DELEGATE).unwrap();
+        door.disable().unwrap();
+        assert_eq!(room.0.dump(), earlier);
         let before = room.0.dump();
         assert_eq!(door.state(), State::Elsewhere("Other Files".into()));
         assert!(!door.velocity());
@@ -354,14 +452,54 @@ mod tests {
     fn a_moved_velocity_repairs_the_link_and_a_second_copy_does_not_take_it() {
         let room = Room::new("moved");
         let (first, second) = (room.door("first.exe"), room.door("second.exe"));
+        let date = |door: &Door, day: u64| {
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400);
+            std::fs::File::options().write(true).open(&door.exe).unwrap().set_modified(time).unwrap();
+        };
+        date(&first, 2);
+        date(&second, 1);
         first.enable().unwrap();
-        second.repair().unwrap();
+        second.repair(true).unwrap();
         assert_eq!(first.state(), State::On);
         assert!(second.velocity(), "Windows+E works in whichever copy runs");
         assert!(matches!(second.state(), State::Elsewhere(path) if path.ends_with("first.exe")));
+        // An update in another folder takes over, and the old copy does not take it back.
+        date(&second, 3);
+        second.repair(false).unwrap();
+        assert_eq!(first.state(), State::On);
+        second.repair(true).unwrap();
+        first.repair(true).unwrap();
+        assert_eq!(second.state(), State::On);
+        first.enable().unwrap();
         std::fs::remove_file(&first.exe).unwrap();
-        second.repair().unwrap();
+        second.repair(false).unwrap();
         assert_eq!((second.state(), second.owner().unwrap()), (State::On, second.exe.clone()));
+    }
+
+    #[test]
+    fn a_part_that_is_missing_is_not_called_on_and_gets_repaired() {
+        let room = Room::new("part");
+        let door = room.door("Velocity.exe");
+        let drive = door.classes.at("Drive").at("shell");
+        let window = door.classes.at(NEW_WINDOW).at(NEW_WINDOW_COMMAND);
+        let breaks: [&dyn Fn(); 3] = [&|| drive.set("", "none").unwrap(), &|| window.set("", "other.exe").unwrap(), &|| window.remove(DELEGATE).unwrap()];
+        for harm in breaks {
+            door.enable().unwrap();
+            assert_eq!(door.state(), State::On);
+            harm();
+            assert_eq!(door.state(), State::Broken);
+            door.repair(true).unwrap();
+            assert_eq!(door.state(), State::On);
+        }
+    }
+
+    #[test]
+    fn a_program_tells_its_version() {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        // Windows calls its own files 6.2 for a program that does not say it knows Windows 10, as these tests.
+        assert!(version(&system).is_some_and(|version| version >> 48 >= 6));
+        assert_eq!(version(Path::new("no such file")), None);
+        assert!(!outdated(&system, &system));
     }
 
     #[test]

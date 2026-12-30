@@ -13,6 +13,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use crate::{
     archives::{unpack::Shape, Secret},
     file_jobs::{self, Conflict, Receipt, TransferControl},
+    words::say,
     FileDesk, TransferRow, WorkspaceWindow,
 };
 
@@ -82,12 +83,12 @@ pub(super) fn undo_notice(completed: usize, undoable: usize, recycled: bool) -> 
         return None;
     }
     let mut note = if undoable == 0 {
-        "Undo unavailable for this operation".to_owned()
+        say("Undo unavailable for this operation", &[])
     } else {
-        format!("{undoable} of {completed} can be undone")
+        say("{} of {} can be undone", &[&undoable, &completed])
     };
     if recycled {
-        note.push_str(". Check the Windows Recycle Bin for the remaining items");
+        note.push_str(&format!(". {}", say("Check the Windows Recycle Bin for the remaining items", &[])));
     }
     Some(note)
 }
@@ -154,12 +155,12 @@ pub(super) fn recycle_all(paths: Vec<PathBuf>, reviewed: Option<&file_jobs::Revi
     let mut problems = Vec::new();
     let receipts = file_jobs::recycle_checked(&paths, reviewed, &TransferControl::new(cancel), |path, result| match result {
         Ok(()) => sent.push(path.to_owned()),
-        Err(error) => problems.push(format!("{} · {error:#}", path.display())),
+        Err(error) => problems.push(format!("{} · {}", path.display(), file_jobs::recycle_problem(&error).0)),
     });
     if cancel.load(Ordering::Acquire) {
-        problems.push("Canceled".into());
+        problems.push(say("Canceled", &[]));
     }
-    let mut result = format!("{} sent to the Windows Recycle Bin", sent.len());
+    let mut result = say("{} sent to the Windows Recycle Bin", &[&sent.len()]);
     if let Some(note) = undo_notice(sent.len(), receipts.len(), true) {
         result.push_str(&format!(" · {note}"));
     }
@@ -171,9 +172,9 @@ pub(super) fn recycle_all(paths: Vec<PathBuf>, reviewed: Option<&file_jobs::Revi
 
 fn time_left(seconds: u64) -> String {
     match seconds {
-        0..60 => format!("{seconds} s left"),
-        60..3600 => format!("{} min left", seconds.div_ceil(60)),
-        _ => format!("{} h {} min left", seconds / 3600, seconds % 3600 / 60),
+        0..60 => say("{} s left", &[&seconds]),
+        60..3600 => say("{} min left", &[&seconds.div_ceil(60)]),
+        _ => say("{} h {} min left", &[&(seconds / 3600), &(seconds % 3600 / 60)]),
     }
 }
 
@@ -182,30 +183,33 @@ pub(super) fn row(job: &Job) -> TransferRow {
     let mut detail = match job.phase {
         _ if job.huge().is_some() => {
             let size = crate::format_bytes(job.huge().unwrap_or_default());
-            format!("This archive unpacks to {size} or more, over 100 times its own size. Some archives are made to fill a drive.")
+            say("This archive unpacks to {} or more, over 100 times its own size. Some archives are made to fill a drive.", &[&size])
         }
         _ if job.locked().is_some() => match job.locked().unwrap_or_default() {
-            (archive, false) => format!("{archive} needs a password"),
-            (archive, true) => format!("That password is not right for {archive}. Try again"),
+            (archive, false) => say("{} needs a password", &[&archive]),
+            (archive, true) => say("That password is not right for {}. Try again", &[&archive]),
         },
-        Phase::Waiting => "Waiting for its turn".to_owned(),
-        Phase::Counting => "Counting files…".to_owned(),
+        Phase::Waiting => say("Waiting for its turn", &[]),
+        Phase::Counting => say("Counting files…", &[]),
         Phase::Asking => {
-            let names = if job.conflicts == 1 { "1 name is" } else { &format!("{} names are", job.conflicts) };
-            format!("{names} already in use there. Replace sends the existing files to the Recycle Bin and merges folders.")
+            if job.conflicts == 1 {
+                say("1 name is already in use there. Replace sends the existing files to the Recycle Bin and merges folders.", &[])
+            } else {
+                say("{} names are already in use there. Replace sends the existing files to the Recycle Bin and merges folders.", &[&job.conflicts])
+            }
         }
         Phase::Running => {
             let mut parts = if job.bytes > 0 {
-                vec![format!("{} of {}", crate::format_bytes(job.copied()), crate::format_bytes(job.bytes))]
+                vec![say("{} of {}", &[&crate::format_bytes(job.copied()), &crate::format_bytes(job.bytes)])]
             } else {
-                vec![format!("{} of {}", job.done + job.skipped, job.total)]
+                vec![say("{} of {}", &[&(job.done + job.skipped), &job.total])]
             };
             if !paused && job.speed > 1. {
                 parts.push(format!("{}/s", crate::format_bytes(job.speed as u64)));
                 parts.extend(job.seconds_left().map(time_left));
             }
             if job.kind.packs() && job.bytes > 0 && job.copied() >= job.bytes {
-                parts[0] = "Checking the archive".into();
+                parts[0] = say("Checking the archive", &[]);
             }
             let current = job.progress.current.lock().unwrap();
             if !current.is_empty() {
@@ -216,7 +220,7 @@ pub(super) fn row(job: &Job) -> TransferRow {
         _ => job.message.clone(),
     };
     if paused && !job.asks() {
-        detail = format!("Paused · {detail}");
+        detail = say("Paused · {}", &[&detail]);
     }
     const SHOWN: usize = 5;
     let mut problems: Vec<_> = job
@@ -229,7 +233,7 @@ pub(super) fn row(job: &Job) -> TransferRow {
         })
         .collect();
     if job.problems.len() > SHOWN {
-        problems.push(format!("and {} more", job.problems.len() - SHOWN));
+        problems.push(say("and {} more", &[&(job.problems.len() - SHOWN)]));
     }
     // One line each: the name, the incoming item, the existing one, and which of the two is newer.
     let review: Vec<_> = if job.phase == Phase::Asking { job.conflict_details.lines().collect() } else { Vec::new() };

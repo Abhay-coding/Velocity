@@ -203,6 +203,7 @@ impl Desk {
         if let Err(error) = slint::select_bundled_translation(LANGUAGES[saved.language.min(LANGUAGES.len() - 1)]) {
             tracing::debug!(%error, "Could not select the interface language");
         }
+        crate::words::choose(saved.language.min(LANGUAGES.len() - 1));
         let ready = glass::available();
         self.each(|ui| {
             ui.set_dark(dark);
@@ -411,6 +412,7 @@ pub(crate) fn wire(ui: &SearchBar) {
         crate::default_explorer::refresh(&ui);
         paint_start(&ui, "");
         crate::app_icon::paint(&ui);
+        crate::default_explorer::refresh(&ui);
         let sheet = ui.global::<SettingsDesk>();
         sheet.set_problem(desk().and_then(|desk| desk.load_problem.clone()).unwrap_or_default().into());
         sheet.set_open(true);
@@ -557,10 +559,10 @@ impl Start {
         }
     }
 
-    /// Velocity is portable, so its file can move.
-    fn repair(&self) -> Result<()> {
+    /// Velocity is portable, so its file can move. With `newest` an older copy hands over too.
+    fn repair(&self, newest: bool) -> Result<()> {
         match self.owner() {
-            Some(owner) if !owner.is_file() => self.run.set(NAME, &self.command()),
+            Some(owner) if !owner.is_file() || (newest && crate::default_explorer::outdated(&owner, &self.exe)) => self.run.set(NAME, &self.command()),
             _ => Ok(()),
         }
     }
@@ -569,7 +571,7 @@ impl Start {
 /// Runs in the background, because the registry can wait for the disk.
 pub(crate) fn repair() {
     std::thread::spawn(|| {
-        if let Err(error) = Start::here().and_then(|start| start.repair()) {
+        if let Err(error) = Start::here().and_then(|start| start.repair(!cfg!(debug_assertions))) {
             tracing::warn!(%error, "Could not repair starting with Windows");
         }
     });
@@ -603,7 +605,7 @@ mod tests {
         std::fs::write(folder.path().join("Velocity one.exe"), "").unwrap();
         let first = start("Velocity one.exe");
         assert!(!first.on() && first.owner().is_none());
-        first.repair().unwrap();
+        first.repair(false).unwrap();
         assert!(!first.on(), "Nothing is turned on without being asked");
         first.turn(true).unwrap();
         assert!(first.on() && first.run.text(NAME).unwrap().ends_with("one.exe\" --background"));
@@ -611,10 +613,10 @@ mod tests {
         // Another copy leaves it alone until the first one is gone.
         let second = start("two.exe");
         assert!(!second.on());
-        second.repair().unwrap();
+        second.repair(false).unwrap();
         assert!(first.on());
         std::fs::remove_file(&first.exe).unwrap();
-        second.repair().unwrap();
+        second.repair(false).unwrap();
         assert!(second.on() && !first.on());
 
         // Task Manager can turn it off. Turning it on again here counts.

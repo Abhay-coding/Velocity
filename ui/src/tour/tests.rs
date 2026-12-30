@@ -1053,6 +1053,8 @@ fn the_ball_moves_while_it_flies_and_rests_with_the_window() {
     desk.set_crumpled(true);
     desk.set_flying(true);
     for (name, x, y, turn) in [("shot-air", 190., 60., 130.), ("shot-in", 251., 160., 200.)] {
+        // Animations count from the last look at the clock, and saving a picture can take longer than the burst.
+        slint::platform::update_timers_and_animations();
         desk.set_scored(name == "shot-in");
         desk.set_cheer("Swish!".into());
         if name == "shot-in" {

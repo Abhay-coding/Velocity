@@ -547,6 +547,8 @@ fn also(chord: &str) -> Option<Action> {
         "F4" => Action::Terminal,
         "F11" => Action::Preview,
         "F3" => Action::Split,
+        "Alt+D" => Action::Address,
+        "Ctrl+E" => Action::Filter,
         _ => return None,
     })
 }
@@ -559,6 +561,11 @@ const RESERVED: &[&str] = &[
     "Ctrl+Shift+L",
     "Alt+F4",
     "Alt+Space",
+    // The window takes these for tabs, panes and their layout before any command.
+    "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
+    "Alt+1", "Alt+2", "Alt+3", "Alt+4",
+    "Alt+Shift+U", "Alt+Shift+V", "Alt+Shift+H", "Alt+Shift+T", "Alt+Shift+C", "Alt+Shift+W",
+    "Alt+Shift+Right", "Alt+Shift+Down",
 ];
 
 impl Settings {
@@ -1341,4 +1348,32 @@ fn traded_shortcuts_and_the_toolbar_survive_a_restart() {
         assert!(key.is_empty() || (valid_chord(key) && !RESERVED.contains(&key)), "{key} cannot be chosen again");
         assert!(key.is_empty() || Action::ALL[..index].iter().all(|other| other.default_key() != key), "{key} is used twice");
     }
+}
+
+#[test]
+fn keys_from_file_explorer_work_and_the_keys_of_tabs_and_panes_stay_taken() {
+    assert_eq!(also("Alt+D"), Some(Action::Address));
+    assert_eq!(also("Ctrl+E"), Some(Action::Filter));
+    let commands = Commands::new(None);
+    // A second key is free to be given away.
+    commands.assign(Action::Copy, "Alt+D").unwrap();
+    for key in ["Ctrl+1", "Ctrl+9", "Alt+1", "Alt+4", "Alt+Shift+Right", "Alt+Shift+W"] {
+        assert!(commands.assign(Action::Copy, key).is_err(), "{key} would never arrive");
+    }
+    assert_eq!(commands.shortcut_label(Action::Copy), "Alt+D");
+}
+
+#[test]
+fn a_saved_key_that_is_now_taken_is_left_out_and_the_others_stay() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("commands.toml");
+    let commands = Commands::new(Some(file.clone()));
+    commands.assign(Action::Copy, "Ctrl+Alt+7").unwrap();
+    commands.assign(Action::Cut, "Ctrl+Alt+8").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("Ctrl+Alt+7"));
+    std::fs::write(&file, text.replace("Ctrl+Alt+7", "Ctrl+7")).unwrap();
+    let again = Commands::new(Some(file));
+    assert_eq!(again.shortcut_label(Action::Copy), "Ctrl+C");
+    assert_eq!(again.shortcut_label(Action::Cut), "Ctrl+Alt+8");
 }

@@ -410,6 +410,7 @@ pub struct MftProvider {
     indexed_files: Arc<RwLock<Vec<MftFileEntry>>>,
     scan: Mutex<()>,
     pause: watch::Sender<bool>,
+    updated: RwLock<Option<u64>>,
     last_stats: Arc<RwLock<Option<IndexStats>>>,
     exclude_globset: Option<Arc<GlobSet>>,
 }
@@ -458,6 +459,7 @@ impl MftProvider {
             indexed_files: Arc::new(RwLock::new(Vec::new())),
             scan: Mutex::new(()),
             pause: watch::channel(false).0,
+            updated: RwLock::new(None),
             last_stats: Arc::new(RwLock::new(None)),
             exclude_globset,
         }
@@ -535,18 +537,15 @@ impl IndexProvider for MftProvider {
         let stats = IndexStats {
             total_files: files.len() as u64,
             total_size: files.iter().map(|f| f.size).sum(),
-            index_size_bytes: 0, // TODO: calculate actual index size
-            last_updated: Some(std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()),
+            index_size_bytes: None,
+            last_updated: *self.updated.read().await,
             drives_indexed: vec![self.indexed_drive.clone()],
             is_indexing,
             indexing_progress: if is_indexing {
                 Some(IndexingProgress {
                     current_drive: self.indexed_drive.clone(),
                     files_processed: files.len() as u64,
-                    estimated_total: files.len() as u64 * 2, // rough estimate
+                    estimated_total: None,
                     current_path: None,
                 })
             } else {
@@ -582,6 +581,7 @@ impl IndexProvider for MftProvider {
             }
             wait_for_indexing(&mut pause).await;
             *self.indexed_files.write().await = entries_with_paths;
+            *self.updated.write().await = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|time| time.as_secs());
             Ok(())
         }
     }
@@ -710,6 +710,8 @@ mod tests {
         assert_eq!(provider.stats().await.unwrap().drives_indexed, ["D:"]);
         let _scan = provider.scan.lock().await;
         let stats = provider.stats().await.unwrap();
-        assert_eq!(stats.indexing_progress.unwrap().current_drive, "D:");
+        assert_eq!((stats.last_updated, stats.index_size_bytes), (None, None), "Nothing is claimed before the first index");
+        let progress = stats.indexing_progress.unwrap();
+        assert_eq!((progress.current_drive.as_str(), progress.estimated_total), ("D:", None));
     }
 }

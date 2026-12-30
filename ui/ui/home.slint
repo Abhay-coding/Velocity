@@ -8,6 +8,9 @@ export struct HomeItem {
     folder: bool,
     category: string,
     color: int,
+    // The picture and the color that the user gave to a folder. The color counts from 1.
+    picture: image,
+    decoration: int,
     // The part of a drive that is in use, or -1.
     used: float,
     // It was there once, but not now.
@@ -67,7 +70,7 @@ component HomeTile inherits Rectangle {
     callback open(new-tab: bool);
     callback remove();
     property <length> scale: 1px * Theme.text-scale;
-    property <color> tone: item.glyph == "tag" ? Theme.tag(item.color) : item.glyph == "music" ? Theme.danger : item.glyph == "picture" ? Theme.picture : item.glyph == "video" ? Theme.media :
+    property <color> tone: item.decoration > 0 ? Theme.tag(item.decoration - 1) : item.glyph == "tag" ? Theme.tag(item.color) : item.glyph == "music" ? Theme.danger : item.glyph == "picture" ? Theme.picture : item.glyph == "video" ? Theme.media :
         (item.glyph == "" && item.folder) || item.glyph == "pin" ? Theme.folder : Theme.document;
     property <bool> lifted: touch.has-hover && !item.missing;
     border-radius: 13px; border-width: keys.has-focus ? 2px : 1px;
@@ -99,9 +102,10 @@ component HomeTile inherits Rectangle {
             Rectangle {
                 width: 38 * scale; height: 38 * scale; border-radius: 11px;
                 background: Theme.high-contrast ? transparent : tone.with-alpha(Theme.dark ? 0.15 : 0.11);
-                if item.glyph == "": EntryIcon { width: round(24 * scale / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; }
+                if item.picture.width > 0: Image { width: round(28 * scale / 1phx) * 1phx; height: self.width; source: item.picture; image-fit: contain; }
+                if item.picture.width == 0 && item.glyph == "": EntryIcon { folder-color: item.decoration; width: round(24 * scale / 1phx) * 1phx; height: self.width; folder: item.folder; category: item.category; }
                 if item.glyph == "tag": Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.tag(item.color); }
-                if item.glyph != "" && item.glyph != "tag": Image { width: round(24 * scale / 1phx) * 1phx; height: self.width; source: PlaceArt.of(item.glyph); }
+                if item.picture.width == 0 && item.glyph != "" && item.glyph != "tag": Image { colorize: item.decoration > 0 && !Theme.high-contrast ? tone : transparent; width: round(24 * scale / 1phx) * 1phx; height: self.width; source: PlaceArt.of(item.glyph); }
             }
         }
         VerticalLayout {

@@ -215,7 +215,9 @@ impl EventQuery {
 pub struct IndexStats {
     pub total_files: u64,
     pub total_size: u64,
-    pub index_size_bytes: u64,
+    /// None when the provider does not measure it.
+    pub index_size_bytes: Option<u64>,
+    /// When the index was last completed, in seconds since 1970.
     pub last_updated: Option<u64>,
     pub drives_indexed: Vec<String>,
     pub is_indexing: bool,
@@ -226,7 +228,8 @@ pub struct IndexStats {
 pub struct IndexingProgress {
     pub current_drive: String,
     pub files_processed: u64,
-    pub estimated_total: u64,
+    /// None when the total is not known yet.
+    pub estimated_total: Option<u64>,
     pub current_path: Option<String>,
 }
 

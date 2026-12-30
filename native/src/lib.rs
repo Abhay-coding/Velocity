@@ -1283,7 +1283,7 @@ impl IndexProvider for FolderProvider {
                 .filter(|entry| !entry.is_directory)
                 .count() as u64,
             total_size: state.entries.iter().map(|entry| entry.size()).sum(),
-            index_size_bytes: 0,
+            index_size_bytes: None,
             last_updated: state.last_updated,
             drives_indexed: state
                 .status
@@ -1296,7 +1296,7 @@ impl IndexProvider for FolderProvider {
             indexing_progress: current.map(|root| IndexingProgress {
                 current_drive: root.root.display().to_string(),
                 files_processed: root.entries,
-                estimated_total: 0,
+                estimated_total: None,
                 current_path: None,
             }),
         })

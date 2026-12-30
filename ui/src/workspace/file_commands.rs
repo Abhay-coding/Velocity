@@ -9,7 +9,7 @@ use std::{
 
 use slint::ComponentHandle;
 
-use crate::{file_jobs, FileCommand, WorkspaceWindow};
+use crate::{file_jobs, words, FileCommand, WorkspaceWindow};
 
 use super::{clipboard, model::Workspace, paint_marks, paint_pane, Browser};
 
@@ -72,11 +72,13 @@ impl Browser {
             let files = owner.selected_files();
             let context = owner.state.lock().unwrap().active().map(|tab| tab.active().key(tab.id));
             let Some(ids) = plan.checked(&files).filter(|_| ui.get_browsing() && context == Some(key)) else {
-                ui.set_action_notice("Selection changed. Review the items again.".into());
+                ui.set_action_notice(words::say("Selection changed. Review the items again.", &[]).into());
                 return;
             };
             let mut request = super::queue::Request::new(super::queue::Kind::Recycle, files, None);
             request.reviewed = Some(ids);
+            // A player would keep its file from leaving.
+            ui.global::<crate::PreviewHost>().invoke_media_stop();
             owner.enqueue(&ui, request);
         });
         ui.on_file_command(move |command| {
@@ -159,7 +161,7 @@ impl Browser {
             FileCommand::Delete => {
                 let files = self.selected_files();
                 if files.is_empty() {
-                    ui.set_action_notice("Select files or folders first".into());
+                    ui.set_action_notice(words::say("Select files or folders first", &[]).into());
                     return;
                 }
                 if !crate::options::asks_before_deleting() {
@@ -543,18 +545,13 @@ pub(super) fn name_stem(name: &str, folder: bool) -> i32 {
 }
 
 fn count(items: usize) -> String {
-    format!("{items} {}", if items == 1 { "item" } else { "items" })
+    words::count(items as u64, "item")
 }
 
 pub(super) fn delete_prompt(files: &[PathBuf]) -> String {
     match files {
-        [file] => format!(
-            "Move \"{}\" to the Recycle Bin?",
-            file.file_name()
-                .unwrap_or(file.as_os_str())
-                .to_string_lossy()
-        ),
-        _ => format!("Move {} to the Recycle Bin?", count(files.len())),
+        [file] => words::say("Move “{}” to the Recycle Bin?", &[&file.file_name().unwrap_or(file.as_os_str()).to_string_lossy()]),
+        _ => words::say("Move {} to the Recycle Bin?", &[&count(files.len())]),
     }
 }
 

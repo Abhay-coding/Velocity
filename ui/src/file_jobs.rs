@@ -1794,7 +1794,7 @@ impl std::error::Error for RecycleReviewRequired {}
 
 pub(crate) fn recycle_problem(error: &anyhow::Error) -> (String, bool) {
     if error.downcast_ref::<RecycleReviewRequired>().is_some() {
-        return (error.to_string(), false);
+        return (crate::words::say(&error.to_string(), &[]), false);
     }
     let locked = error.chain().any(|cause| {
         cause.downcast_ref::<io::Error>().is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
@@ -1803,7 +1803,7 @@ pub(crate) fn recycle_problem(error: &anyhow::Error) -> (String, bool) {
             })
     });
     if locked {
-        return ("This item is in use. Close its preview or the app using it, then try again.".to_owned(), true);
+        return (crate::words::say("This item is in use. Close its preview or the app using it, then try again.", &[]), true);
     }
     (format!("{error:#}"), true)
 }

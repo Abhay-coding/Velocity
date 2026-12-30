@@ -66,6 +66,7 @@ mod bookmarks;
 mod shell_windows;
 mod settled;
 mod window_placement;
+mod words;
 mod windows_menu;
 mod workspace;
 
@@ -1954,6 +1955,16 @@ fn register_shortcut(ui: &SearchBar, key: &str, placement: SearchPlacement) -> s
     })
 }
 
+/// Windows can refuse the front to a program that did not get the last key. A key without a meaning makes it so.
+fn bring_forward(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    unsafe { SetForegroundWindow(hwnd) };
+    if window_placement::foreground_window() != hwnd as usize {
+        folder_key::tap_nothing();
+        unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
 fn show_window(ui: SearchBar) {
     show_window_at(ui, window_placement::foreground_window(), SearchPlacement::LastPosition);
 }
@@ -1968,19 +1979,23 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
     frame::install(&ui);
     ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        IsIconic, ShowWindow, SW_RESTORE,
     };
     if let Some(hwnd) = window_placement::window_handle(ui.window()) {
         unsafe {
             if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
         }
         window_placement::position(ui.window(), foreground, placement);
-        unsafe { SetForegroundWindow(hwnd); }
+        bring_forward(hwnd);
         // The destination monitor can change the physical window size after the move.
         let weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(75), move || {
             if let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) {
                 window_placement::position(ui.window(), foreground, placement);
+                // The window that was in front, such as an overlay, can take its place back once.
+                if window_placement::foreground_window() == foreground && foreground != hwnd as usize {
+                    bring_forward(hwnd);
+                }
             }
         });
     }

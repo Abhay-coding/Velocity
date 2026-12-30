@@ -123,9 +123,10 @@ impl Browser {
                 let files = menu.targets(&ui).files;
                 let Some(ids) = plan.checked(&files).filter(|_| !ui.get_browsing()
                     && SearchContext::current(&ui) == context) else {
-                    menu.notify(&ui, "Selection changed. Review the items again.");
+                    menu.notify(&ui, &crate::words::say("Selection changed. Review the items again.", &[]));
                     return;
                 };
+                ui.global::<crate::PreviewHost>().invoke_media_stop();
                 menu.delete(&ui, files, Some(ids));
             }
         });

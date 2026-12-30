@@ -19,6 +19,7 @@ use crate::{
         Secret,
     },
     phones,
+    words::{self, say},
     file_jobs::{self, Conflict, Problem, Progress, Question, Receipt, Transfer, TransferControl},
 };
 
@@ -723,7 +724,7 @@ impl Queue {
                     job.phase = Phase::Asking;
                 });
                 outcome.ended = false;
-                outcome.message = TAKEN.into();
+                outcome.message = say(TAKEN, &[]);
                 return outcome;
             }
         }
@@ -787,7 +788,7 @@ impl Queue {
                         problems.lock().unwrap().push(Problem {
                             source: item.source,
                             folder: target,
-                            reason: "This name became taken during the transfer. Try again to review the conflict.".into(),
+                            reason: say("This name became taken during the transfer. Try again to review the conflict.", &[]),
                             retry: true,
                         });
                     } else {
@@ -800,7 +801,7 @@ impl Queue {
                         self.edit(id, |job| {
                             job.items = std::iter::once(item).chain(waiting).collect();
                             if lost {
-                                job.message = format!("Stopped. The drive is full or unavailable · {error:#}");
+                                job.message = say("Stopped. The drive is full or unavailable · {}", &[&format!("{error:#}")]);
                             }
                         });
                         break;
@@ -912,7 +913,7 @@ impl Queue {
                 job.phase = Phase::Asking;
             });
             outcome.ended = false;
-            outcome.message = TAKEN.into();
+            outcome.message = say(TAKEN, &[]);
             return;
         }
         let full = shape.and_then(|_| {
@@ -980,7 +981,7 @@ impl Queue {
                 self.edit(id, |job| {
                     job.items = std::iter::once(item).chain(back(plans.collect())).collect();
                     if let (true, Err(error)) = (lost, &result) {
-                        job.message = format!("Stopped. The drive is full or unavailable · {error:#}");
+                        job.message = say("Stopped. The drive is full or unavailable · {}", &[&format!("{error:#}")]);
                     }
                 });
                 break;
@@ -1006,7 +1007,7 @@ impl Queue {
                 job.phase = Phase::Asking;
             });
             outcome.ended = false;
-            outcome.message = TAKEN.into();
+            outcome.message = say(TAKEN, &[]);
             return;
         }
         drop(undecided);
@@ -1055,7 +1056,7 @@ impl Queue {
                 job.phase = Phase::Asking;
             });
             outcome.ended = false;
-            outcome.message = TAKEN.into();
+            outcome.message = say(TAKEN, &[]);
             return;
         }
         let mut plans = Vec::new();
@@ -1111,7 +1112,7 @@ impl Queue {
             match result {
                 Err(_) if canceled => again = vec![item],
                 Err(error) if file_jobs::drive_lost(&error) => {
-                    halt = Some(format!("Stopped. The drive is full or unavailable · {error:#}"));
+                    halt = Some(say("Stopped. The drive is full or unavailable · {}", &[&format!("{error:#}")]));
                     again = vec![item];
                 }
                 Err(error) => problems.lock().unwrap().push(Problem { source: item.source, folder: place, reason: format!("{error:#}"), retry: true }),
@@ -1310,8 +1311,8 @@ impl Queue {
             if let Some(free) = file_jobs::free_space(place) {
                 let required = volumes.entry((volume, volume.is_none().then_some(place))).or_insert(0u64);
                 *required = required.saturating_add(needed);
-                ensure!(*required <= free, "Not enough space. This needs {} and the drive has {} free",
-                    crate::format_bytes(*required), crate::format_bytes(free));
+                ensure!(*required <= free, say("Not enough space. This needs {} and the drive has {} free",
+                    &[&crate::format_bytes(*required), &crate::format_bytes(free)]));
             }
         }
         self.edit(id, |job| {
@@ -1377,38 +1378,38 @@ impl Queue {
             let packs = job.kind.packs();
             let stopped = std::mem::take(&mut job.message);
             let files = job.progress.files.load(Ordering::Relaxed);
-            let plural = |count: u64, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
+            let plural = words::count;
             let mut parts = match job.kind {
-                Kind::Recycle => vec![format!("{} sent to the Windows Recycle Bin", job.done)],
-                Kind::Extract(_) => vec![format!("{} extracted", plural(files, "file"))],
-                Kind::Import => vec![format!("{} copied from the phone", plural(files, "file"))],
-                Kind::Test if job.phase == Phase::Done => vec![format!("No problems found in {}", plural(files, "file"))],
-                Kind::Test => vec![format!("{} right", plural(files, "file"))],
+                Kind::Recycle => vec![say("{} sent to the Windows Recycle Bin", &[&job.done])],
+                Kind::Extract(_) => vec![say("{} extracted", &[&plural(files, "file")])],
+                Kind::Import => vec![say("{} copied from the phone", &[&plural(files, "file")])],
+                Kind::Test if job.phase == Phase::Done => vec![say("No problems found in {}", &[&plural(files, "file")])],
+                Kind::Test => vec![say("{} right", &[&plural(files, "file")])],
                 _ if packs => vec![],
-                _ => vec![format!("{} completed", job.done), format!("{} skipped", job.skipped), format!("{failed} failed")],
+                _ => vec![say("{} completed", &[&job.done]), say("{} skipped", &[&job.skipped]), say("{} failed", &[&failed])],
             };
             if job.kind.unpacks() || job.kind == Kind::Import {
                 if job.phase == Phase::Canceled && job.kind != Kind::Import {
                     parts.clear();
                 }
                 if job.skipped > 0 {
-                    parts.push(format!("{} left out, because the name is taken", job.skipped));
+                    parts.push(say("{} left out, because the name is taken", &[&job.skipped]));
                 }
                 if failed > 0 {
                     parts.push(plural(failed as u64, "problem"));
                 }
             }
             if job.kind == Kind::Recycle && failed > 0 {
-                parts.push(format!("{failed} failed"));
+                parts.push(say("{} failed", &[&failed]));
             }
             if packs && failed > 0 {
-                parts.push(format!("{} left out", plural(failed as u64, "item")));
+                parts.push(say("{} left out", &[&plural(failed as u64, "item")]));
             }
             if job.left > 0 && !packs {
                 parts.push(match job.kind {
-                    Kind::Extract(_) => format!("{} not extracted", plural(job.left as u64, "archive")),
-                    Kind::Test => format!("{} not tested", plural(job.left as u64, "archive")),
-                    _ => format!("{} not started", job.left),
+                    Kind::Extract(_) => say("{} not extracted", &[&plural(job.left as u64, "archive")]),
+                    Kind::Test => say("{} not tested", &[&plural(job.left as u64, "archive")]),
+                    _ => say("{} not started", &[&job.left]),
                 });
             }
             if matches!(job.kind, Kind::Copy | Kind::Move | Kind::Recycle) {
@@ -1423,7 +1424,7 @@ impl Queue {
             if !stopped.is_empty() {
                 parts.insert(0, stopped);
             } else if job.phase == Phase::Canceled {
-                parts.insert(0, "Canceled".into());
+                parts.insert(0, say("Canceled", &[]));
             }
             job.message = parts.join(" · ");
             outcome.message = job.message.clone();
@@ -1501,7 +1502,7 @@ const TAKEN: &str = "Some names are already in use. Choose what to do in Transfe
 fn what(items: &[Item]) -> String {
     match items {
         [item] => item.source.file_name().unwrap_or(item.source.as_os_str()).to_string_lossy().into_owned(),
-        _ => format!("{} items", items.len()),
+        _ => words::count(items.len() as u64, "item"),
     }
 }
 
@@ -1509,18 +1510,18 @@ fn title(kind: Kind, items: &[Item], folder: Option<&Path>, pick: Option<&Pick>)
     let what = match pick {
         Some(pick) => {
             let chosen = pick.names().next().filter(|_| pick.count() == 1).and_then(|name| name.rsplit('/').next()).map(str::to_owned);
-            format!("{} from {}", chosen.unwrap_or_else(|| format!("{} items", pick.count())), what(items))
+            say("{} from {}", &[&chosen.unwrap_or_else(|| words::count(pick.count() as u64, "item")), &what(items)])
         }
         None => what(items),
     };
     let place = folder.map(|folder| folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned());
     match (kind, place) {
-        (Kind::Copy | Kind::Import, Some(place)) => format!("Copy {what} to {place}"),
-        (Kind::Move, Some(place)) => format!("Move {what} to {place}"),
-        (Kind::Extract(_), Some(place)) => format!("Extract {what} to {place}"),
-        (Kind::Extract(_), None) => format!("Extract {what}"),
-        (Kind::Test, _) => format!("Test {what}"),
-        _ => format!("Move {what} to the Recycle Bin"),
+        (Kind::Copy | Kind::Import, Some(place)) => say("Copy {} to {}", &[&what, &place]),
+        (Kind::Move, Some(place)) => say("Move {} to {}", &[&what, &place]),
+        (Kind::Extract(_), Some(place)) => say("Extract {} to {}", &[&what, &place]),
+        (Kind::Extract(_), None) => say("Extract {}", &[&what]),
+        (Kind::Test, _) => say("Test {}", &[&what]),
+        _ => say("Move {} to the Recycle Bin", &[&what]),
     }
 }
 

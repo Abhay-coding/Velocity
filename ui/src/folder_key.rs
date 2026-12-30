@@ -88,6 +88,10 @@ fn tap(key: u16) {
     send(&[stroke(key, 0), stroke(key, KEYEVENTF_KEYUP)]);
 }
 
+pub(crate) fn tap_nothing() {
+    tap(NOTHING);
+}
+
 /// Presses the real keys, as a check that nothing but Velocity answers.
 #[cfg(feature = "desktop-acceptance")]
 pub(crate) fn press() {

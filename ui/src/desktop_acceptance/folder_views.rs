@@ -303,6 +303,38 @@ async fn verify_scroll_frames(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> 
         on_ui(ui, move |ui| ui.invoke_restore_scroll(y)).await?;
         tokio::time::sleep(Duration::from_millis(18)).await;
     }
+    report_frames("at a fixed pace")?;
+    // The pauses above are longer than a frame, so this asks for the next position as soon as one was drawn.
+    *FRAMES.lock().unwrap() = Some(vec![]);
+    let (weak, seen) = (ui.clone(), std::cell::Cell::new(0));
+    let steps = 180;
+    let started = Instant::now();
+    on_ui(ui, move |_| {
+        let timer = std::rc::Rc::new(slint::Timer::default());
+        let own = timer.clone();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(1), move || {
+            let drawn = FRAMES.lock().unwrap().as_ref().map_or(usize::MAX, Vec::len);
+            if drawn >= steps {
+                return own.stop();
+            }
+            if drawn >= seen.get() {
+                seen.set(drawn + 1);
+                if let Some(ui) = weak.upgrade() {
+                    let step = drawn % 60;
+                    ui.invoke_restore_scroll(if step < 30 { step } else { 59 - step } as f32 * 40.);
+                    ui.window().request_redraw();
+                }
+            }
+        });
+    })
+    .await?;
+    while FRAMES.lock().unwrap().as_ref().is_some_and(|frames| frames.len() < steps) && started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    report_frames("as fast as it draws")
+}
+
+fn report_frames(pace: &str) -> VelocityResult<()> {
     let frames = FRAMES.lock().unwrap().take().unwrap_or_default();
     let mut gaps = frames
         .windows(2)
@@ -314,8 +346,9 @@ async fn verify_scroll_frames(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> 
     }
     let percentile = |pct: usize| gaps[(gaps.len() * pct).div_ceil(100) - 1];
     println!(
-        "Workspace scrolling captured {} frame intervals, p95 {:.1} ms, p99 {:.1} ms",
+        "Workspace scrolling {pace} captured {} frame intervals, median {:.1} ms, p95 {:.1} ms, p99 {:.1} ms",
         gaps.len(),
+        percentile(50),
         percentile(95),
         percentile(99)
     );

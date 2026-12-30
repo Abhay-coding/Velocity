@@ -8,6 +8,8 @@ param(
     [switch]$Discovery,
     [switch]$Integrations,
     [switch]$Software,
+    # An optimized build, for timings that say something about the published program.
+    [switch]$Release,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Target,
     [ValidateSet('1.0', '1.25', '1.5', '1.75', '2.0')][string]$Scale
 )
@@ -25,6 +27,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repo
 try {
     $buildArgs = @('build', '--locked', '-p', 'velocity-ui', '--features', 'desktop-acceptance')
+    if ($Release) { $buildArgs += '--release' }
     if ($Target) { $buildArgs += @('--target', $Target) }
     cargo @buildArgs
     if ($LASTEXITCODE) { throw "Desktop acceptance build exited with code $LASTEXITCODE." }
@@ -94,7 +97,8 @@ try {
             $_.LastWriteTime = $now.AddSeconds(-60 - $place)
             $place += 10
         }
-        $binary = if ($Target) { Join-Path $targetDir "$Target/debug/velocity-ui.exe" } else { Join-Path $targetDir 'debug/velocity-ui.exe' }
+        $profileName = if ($Release) { 'release' } else { 'debug' }
+        $binary = if ($Target) { Join-Path $targetDir "$Target/$profileName/velocity-ui.exe" } else { Join-Path $targetDir "$profileName/velocity-ui.exe" }
         Copy-Item -LiteralPath $binary -Destination $stage
         $excluded = Join-Path $stage 'phase-three-excluded'
         $null = New-Item -ItemType Directory -Path $excluded

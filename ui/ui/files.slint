@@ -262,12 +262,12 @@ export component TransferPanel inherits Rectangle {
             vertical-stretch: 0; spacing: 6px;
             Text { text: @tr("Velocity" => "Transfers"); color: Theme.ink; font-size: 16px * Theme.text-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
             Button { text: @tr("Velocity" => "Clear finished"); compact: true; quiet: true; enabled: FileDesk.transfers.length > FileDesk.transfers-active; clicked => { FileDesk.transfer-action(0, 6); } }
-            Button { text: @tr("Velocity" => "Close"); accessible-name: "Close transfers"; compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
+            Button { text: @tr("Velocity" => "Close"); accessible-name: @tr("Velocity" => "Close transfers"); compact: true; quiet: true; hide-caption: true; glyph: "M 4 4 L 12 12 M 12 4 L 4 12"; clicked => { close(); } }
         }
         if FileDesk.transfers.length == 0: VerticalLayout {
             vertical-stretch: 1; alignment: center; spacing: 6px;
-            Text { text: "No transfers yet"; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-alignment: center; }
-            Text { text: "Copies, moves, deletes and archives appear here with their progress."; color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: @tr("Velocity" => "No transfers yet"); color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-alignment: center; }
+            Text { text: @tr("Velocity" => "Copies, moves, deletes and archives appear here with their progress."); color: Theme.muted; font-size: 12px * Theme.text-scale; horizontal-alignment: center; wrap: word-wrap; }
         }
         if FileDesk.transfers.length > 0: ListView {
             vertical-stretch: 1; min-height: 0px; horizontal-scrollbar-policy: always-off; accessible-label: @tr("Velocity" => "Transfers");
@@ -295,14 +295,14 @@ export component TransferPanel inherits Rectangle {
                     if job.state == 9: PasswordPrompt { job: job.id; }
                     if job.state != 9: HorizontalLayout {
                         spacing: 5px; alignment: start;
-                        if job.state < 4: Button { text: job.state == 3 ? "Resume" : "Pause"; compact: true; clicked => { FileDesk.transfer-action(job.id, 0); } }
+                        if job.state < 4: Button { text: job.state == 3 ? @tr("Velocity" => "Resume") : @tr("Velocity" => "Pause"); compact: true; clicked => { FileDesk.transfer-action(job.id, 0); } }
                         if job.state == 4 && job.conflict-kind < 0: Button { text: @tr("Velocity" => "Keep both"); primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 4); } }
-                        if job.state == 4 && job.conflict-kind < 0: Button { text: "Skip these"; compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
-                        if job.state == 4 && job.conflict-kind < 0: Button { text: "Replace"; accessible-name: "Replace. Existing files go to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
+                        if job.state == 4 && job.conflict-kind < 0: Button { text: @tr("Velocity" => "Skip these"); compact: true; clicked => { FileDesk.transfer-action(job.id, 3); } }
+                        if job.state == 4 && job.conflict-kind < 0: Button { text: @tr("Velocity" => "Replace"); accessible-name: @tr("Velocity" => "Replace. Existing files go to the Recycle Bin"); compact: true; clicked => { FileDesk.transfer-action(job.id, 5); } }
                         if job.retry: Button { text: @tr("Velocity" => "Try again"); primary: true; compact: true; clicked => { FileDesk.transfer-action(job.id, 2); } }
-                        if job.state == 8: Button { text: "Extract anyway"; compact: true; clicked => { FileDesk.transfer-action(job.id, 8); } }
+                        if job.state == 8: Button { text: @tr("Velocity" => "Extract anyway"); compact: true; clicked => { FileDesk.transfer-action(job.id, 8); } }
                         if job.state <= 4 || job.state == 8: Button { text: @tr("Velocity" => "Cancel"); compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 1); } }
-                        if job.state == 5 && job.originals: Button { text: "Recycle originals"; accessible-name: "Move the compressed files to the Recycle Bin"; compact: true; clicked => { FileDesk.transfer-action(job.id, 9); } }
+                        if job.state == 5 && job.originals: Button { text: @tr("Velocity" => "Recycle originals"); accessible-name: @tr("Velocity" => "Move the compressed files to the Recycle Bin"); compact: true; clicked => { FileDesk.transfer-action(job.id, 9); } }
                         if job.state > 4 && job.state < 8 && job.reveal: Button { text: @tr("Velocity" => "Show folder"); compact: true; quiet: true; clicked => { FileDesk.transfer-action(job.id, 7); } }
                     }
                 }

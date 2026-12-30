@@ -885,6 +885,31 @@ impl Tour<'_> {
         .ok_or_else(|| failure(&format!("Could not capture {name}")))
     }
 
+    /// The question before a delete, which Escape answers with no.
+    async fn delete_question(&self) -> VelocityResult<()> {
+        let folder = self.root.join("Reports");
+        let long = "Quarterly overview of every project with all of its open questions and the answers from the last meeting.pdf";
+        std::fs::create_dir_all(&folder)?;
+        for name in [long, "Notes.txt"] {
+            std::fs::write(folder.join(name), "draft")?;
+        }
+        self.go(folder.clone()).await?;
+        for (name, picture, dark) in [("Notes.txt", "delete-dark", true), (long, "delete-light", false)] {
+            self.pick(name).await?;
+            on_ui(self.ui, move |ui| {
+                ui.global::<Theme>().set_dark(dark);
+                ui.invoke_file_command(FileCommand::Delete);
+            })
+            .await?;
+            ui_wait(self.ui, "the reviewed file", |ui| ui.get_confirm_recycle() && ui.get_recycle_ready()).await?;
+            self.shot(picture).await?;
+            on_ui(self.ui, |ui| ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() })).await?;
+            ui_wait(self.ui, "the closed question", |ui| !ui.get_confirm_recycle()).await?;
+            ensure(folder.join(name).is_file(), "Escape did not keep the file")?;
+        }
+        on_ui(self.ui, |ui| ui.global::<Theme>().set_dark(true)).await
+    }
+
     /// Recycle Shot from the first look to a score, with a file that is never recycled.
     async fn shot_game(&self) -> VelocityResult<()> {
         let folder = self.root.join("Studio");
@@ -2076,6 +2101,7 @@ pub(super) async fn verify(ui: &Weak<SearchBar>, root: &Path) -> VelocityResult<
     stage!(hints);
     stage!(icons);
     stage!(toolbar);
+    stage!(delete_question);
     stage!(shot_game);
     stage!(tour);
     stage!(welcome);

@@ -376,7 +376,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert!(desk.ui.get_confirm_recycle());
     assert_eq!(
         desk.ui.get_delete_prompt(),
-        "Move \"New\" to the Recycle Bin?"
+        "Move “New” to the Recycle Bin?"
     );
     desk.turn();
     desk.press(&[], Key::Escape);
@@ -581,7 +581,7 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.press(&[], Key::Delete);
     assert_eq!(
         desk.ui.get_result_delete(),
-        "Move \"new.txt\" to the Recycle Bin?"
+        "Move “new.txt” to the Recycle Bin?"
     );
     desk.turn();
     desk.press(&[], Key::Escape);

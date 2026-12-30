@@ -143,7 +143,7 @@ Copying, moving or deleting a folder always includes its hidden items, and searc
 
 Choose **Settings → Commands → Toolbar** to add, remove and reorder commands. **Restore default** brings back the original toolbar. In a narrow window, commands that do not fit stay available with **Ctrl+K**. Rest the pointer on any button to see what it does and its shortcut.
 
-Choose **Settings → Commands → Keyboard shortcuts** to change the keys of a command, including Copy, Paste, Rename and Delete. A key can belong to one command only. **Restore all default shortcuts** at the end of that list resets every key. These keys cannot be changed: **Ctrl+K**, **Shift+F10**, **Ctrl+Tab**, **Ctrl+Shift+L**, and the keys that move the selection.
+Choose **Settings → Commands → Keyboard shortcuts** to change the keys of a command, including Copy, Paste, Rename and Delete. A key can belong to one command only. **Restore all default shortcuts** at the end of that list resets every key. These keys cannot be changed: **Ctrl+K**, **Shift+F10**, **Ctrl+Tab**, **Ctrl+Shift+L**, **Ctrl+1** to **Ctrl+9** for tabs, **Alt+1** to **Alt+4** for panes, the **Alt+Shift** keys that arrange panes, and the keys that move the selection. **Alt+D** goes to the address and **Ctrl+E** to the filter, as in File Explorer, unless you give them to another command.
 
 ## Limits and speed
 
