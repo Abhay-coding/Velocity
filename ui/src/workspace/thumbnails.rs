@@ -26,13 +26,18 @@ struct Held {
     revision: SharedString,
     /// Row, picture bytes and the edge it was made for. No picture is remembered as zero bytes.
     rows: HashMap<usize, (usize, u32)>,
+    bytes: usize,
 }
 
 impl Held {
+    fn record(&mut self, row: usize, bytes: usize, edge: u32) {
+        let previous = self.rows.insert(row, (bytes, edge)).map_or(0, |entry| entry.0);
+        self.bytes = self.bytes - previous + bytes;
+    }
+
     /// Takes the rows that are furthest from the visible ones until the rest fits.
     fn trim(&mut self, visible: (usize, usize), most: usize) -> Vec<usize> {
-        let mut bytes: usize = self.rows.values().map(|(bytes, _)| bytes).sum();
-        if bytes <= most {
+        if self.bytes <= most {
             return vec![];
         }
         let away = |row: usize| if row < visible.0 { visible.0 - row } else { (row + 1).saturating_sub(visible.1) };
@@ -40,10 +45,10 @@ impl Held {
         far.sort_by_key(|row| std::cmp::Reverse(away(*row)));
         let mut gone = vec![];
         for row in far {
-            if bytes <= most {
+            if self.bytes <= most {
                 break;
             }
-            bytes -= self.rows.remove(&row).map_or(0, |(bytes, _)| bytes);
+            self.bytes -= self.rows.remove(&row).map_or(0, |(bytes, _)| bytes);
             gone.push(row);
         }
         gone
@@ -95,13 +100,13 @@ impl Thumbnails {
     }
 
     /// Rows that already have a picture of at least this size.
-    pub fn ready(&self, slot: usize, revision: &SharedString, edge: u32) -> HashSet<usize> {
+    pub fn ready(&self, slot: usize, revision: &SharedString, edge: u32, wanted: std::ops::Range<usize>) -> HashSet<usize> {
         let mut held = self.held.lock().unwrap();
         let held = &mut held[slot];
         if held.revision != *revision {
-            *held = Held { revision: revision.clone(), rows: HashMap::new() };
+            *held = Held { revision: revision.clone(), ..Held::default() };
         }
-        held.rows.iter().filter(|(_, (_, made))| *made >= edge).map(|(row, _)| *row).collect()
+        wanted.filter(|row| held.rows.get(row).is_some_and(|(_, made)| *made >= edge)).collect()
     }
 
     pub fn load(&self, ui: &WorkspaceWindow, wanted: Wanted, token: Arc<AtomicBool>, runtime: &Handle) {
@@ -137,6 +142,9 @@ impl Thumbnails {
                                 picture(path, limit, edge, &token)
                             }
                         });
+                        let image = image.map(|image| {
+                            SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
+                        });
                         let (revision, token, held) = (revision.clone(), token.clone(), held.clone());
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             if !token.load(Ordering::Acquire) {
@@ -167,7 +175,7 @@ fn show(
     ui: &WorkspaceWindow,
     slot: usize,
     revision: &SharedString,
-    (index, image, edge): (usize, Option<image::RgbaImage>, u32),
+    (index, image, edge): (usize, Option<SharedPixelBuffer<slint::Rgba8Pixel>>, u32),
     visible: (usize, usize),
     held: &Mutex<[Held; super::model::MAX_PANES]>,
 ) {
@@ -176,10 +184,9 @@ fn show(
     if pane.revision != *revision || held.revision != *revision || index >= pane.thumbnails.row_count() {
         return;
     }
-    held.rows.insert(index, (image.as_ref().map_or(0, |image| image.as_raw().len()), edge));
+    held.record(index, image.as_ref().map_or(0, |image| image.width() as usize * image.height() as usize * 4), edge);
     if let Some(image) = image {
-        let pixels = SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height());
-        pane.thumbnails.set_row_data(index, Image::from_rgba8(pixels));
+        pane.thumbnails.set_row_data(index, Image::from_rgba8(image));
     }
     for row in held.trim(visible, MOST_BYTES) {
         pane.thumbnails.set_row_data(row, Image::default());
@@ -197,7 +204,7 @@ mod tests {
     fn pictures_far_from_the_visible_rows_leave_first() {
         let mut held = Held::default();
         for row in 0..100 {
-            held.rows.insert(row, (10, 160));
+            held.record(row, 10, 160);
         }
         let gone = held.trim((40, 60), 300);
         assert_eq!(gone.len(), 70);

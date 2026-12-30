@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, watch};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use windows::Win32::System::Ioctl::NTFS_VOLUME_DATA_BUFFER;
 
@@ -234,6 +234,10 @@ impl MftParser {
 
     /// Enumerate all files in MFT (sequential scan)
     pub async fn enumerate_files(&mut self) -> VelocityResult<Vec<MftFileEntry>> {
+        self.scan_files(None).await
+    }
+
+    async fn scan_files(&mut self, mut pause: Option<&mut watch::Receiver<bool>>) -> VelocityResult<Vec<MftFileEntry>> {
         let boot_sector = self.boot_sector.as_ref()
             .ok_or_else(|| VelocityError::Config("Boot sector not loaded".to_string()))?;
         let record_count = self.record_count
@@ -241,6 +245,11 @@ impl MftParser {
         self.record_cache.write().await.clear();
         let mut entries = Vec::new();
         for record_number in 24..record_count {
+            if record_number % 128 == 24 {
+                if let Some(pause) = pause.as_deref_mut() {
+                    wait_for_indexing(pause).await;
+                }
+            }
             let bytes = self.read_record_bytes(record_number, boot_sector)?;
             let Ok(record) = MftRecord::parse(&bytes, record_number, boot_sector) else {
                 continue;
@@ -399,9 +408,24 @@ pub struct MftProvider {
     parser: Arc<RwLock<MftParser>>,
     indexed_drive: String,
     indexed_files: Arc<RwLock<Vec<MftFileEntry>>>,
-    is_indexing: Arc<RwLock<bool>>,
+    scan: Mutex<()>,
+    pause: watch::Sender<bool>,
     last_stats: Arc<RwLock<Option<IndexStats>>>,
     exclude_globset: Option<Arc<GlobSet>>,
+}
+
+async fn wait_for_indexing(pause: &mut watch::Receiver<bool>) {
+    tokio::task::yield_now().await;
+    let _ = pause.wait_for(|paused| !*paused).await;
+}
+
+#[tokio::test]
+async fn a_paused_scan_waits_at_its_checkpoint_until_resumed() {
+    let (pause, mut state) = watch::channel(true);
+    let mut checkpoint = tokio::spawn(async move { wait_for_indexing(&mut state).await });
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut checkpoint).await.is_err());
+    pause.send_replace(false);
+    tokio::time::timeout(std::time::Duration::from_secs(1), checkpoint).await.unwrap().unwrap();
 }
 
 impl MftProvider {
@@ -432,7 +456,8 @@ impl MftProvider {
             parser: Arc::new(RwLock::new(MftParser::new(volume_path))),
             indexed_drive,
             indexed_files: Arc::new(RwLock::new(Vec::new())),
-            is_indexing: Arc::new(RwLock::new(false)),
+            scan: Mutex::new(()),
+            pause: watch::channel(false).0,
             last_stats: Arc::new(RwLock::new(None)),
             exclude_globset,
         }
@@ -505,7 +530,7 @@ impl IndexProvider for MftProvider {
 
     async fn stats(&self) -> VelocityResult<IndexStats> {
         let files = self.indexed_files.read().await;
-        let is_indexing = *self.is_indexing.read().await;
+        let is_indexing = self.scan.try_lock().is_err() && !*self.pause.borrow();
 
         let stats = IndexStats {
             total_files: files.len() as u64,
@@ -534,13 +559,17 @@ impl IndexProvider for MftProvider {
     }
 
     async fn reindex(&self) -> VelocityResult<()> {
-        *self.is_indexing.write().await = true;
-
-        let result = async {
+        let Ok(_scan) = self.scan.try_lock() else { return Ok(()) };
+        let mut pause = self.pause.subscribe();
+        wait_for_indexing(&mut pause).await;
+        {
             let mut parser = self.parser.write().await;
-            let entries = parser.enumerate_files().await?;
+            let entries = parser.scan_files(Some(&mut pause)).await?;
             let mut entries_with_paths = Vec::new();
-            for entry in entries {
+            for (index, entry) in entries.into_iter().enumerate() {
+                if index % 128 == 0 {
+                    wait_for_indexing(&mut pause).await;
+                }
                 let record = parser.read_record(entry.file_reference & 0x0000_ffff_ffff_ffff).await?;
                 if record.header.sequence_number != (entry.file_reference >> 48) as u16 {
                     return Err(VelocityError::Config("Stale indexed file reference".to_string()));
@@ -551,27 +580,27 @@ impl IndexProvider for MftProvider {
                 }
                 entries_with_paths.push(MftFileEntry { path, ..entry });
             }
+            wait_for_indexing(&mut pause).await;
             *self.indexed_files.write().await = entries_with_paths;
             Ok(())
-        }.await;
-        *self.is_indexing.write().await = false;
-        result
+        }
     }
 
     async fn pause_indexing(&self) -> VelocityResult<()> {
-        *self.is_indexing.write().await = false;
+        self.pause.send_replace(true);
         Ok(())
     }
 
     async fn resume_indexing(&self) -> VelocityResult<()> {
+        self.pause.send_replace(false);
         self.reindex().await
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             name: "MFT Parser".to_string(),
-            supports_realtime: true,
-            supports_operators: true,
+            supports_realtime: false,
+            supports_operators: false,
             supports_content_search: false,
             supports_preview: true,
             requires_admin: true,
@@ -580,6 +609,7 @@ impl IndexProvider for MftProvider {
     }
 
     async fn shutdown(&self) -> VelocityResult<()> {
+        self.pause.send_replace(false);
         let mut parser = self.parser.write().await;
         parser.close().await;
         Ok(())
@@ -678,7 +708,7 @@ mod tests {
     async fn stats_show_the_configured_drive_even_while_indexing() {
         let provider = MftProvider::new(PathBuf::from(r"\\.\d:"));
         assert_eq!(provider.stats().await.unwrap().drives_indexed, ["D:"]);
-        *provider.is_indexing.write().await = true;
+        let _scan = provider.scan.lock().await;
         let stats = provider.stats().await.unwrap();
         assert_eq!(stats.indexing_progress.unwrap().current_drive, "D:");
     }

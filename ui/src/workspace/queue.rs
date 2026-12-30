@@ -24,6 +24,7 @@ use crate::{
 
 const AT_ONCE: usize = 2;
 const FINISHED: usize = 30;
+type Choices = HashMap<(PathBuf, PathBuf), (Conflict, Option<String>)>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Kind {
@@ -162,7 +163,7 @@ pub(super) struct Job {
     destination_identity: Option<file_jobs::Identity>,
     reviewed_conflicts: Option<file_jobs::Reviewed>,
     pub pending_conflicts: VecDeque<PendingConflict>,
-    choices: HashMap<(PathBuf, PathBuf), (Conflict, Option<String>)>,
+    choices: Choices,
     pub conflict_step: i32,
     _hold: Option<tempfile::TempDir>,
     _keep: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -190,7 +191,12 @@ impl Job {
         if self.phase == Phase::Done {
             return 1.;
         }
-        let part = if self.bytes == 0 {
+        let part = if self.kind == Kind::Recycle && self.phase == Phase::Running {
+            // Shell attempts advance the bar while Bin receipts are being verified.
+            let processed = self.previous_done + self.problems.len()
+                + self.progress.files.load(Ordering::Relaxed) as usize;
+            (processed as f64 / self.total.max(1) as f64).min(0.98)
+        } else if self.bytes == 0 {
             (self.done + self.skipped + self.problems.len()) as f64 / self.total.max(1) as f64
         } else {
             let work = self.bytes as f64 * if self.verify { 2. } else { 1. };
@@ -530,7 +536,7 @@ impl Queue {
             job.choices.insert((original.source, original.folder), (policy, rename));
             if all && action != 6 {
                 job.pending_conflicts.retain(|conflict| {
-                    if action == 5 && conflict.shape != shape {
+                    if conflict.shape != shape {
                         return true;
                     }
                     job.choices.insert((conflict.source.clone(), conflict.folder.clone()), (policy, None));
@@ -721,7 +727,7 @@ impl Queue {
                 return outcome;
             }
         }
-        if let Err(error) = self.prepare(id, kind, &items, folder.as_deref(), &control) {
+        if let Err(error) = self.prepare(id, kind, &items, folder.as_deref(), &choices, &control) {
             let stop = cancel.load(Ordering::Acquire);
             self.edit(id, |job| {
                 job.items = items;
@@ -1282,31 +1288,36 @@ impl Queue {
         });
     }
 
-    fn prepare(&self, id: i32, kind: Kind, items: &[Item], folder: Option<&Path>, control: &TransferControl<'_>) -> anyhow::Result<()> {
-        let place = items.iter().find_map(|item| item.folder.as_deref()).or(folder);
-        let volume = place.and_then(file_jobs::volume_of);
-        // A move on the same drive only changes names, whatever the size.
-        let data: Vec<_> = items
-            .iter()
-            .filter(|item| {
+    fn prepare(&self, id: i32, kind: Kind, items: &[Item], folder: Option<&Path>, choices: &Choices, control: &TransferControl<'_>) -> anyhow::Result<()> {
+        let mut destinations = std::collections::HashMap::<_, Vec<_>>::new();
+        for item in items {
+            let Some(target) = item.folder.as_deref().or(folder) else { continue };
+            if choices.get(&(item.source.clone(), target.to_owned())) == Some(&(Conflict::Skip, None)) {
+                continue;
+            }
+            destinations.entry(target).or_default().push(&item.source);
+        }
+        let mut volumes = std::collections::HashMap::new();
+        let mut bytes = 0u64;
+        for (place, sources) in destinations {
+            let volume = file_jobs::volume_of(place);
+            let data: Vec<_> = sources.into_iter().filter(|source| {
                 kind == Kind::Copy
-                    || item.source.parent().and_then(file_jobs::volume_of).is_none_or(|from| Some(from) != volume)
-            })
-            .map(|item| item.source.clone())
-            .collect();
-        let (_, bytes) = file_jobs::measure(&data, control)?;
+                    || source.parent().and_then(file_jobs::volume_of).is_none_or(|from| Some(from) != volume)
+            }).cloned().collect();
+            let (_, needed) = file_jobs::measure(&data, control)?;
+            bytes = bytes.saturating_add(needed);
+            if let Some(free) = file_jobs::free_space(place) {
+                let required = volumes.entry((volume, volume.is_none().then_some(place))).or_insert(0u64);
+                *required = required.saturating_add(needed);
+                ensure!(*required <= free, "Not enough space. This needs {} and the drive has {} free",
+                    crate::format_bytes(*required), crate::format_bytes(free));
+            }
+        }
         self.edit(id, |job| {
             job.bytes = bytes;
             job.verify |= kind == Kind::Move && bytes > 0;
         });
-        if let Some(free) = place.and_then(file_jobs::free_space) {
-            ensure!(
-                bytes <= free,
-                "Not enough space. This needs {} and the drive has {} free",
-                crate::format_bytes(bytes),
-                crate::format_bytes(free)
-            );
-        }
         Ok(())
     }
 
@@ -1318,11 +1329,12 @@ impl Queue {
         let receipts = file_jobs::recycle_checked(&paths, reviewed.as_deref(), control, |path, result| {
             handled.insert(path.to_owned());
             if let Err(error) = &result {
+                let (reason, retry) = file_jobs::recycle_problem(error);
                 problems.lock().unwrap().push(Problem {
                     source: path.to_owned(),
                     folder: path.parent().unwrap_or(path).to_owned(),
-                    reason: format!("{error:#}"),
-                    retry: true,
+                    reason,
+                    retry,
                 });
             }
             self.edit(id, |job| {
@@ -1652,6 +1664,44 @@ mod tests {
         for receipt in &mut end.receipts { receipt.toggle().unwrap(); }
         assert_eq!(fs::read(target.join("taken.txt")).unwrap(), b"incoming");
         assert_eq!(fs::read(target.join("added.txt")).unwrap(), b"added");
+    }
+
+    #[test]
+    fn bulk_skip_leaves_folder_conflicts_pending_and_excludes_skipped_bytes() {
+        let bench = Bench::new();
+        let source = bench.folder("from");
+        let target = bench.folder("to");
+        let file = source.join("taken.txt");
+        let album = bench.folder("from/album");
+        let destination_album = bench.folder("to/album");
+        fs::write(&file, [0; 4096]).unwrap();
+        fs::write(target.join("taken.txt"), b"keep").unwrap();
+        fs::write(album.join("new.txt"), b"new").unwrap();
+        let id = bench.start(Kind::Copy, vec![file, album], &target, None);
+        assert!(!bench.end().ended);
+        let step = bench.queue.edit(id, |job| job.conflict_step).unwrap();
+        bench.queue.decide_item(id, step, 3, "", true).unwrap();
+        assert_eq!(bench.queue.edit(id, |job| job.pending_conflicts.len()), Some(1));
+        bench.queue.decide_item(id, step.wrapping_add(1), 5, "", false).unwrap();
+        bench.go();
+        assert!(bench.end().ended);
+        assert_eq!(bench.queue.edit(id, |job| job.bytes), Some(3));
+        assert_eq!(fs::read(destination_album.join("new.txt")).unwrap(), b"new");
+        assert_eq!(fs::read(target.join("taken.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn recycle_review_errors_do_not_offer_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unreviewed.txt");
+        fs::write(&path, b"keep").unwrap();
+        let queue = Queue::default();
+        let mut request = Request::new(Kind::Recycle, vec![path.clone()], None);
+        request.reviewed = Some(Arc::new(file_jobs::Reviewed::new()));
+        let id = queue.insert(request);
+        assert_eq!(queue.run(id).recycled, 0);
+        assert_eq!(queue.edit(id, |job| job.problems[0].retry), Some(false));
+        assert!(path.exists());
     }
 
     #[test]

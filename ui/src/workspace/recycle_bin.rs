@@ -131,37 +131,43 @@ fn deleted(bins: &[PathBuf], cancel: &AtomicBool) -> Vec<Deleted> {
 }
 
 /// Finds what was just deleted. A bin can hold thousands of older items, whose records are not opened.
-pub(crate) fn in_bin_since(mut gone: Vec<PathBuf>, since: std::time::SystemTime) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn in_bin_since(gone: &file_jobs::Reviewed, since: std::time::SystemTime) -> Vec<(PathBuf, PathBuf)> {
     if gone.is_empty() {
         return vec![];
     }
     let since = since - std::time::Duration::from_secs(2);
     let mut folders = std::collections::HashMap::new();
-    gone.retain(|path| path.parent().is_some_and(|folder| {
+    for folder in gone.keys().filter_map(|path| path.parent()) {
         folders.entry(folder.to_owned()).or_insert_with(|| file_jobs::long_name(folder));
-        true
-    }));
+    }
     let same = |path: &Path| {
         let folder = path.parent().and_then(|folder| folders.get(folder));
         let long = folder.zip(path.file_name()).map(|(folder, name)| folder.join(name));
         super::display(long.as_deref().unwrap_or(path)).to_lowercase()
     };
-    let starts: std::collections::HashSet<_> = gone.iter().map(|path| same(path).chars().take(3).collect::<String>()).collect();
+    let mut expected = std::collections::HashMap::<_, Vec<_>>::new();
+    for (path, identity) in gone {
+        expected.entry(same(path)).or_default().push((path, *identity));
+    }
+    let starts: std::collections::HashSet<_> = expected.keys().map(|path| path.chars().take(3).collect::<String>()).collect();
     let mut found = std::collections::HashMap::new();
     for bin in bins_on(|root| starts.contains(&root.to_lowercase())) {
         for child in fs::read_dir(bin).into_iter().flatten().flatten() {
             let new = child.file_name().to_string_lossy().starts_with("$I")
                 && child.metadata().and_then(|data| data.created()).is_ok_and(|created| created >= since);
             if let Some(item) = new.then(|| read(&child.path())).flatten() {
-                let place = found.entry(same(&item.original)).or_insert_with(|| item.clone());
+                let key = same(&item.original);
+                let Some(candidates) = expected.get(&key) else { continue };
+                let Ok(current) = file_jobs::recycle_identity(&item.item) else { continue };
+                let Some(&(original, _)) = candidates.iter().find(|(_, identity)| *identity == current) else { continue };
+                let place = found.entry(original).or_insert_with(|| item.clone());
                 if item.deleted > place.deleted {
                     *place = item;
                 }
             }
         }
     }
-    gone.dedup();
-    gone.into_iter().filter_map(|path| found.remove(&same(&path)).map(|item| (path, item.item))).collect()
+    found.into_iter().map(|(original, item)| (original.clone(), item.item)).collect()
 }
 
 /// Puts one item of the bin back and returns where it is now.

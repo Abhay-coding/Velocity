@@ -109,14 +109,19 @@ pub(super) struct Pages {
     process: Process,
     input: ChildStdin,
     replies: Receiver<Reply>,
+    // The worker is stopped before this directory is removed.
+    _snapshot: tempfile::TempDir,
 }
 
 impl Pages {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path, cancelled: &AtomicBool) -> io::Result<Self> {
+        let snapshot = tempfile::Builder::new().prefix("velocity-preview-").tempdir()?;
+        let copy = snapshot.path().join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        snapshot_document(path, &copy, cancelled)?;
         let mut process = Process::start(
             Command::new(super::program()?)
                 .args(["--preview-worker", "pages"])
-                .arg(path)
+                .arg(&copy)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped()),
         )?;
@@ -131,7 +136,7 @@ impl Pages {
                 }
             }
         })?;
-        Ok(Self { process, input, replies })
+        Ok(Self { process, input, replies, _snapshot: snapshot })
     }
 
     /// Waits for a reply. Returns nothing when cancelled, late or crashed.
@@ -160,6 +165,24 @@ impl Pages {
 
     pub fn alive(&mut self) -> bool {
         matches!(self.process.child.try_wait(), Ok(None))
+    }
+}
+
+fn snapshot_document(path: &Path, copy: &Path, cancelled: &AtomicBool) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let _parents = crate::file_jobs::pin_folders(parent).map_err(io::Error::other)?;
+    let mut source = crate::file_jobs::source_file(path).map_err(io::Error::other)?;
+    let mut output = std::fs::File::create(copy)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        output.write_all(&buffer[..read])?;
     }
 }
 

@@ -47,6 +47,30 @@ mod styled;
 mod trials;
 mod worker;
 
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) fn verify_pdf_delete_sharing(path: &Path) -> anyhow::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let cancelled = AtomicBool::new(false);
+    let mut worker = worker::Pages::open(path, &cancelled)?;
+    anyhow::ensure!(
+        matches!(worker.wait(std::time::Duration::from_secs(8), &cancelled), Some(worker::Reply::Sizes(_))),
+        "The PDF worker did not open the test document"
+    );
+    for target in [path, path.parent().expect("PDF fixture parent")] {
+        std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(target)?;
+    }
+    anyhow::ensure!(worker.render(0, 192, &cancelled).is_some(), "The PDF worker did not render the test document");
+    Ok(())
+}
+
 const TEXT_BYTES: usize = 512 * 1024;
 const TEXT_LINES: usize = 5_000;
 const LINE_CHARS: usize = 1_000;

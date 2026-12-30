@@ -1,4 +1,4 @@
-use std::{cell::RefCell, path::{Path, PathBuf}};
+use std::{cell::RefCell, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -50,17 +50,24 @@ struct Preferences {
 
 struct Store {
     file: Option<PathBuf>,
-    data: Result<Preferences, String>,
+    data: Mutex<Result<Preferences, String>>,
+    io: Mutex<()>,
 }
 
 // Options and window callbacks run on the UI thread.
 thread_local! {
-    static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+    static STORE: RefCell<Option<Arc<Store>>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn configure(file: Option<PathBuf>) {
     let data = read_preferences(file.as_deref());
-    STORE.set(Some(Store { file, data }));
+    STORE.set(Some(Arc::new(Store { file, data: Mutex::new(data), io: Mutex::new(()) })));
+}
+
+fn store() -> Arc<Store> {
+    STORE.with_borrow_mut(|slot| slot.get_or_insert_with(|| Arc::new(Store {
+        file: None, data: Mutex::new(Ok(Preferences::default())), io: Mutex::new(()),
+    })).clone())
 }
 
 fn read_preferences(file: Option<&Path>) -> Result<Preferences, String> {
@@ -73,20 +80,25 @@ fn selected_preset(prefs: &Preferences, name: &str) -> Result<usize, String> {
         .ok_or_else(|| "This saved filter is no longer available. Choose another filter.".into())
 }
 
-fn change(edit: impl FnOnce(&mut Preferences) -> Result<(), String>) -> Result<(), String> {
-    STORE.with_borrow_mut(|store| {
-        let store = store.get_or_insert_with(|| Store { file: None, data: Ok(Preferences::default()) });
-        let mut next = match store.file.as_deref() {
+impl Store {
+    fn change(&self, edit: impl FnOnce(&mut Preferences) -> Result<(), String>) -> Result<(), String> {
+        let _io = self.io.lock().unwrap();
+        let mut next = match self.file.as_deref() {
             Some(file) => read_preferences(Some(file))?,
-            None => store.data.clone()?,
+            None => self.data.lock().unwrap().clone()?,
         };
         edit(&mut next)?;
-        if let Some(file) = &store.file {
+        if let Some(file) = &self.file {
             crate::folder_setup::save(file, &next).map_err(|error| error.to_string())?;
         }
-        store.data = Ok(next);
+        *self.data.lock().unwrap() = Ok(next);
         Ok(())
-    })
+    }
+}
+
+#[cfg(test)]
+fn change(edit: impl FnOnce(&mut Preferences) -> Result<(), String>) -> Result<(), String> {
+    store().change(edit)
 }
 
 fn key(folder: &Path) -> String {
@@ -95,7 +107,8 @@ fn key(folder: &Path) -> String {
 
 pub(super) fn view(folder: &Path) -> Option<(ViewSettings, bool)> {
     STORE.with_borrow(|store| {
-        let views = &store.as_ref()?.data.as_ref().ok()?.views;
+        let data = store.as_ref()?.data.lock().unwrap();
+        let views = &data.as_ref().ok()?.views;
         for (depth, parent) in folder.ancestors().enumerate() {
             let parent = key(parent);
             if let Some(rule) = views.iter().find(|rule| (depth == 0 || rule.descendants) && key(&rule.folder) == parent) {
@@ -167,10 +180,50 @@ fn month_at(starts: impl Iterator<Item = i32>, row: i32) -> i32 {
 
 fn paint(ui: &WorkspaceWindow) {
     let desk = ui.global::<FolderTools>();
-    let names = STORE.with_borrow(|store| store.as_ref().and_then(|store| store.data.as_ref().ok())
-        .map(|prefs| prefs.filters.iter().map(|preset| preset.name.as_str().into()).collect::<Vec<_>>())
-        .unwrap_or_default());
+    let store = store();
+    let data = store.data.lock().unwrap();
+    let names = data.as_ref().ok().map(|prefs| {
+        prefs.filters.iter().map(|preset| preset.name.as_str().into()).collect::<Vec<_>>()
+    }).unwrap_or_default();
     desk.set_names(ModelRc::new(VecModel::from(names)));
+}
+
+const DUPLICATE: &str = "That name already exists. Choose Replace saved filter to update it.";
+
+fn save_preset(prefs: &mut Preferences, preset: Preset, replace: bool) -> Result<(), String> {
+    match (selected_preset(prefs, &preset.name), replace) {
+        (Ok(index), true) => prefs.filters[index] = preset,
+        (Err(_), false) => prefs.filters.push(preset),
+        (Ok(_), false) => return Err(DUPLICATE.into()),
+        (Err(error), true) => return Err(error),
+    }
+    Ok(())
+}
+
+fn update_on_worker(
+    browser: &Browser, ui: &WorkspaceWindow, duplicate_name: Option<String>,
+    task: impl FnOnce(&Store) -> Result<&'static str, String> + Send + 'static,
+) {
+    let desk = ui.global::<FolderTools>();
+    desk.set_busy(true);
+    let (store, weak) = (store(), ui.as_weak());
+    browser.services.runtime.spawn_blocking(move || {
+        let result = task(&store);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let desk = ui.global::<FolderTools>();
+            desk.set_busy(false);
+            if !desk.get_open() { return; }
+            let selected = desk.get_names().row_data(desk.get_selected() as usize);
+            paint(&ui);
+            let names = desk.get_names();
+            desk.set_selected(selected.and_then(|name| names.iter().position(|entry| entry == name))
+                .map_or(-1, |index| index as i32));
+            let duplicate = result.as_ref().is_err_and(|error| error == DUPLICATE);
+            desk.set_update_name(if duplicate { duplicate_name.unwrap_or_default().into() } else { "".into() });
+            desk.set_failed(result.is_err());
+            desk.set_message(result.map_or_else(|error| error, str::to_owned).into());
+        });
+    });
 }
 
 impl Browser {
@@ -200,17 +253,29 @@ impl Browser {
             desk.set_until(day(limits.until, true).into());
             desk.set_name("".into());
             desk.set_selected(-1);
-            let error = STORE.with_borrow_mut(|store| {
-                let store = store.as_mut()?;
-                if let Some(file) = store.file.as_deref() {
-                    store.data = read_preferences(Some(file));
-                }
-                store.data.as_ref().err().cloned()
-            });
-            desk.set_failed(error.is_some());
-            desk.set_message(error.unwrap_or_default().into());
+            desk.set_update_name("".into());
+            desk.set_failed(false);
+            desk.set_message("".into());
             paint(&ui);
             desk.set_open(true);
+            if !desk.get_busy() {
+                let (store, weak) = (store(), ui.as_weak());
+                browser.services.runtime.spawn_blocking(move || {
+                    let _io = store.io.lock().unwrap();
+                    if let Some(file) = &store.file {
+                        let data = read_preferences(Some(file));
+                        *store.data.lock().unwrap() = data;
+                    }
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        let desk = ui.global::<FolderTools>();
+                        if !desk.get_open() || desk.get_busy() || !desk.get_message().is_empty() { return; }
+                        paint(&ui);
+                        let error = self::store().data.lock().unwrap().as_ref().err().cloned();
+                        desk.set_failed(error.is_some());
+                        desk.set_message(error.unwrap_or_default().into());
+                    });
+                });
+            }
         });
         let (weak, browser) = (ui.as_weak(), self.clone());
         ui.global::<crate::FileDesk>().on_photo_month(|starts, row| month_at(starts.iter(), row));
@@ -221,6 +286,7 @@ impl Browser {
         desk.on_act(move |action| {
             let Some(ui) = weak.upgrade() else { return };
             let desk = ui.global::<FolderTools>();
+            if desk.get_busy() && matches!(action, 2..=8) { return; }
             // The model belongs to this window. Another window may have removed an earlier row.
             let selected = desk.get_names().row_data(desk.get_selected() as usize);
             let preset = || -> Result<Preset, String> {
@@ -237,52 +303,62 @@ impl Browser {
             let result = match action {
                 0 => { desk.set_open(false); ui.invoke_focus_list(); return; }
                 1 => preset().map(|preset| { run(preset); "Filter applied." }),
-                2 => preset().and_then(|preset| {
+                2 | 8 => preset().and_then(|preset| {
                     if preset.name.is_empty() || preset.name.chars().count() > 64 || preset.name.chars().any(char::is_control) {
                         return Err("Enter a name of up to 64 characters.".into());
                     }
-                    change(|prefs| {
-                        if let Some(saved) = prefs.filters.iter_mut().find(|saved| saved.name.eq_ignore_ascii_case(&preset.name)) {
-                            *saved = preset;
-                        } else {
-                            prefs.filters.push(preset);
-                        }
-                        Ok(())
-                    })?;
-                    paint(&ui);
-                    Ok("Filter saved. Find it at the top.")
+                    let replace = action == 8;
+                    if replace && desk.get_name() != desk.get_update_name() {
+                        return Err("Confirm the name again before replacing a filter.".into());
+                    }
+                    update_on_worker(&browser, &ui, Some(desk.get_name().to_string()), move |store| {
+                        store.change(|prefs| save_preset(prefs, preset, replace))?;
+                        Ok(if replace { "Saved filter replaced." } else { "Filter saved. Find it at the top." })
+                    });
+                    Ok("Saving filter…")
                 }),
                 3 => {
-                    let saved = STORE.with_borrow(|store| {
+                    let saved = (|| {
                         let name = selected.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?;
-                        let prefs = store.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?
-                            .data.as_ref().map_err(Clone::clone)?;
+                        let store = store();
+                        let data = store.data.lock().unwrap();
+                        let prefs = data.as_ref().map_err(Clone::clone)?;
                         selected_preset(prefs, name).map(|index| prefs.filters[index].clone())
-                    });
+                    })();
                     saved.map(|preset| { run(preset); "Saved filter applied." })
                 }
-                4 => change(|prefs| {
-                    let name = selected.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?;
-                    let index = selected_preset(prefs, name)?;
-                    prefs.filters.remove(index);
-                    Ok(())
-                }).map(|()| { desk.set_selected(-1); paint(&ui); "Saved filter removed." }),
+                4 => {
+                    update_on_worker(&browser, &ui, None, move |store| {
+                        store.change(|prefs| {
+                            let name = selected.as_ref().ok_or_else(|| "Choose a saved filter.".to_owned())?;
+                            let index = selected_preset(prefs, name)?;
+                            prefs.filters.remove(index);
+                            Ok(())
+                        })?;
+                        Ok("Saved filter removed.")
+                    });
+                    Ok("Removing filter…")
+                }
                 5 | 6 | 7 => {
                     let state = browser.state.lock().unwrap();
                     let Some(pane) = state.active().map(|tab| tab.active()) else { return };
                     let Some(folder) = pane.view().location.path().map(Path::to_owned) else { return };
                     let rule = Rule { folder: folder.clone(), descendants: action == 6, layout: pane.layout.clone(), descending: pane.descending };
                     drop(state);
-                    change(|prefs| {
-                        let folder = key(&folder);
-                        prefs.views.retain(|rule| key(&rule.folder) != folder);
-                        if action != 7 { prefs.views.push(rule); }
-                        Ok(())
-                    }).map(|()| match action {
-                        5 => "View saved for this folder.",
-                        6 => "View saved for this folder and its subfolders.",
-                        _ => "Saved view cleared for this folder.",
-                    })
+                    update_on_worker(&browser, &ui, None, move |store| {
+                        store.change(|prefs| {
+                            let folder = key(&folder);
+                            prefs.views.retain(|rule| key(&rule.folder) != folder);
+                            if action != 7 { prefs.views.push(rule); }
+                            Ok(())
+                        })?;
+                        Ok(match action {
+                            5 => "View saved for this folder.",
+                            6 => "View saved for this folder and its subfolders.",
+                            _ => "Saved view cleared for this folder.",
+                        })
+                    });
+                    Ok("Saving view…")
                 }
                 _ => return,
             };
@@ -290,6 +366,20 @@ impl Browser {
             desk.set_message(result.map_or_else(|error| error, str::to_owned).into());
         });
     }
+}
+
+#[test]
+fn a_duplicate_filter_requires_explicit_replacement() {
+    let mut preferences = Preferences::default();
+    let preset = |name: &str, query: &str| Preset {
+        name: name.into(), query: query.into(), category: 0, recursive: false, limits: Limits::default(),
+    };
+    save_preset(&mut preferences, preset("Photos", "original"), false).unwrap();
+    assert!(save_preset(&mut preferences, preset("photos", "updated"), false).is_err());
+    assert_eq!(preferences.filters[0].query, "original");
+    save_preset(&mut preferences, preset("photos", "updated"), true).unwrap();
+    assert_eq!(preferences.filters.len(), 1);
+    assert_eq!(preferences.filters[0].query, "updated");
 }
 
 #[test]

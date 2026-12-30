@@ -998,17 +998,21 @@ impl Browser {
                         decorations::picture(path, 24 * 1024 * 1024, 40, &Default::default()),
                     _ => None,
                 };
-                (place, picture)
+                let decoration = match &place.destination {
+                    places::Destination::Folder(path) => decorations::color(path),
+                    _ => 0,
+                };
+                (place, picture, decoration)
             }).collect();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let order = crate::options::sidebar_sections();
-                entries.sort_by_key(|(place, _)| {
+                entries.sort_by_key(|(place, _, _)| {
                     order.iter().position(|&section| section == places::section(&place.glyph)).unwrap_or(order.len())
                 });
                 let reordered = order != [0, 1, 2, 3, 4];
                 let rows = entries
                     .iter()
-                    .map(|(place, picture)| WorkspacePlace {
+                    .map(|(place, picture, decoration)| WorkspacePlace {
                         section: places::section(&place.glyph),
                         reordered,
                         picture: picture.as_ref().map_or_else(slint::Image::default, |picture| {
@@ -1019,10 +1023,7 @@ impl Browser {
                         name: place.name.as_str().into(),
                         glyph: place.glyph.as_str().into(),
                         color: place.color,
-                        decoration: match &place.destination {
-                            places::Destination::Folder(path) => decorations::color(path),
-                            _ => 0,
-                        },
+                        decoration: *decoration,
                         address: match &place.destination {
                             places::Destination::Folder(path) => display(path).into(),
                             places::Destination::Phone(name) => crate::phones::display(&crate::phones::root(name)).into(),
@@ -1030,7 +1031,7 @@ impl Browser {
                         },
                     })
                     .collect::<Vec<_>>();
-                let places: Vec<_> = entries.into_iter().map(|(place, _)| place).collect();
+                let places: Vec<_> = entries.into_iter().map(|(place, _, _)| place).collect();
                 ui.set_device_places(places.iter().filter(|place| matches!(place.glyph.as_str(), "phone" | "drive" | "usb")).count() as i32);
                 *state.lock().unwrap() = places;
                 ui.set_places(ModelRc::new(VecModel::from(rows)));
@@ -1091,14 +1092,15 @@ impl Browser {
             // Lists only show the icons of apps and shortcuts.
             (18. * scale).round() as u32
         };
-        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge);
+        let limit = first.saturating_add((end - first).saturating_mul(2)).min(pane.entries.len());
+        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge, first..limit);
         // The next screen follows the visible one, so slow scrolling finds its pictures ready.
         let files = pane
             .entries
             .iter()
             .enumerate()
             .skip(first)
-            .take((end - first) * 2)
+            .take(limit.saturating_sub(first))
             .filter(|(index, entry)| {
                 !ready.contains(index) && if entry.row.folder {
                     !entry.shell && decorations::has_icon(&entry.path)

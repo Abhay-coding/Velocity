@@ -454,10 +454,30 @@ async fn verify_saved_folder_tools(
         sheet.invoke_show();
         if !sheet.get_open() { return false; }
         sheet.set_name("Test image filter".into());
-        sheet.set_query("image-001".into());
+        sheet.set_query("image-002".into());
         sheet.set_category(2);
         sheet.set_recursive(true);
         sheet.invoke_act(2);
+        true
+    }).await?;
+    if !ready { return Err(failure("The folder filter sheet did not open")); }
+    wait(ui, "saved filter write", |ui| !ui.global::<crate::FolderTools>().get_busy()).await?;
+    on_ui(ui, |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
+        sheet.set_query("image-001".into());
+        sheet.invoke_act(2);
+    }).await?;
+    wait(ui, "duplicate filter asks before replacing", |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
+        !sheet.get_busy() && sheet.get_failed() && sheet.get_update_name() == "Test image filter"
+    }).await?;
+    on_ui(ui, |ui| ui.global::<crate::FolderTools>().invoke_act(8)).await?;
+    wait(ui, "confirmed filter replacement", |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
+        !sheet.get_busy() && !sheet.get_failed()
+    }).await?;
+    let ready = on_ui(ui, |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
         sheet.set_selected(sheet.get_names().iter().position(|name| name == "Test image filter").map_or(-1, |i| i as i32));
         sheet.invoke_act(3);
         !sheet.get_open()
@@ -471,12 +491,16 @@ async fn verify_saved_folder_tools(
     }).await?;
     let parent = project.to_string_lossy().into_owned();
     let child = assets.to_string_lossy().into_owned();
-    on_ui(ui, move |ui| {
+    on_ui(ui, |ui| {
         ui.invoke_clear_filter();
         ui.invoke_change_view(0, 5);
         let sheet = ui.global::<crate::FolderTools>();
         sheet.invoke_show();
         sheet.invoke_act(6);
+    }).await?;
+    wait(ui, "inherited view write", |ui| !ui.global::<crate::FolderTools>().get_busy()).await?;
+    on_ui(ui, move |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
         sheet.invoke_act(0);
         ui.invoke_change_view(0, 0);
         ui.invoke_enter_address(child.into());
@@ -490,8 +514,16 @@ async fn verify_saved_folder_tools(
         let sheet = ui.global::<crate::FolderTools>();
         sheet.invoke_show();
         sheet.invoke_act(7);
+    }).await?;
+    wait(ui, "saved view removal", |ui| !ui.global::<crate::FolderTools>().get_busy()).await?;
+    on_ui(ui, |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
         sheet.set_selected(sheet.get_names().iter().position(|name| name == "Test image filter").map_or(-1, |i| i as i32));
         sheet.invoke_act(4);
+    }).await?;
+    wait(ui, "saved filter removal", |ui| !ui.global::<crate::FolderTools>().get_busy()).await?;
+    on_ui(ui, |ui| {
+        let sheet = ui.global::<crate::FolderTools>();
         sheet.invoke_act(0);
         ui.invoke_change_view(0, 0);
     }).await?;

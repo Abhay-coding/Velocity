@@ -186,22 +186,12 @@ async fn verify_document(search: &Weak<SearchBar>, folder: &Path) -> VelocityRes
     bytes.extend(format!("trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{xref}\n%%EOF\n").bytes());
     fs::write(&pdf, bytes)?;
     let result = tokio::task::spawn_blocking(move || {
-        crate::preview::load_thumbnail(
-            &pdf,
-            2 * 1024 * 1024,
-            192,
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .is_some()
+        crate::preview::verify_pdf_delete_sharing(&pdf)
     })
     .await
     .map_err(|error| failure(&error.to_string()))?;
-    if !result {
-        return Err(failure(
-            "The isolated Windows PDF renderer did not return a first page",
-        ));
-    }
+    result.map_err(|error| failure(&format!("The PDF preview blocked file operations or failed to render: {error:#}")))?;
     on_ui(search, |ui| ui.invoke_focus_search()).await?;
-    println!("The isolated Windows document worker rendered a PDF first page");
+    println!("The PDF worker rendered a page without blocking delete access to the original or its folder");
     Ok(())
 }

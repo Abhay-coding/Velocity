@@ -19,6 +19,8 @@ export global FolderTools {
     in property <string> message;
     // The message names something that went wrong.
     in property <bool> failed;
+    in property <bool> busy;
+    in property <string> update-name;
     callback show();
     callback act(int);
     // The date that many days ago, as the date fields write it.
@@ -188,6 +190,8 @@ export component FolderToolsSheet inherits Sheet {
                     Field { horizontal-stretch: 1; text <=> FolderTools.name; name: @tr("Velocity" => "Saved filter name"); hint: @tr("Velocity" => "Name this filter"); accepted => { FolderTools.act(2); } }
                     Button { text: @tr("Velocity" => "Save filter"); enabled: FolderTools.name != ""; inset: 14px; clicked => { FolderTools.act(2); } }
                 }
+                if FolderTools.update-name != "" && FolderTools.name == FolderTools.update-name:
+                    Button { text: @tr("Velocity" => "Replace saved filter"); enabled: !FolderTools.busy; clicked => { FolderTools.act(8); } }
             }
             VerticalLayout {
                 spacing: 6px;

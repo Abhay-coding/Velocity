@@ -24,7 +24,7 @@ use windows_sys::Win32::{
         FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
         FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+        FILE_SHARE_DELETE, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, PROGRESS_CANCEL, PROGRESS_CONTINUE,
     },
 };
 
@@ -105,6 +105,10 @@ fn open_entry(path: &Path, sharing: u32, rename: bool) -> Result<File> {
 
 pub(crate) fn file_identity(path: &Path) -> Result<Identity> {
     Ok(Identity::read(&open_entry(path, FILE_SHARE_READ, false)?)?)
+}
+
+pub(crate) fn recycle_identity(path: &Path) -> Result<Identity> {
+    Ok(Identity::read(&open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?)?)
 }
 
 pub(crate) fn source_file(path: &Path) -> Result<File> {
@@ -706,18 +710,6 @@ pub(crate) fn transfer_with_options(
             None => return Ok(None),
         }
     };
-    let make_room = || -> Result<()> {
-        if let Some(identity) = existing {
-            let started = std::time::SystemTime::now();
-            (control.set_aside)(&destination, identity, control.cancel)
-                .context("The existing file could not be moved to the Recycle Bin")?;
-            if let Some(receipts) = control.extra_receipts {
-                let receipt = replacement_receipt(&destination, identity, started)?;
-                receipts.lock().unwrap().push(receipt);
-            }
-        }
-        Ok(())
-    };
     let fingerprint = match transfer {
         Transfer::Copy => {
             let staging = match control.staging.and_then(|shared| shared.take(folder)) {
@@ -728,8 +720,7 @@ pub(crate) fn transfer_with_options(
             copy_entry(source, &item, folder, control, None, 0, Some(&mut source_handle))?;
             control.check()?;
             let output = open_entry(&item, FILE_SHARE_READ, true)?;
-            make_room()?;
-            rename_handle(&output, &destination)?;
+            publish_transfer(&output, source, &destination, existing, control)?;
             let output_identity = Identity::read(&output)?;
             // Only an empty folder goes to the next file. After an error it is removed with its content.
             if let Some(shared) = control.staging {
@@ -761,14 +752,17 @@ pub(crate) fn transfer_with_options(
                     }),
                     "Source changed before cross-volume move"
                 );
-                make_room()?;
-                publish(&item, &destination)?;
+                let output = open_entry(&item, FILE_SHARE_READ, true)?;
+                publish_transfer(&output, source, &destination, existing, control)?;
+                let new_identity = Identity::read(&output)?;
+                drop(output);
                 let skipped = skipped.into_inner().unwrap();
                 let incomplete = !skipped.is_empty();
                 if let Some(problems) = control.problems {
                     problems.lock().unwrap().extend(skipped);
                 }
                 // The original goes only when a complete, checked copy exists and it can be restored.
+                let started = std::time::SystemTime::now();
                 let kept = if incomplete {
                     Some("some items inside could not be copied".to_owned())
                 } else if !has_recycle_bin(source) {
@@ -778,18 +772,33 @@ pub(crate) fn transfer_with_options(
                         .err()
                         .map(|error| format!("it could not be recycled ({error:#})"))
                 };
-                if let Some(reason) = kept {
+                if let Some(reason) = &kept {
                     let note = format!("Copied and checked. The original stays because {reason}");
                     ensure!(control.problems.is_some(), "{note}. The copy is {}", destination.display());
                     control.report(source, folder, note, false);
                 } else {
                     crate::workspace::moved(source, &destination);
                 }
+                if existing.is_some() {
+                    let output = Receipt {
+                        source: source.to_owned(), destination: destination.clone(), transfer: Transfer::Copy,
+                        fingerprint: new_identity, saved: None, bin: None, replacement: false,
+                        undone: false, new_folder: false, contents: None,
+                    };
+                    if let Some(receipts) = control.extra_receipts {
+                        receipts.lock().unwrap().push(output);
+                        if kept.is_none() {
+                            match replacement_receipt(source, fingerprint, started) {
+                                Ok(receipt) => receipts.lock().unwrap().push(receipt),
+                                Err(_) => control.report(source, folder, "Undo cannot restore the original from its drive. Check the Windows Recycle Bin.".into(), false),
+                            }
+                        }
+                    }
+                }
                 return Ok(Some((destination, None)));
             }
             control.check()?;
-            make_room()?;
-            rename_handle(&source_handle, &destination)?;
+            publish_transfer(&source_handle, source, &destination, existing, control)?;
             crate::workspace::moved(source, &destination);
             Identity::read(&source_handle)?
         }
@@ -871,9 +880,45 @@ pub(crate) fn review_collisions(source: &Path, target: &Path, control: &Transfer
     }
 }
 
+fn publish_transfer(incoming: &File, source: &Path, destination: &Path, existing: Option<Identity>, control: &TransferControl<'_>) -> Result<()> {
+    let Some(identity) = existing else { return Ok(rename_handle(incoming, destination)?); };
+    let original = open_entry(destination, FILE_SHARE_READ | FILE_SHARE_DELETE, true)?;
+    ensure!(Identity::read(&original)? == identity, "The destination changed after conflict review. Review it again.");
+    let started = std::time::SystemTime::now();
+    let result = (control.set_aside)(destination, identity, control.cancel)
+        .context("The existing file could not be moved to the Recycle Bin")
+        .and_then(|()| Ok(rename_handle(incoming, destination)?));
+    if let Err(error) = result {
+        if destination.symlink_metadata().is_err_and(|err| err.kind() == io::ErrorKind::NotFound) {
+            // Prefer a normal restore so Windows' Bin metadata is removed as well.
+            if let Ok(mut receipt) = replacement_receipt(destination, identity, started) {
+                drop(original);
+                receipt.leave_bin().context("The replacement failed and the original could not be restored. Check the Recycle Bin.")?;
+            } else {
+                rename_handle(&original, destination).context("The replacement failed and the original could not be restored. Check the Recycle Bin.")?;
+            }
+        } else if let Ok(receipt) = replacement_receipt(destination, identity, started) {
+            if let Some(receipts) = control.extra_receipts {
+                receipts.lock().unwrap().push(receipt);
+            }
+            return Err(error).context("The destination is occupied. The original remains in the Recycle Bin.");
+        }
+        return Err(error);
+    }
+    drop(original);
+    if let Some(receipts) = control.extra_receipts {
+        match replacement_receipt(destination, identity, started) {
+            Ok(receipt) => receipts.lock().unwrap().push(receipt),
+            Err(_) => control.report(source, destination.parent().unwrap_or(destination),
+                "The replacement completed, but Undo could not verify the old file. Check the Windows Recycle Bin.".into(), false),
+        }
+    }
+    Ok(())
+}
+
 fn replacement_receipt(path: &Path, expected: Identity, started: std::time::SystemTime) -> Result<Receipt> {
-    let mut receipt = crate::workspace::in_bin_since(vec![path.to_owned()], started).into_iter()
-        .find_map(|(original, item)| Receipt::binned(original, item).ok().filter(|receipt| receipt.fingerprint.same_object(expected)))
+    let mut receipt = crate::workspace::in_bin_since(&[(path.to_owned(), expected)].into(), started).into_iter()
+        .find_map(|(original, item)| Receipt::binned(original, item).ok().filter(|receipt| receipt.fingerprint == expected))
         .context("The existing file was recycled, but its undo record could not be verified. Check the Recycle Bin.")?;
     receipt.replacement = true;
     Ok(receipt)
@@ -988,7 +1033,7 @@ impl Receipt {
     /// For an item that Windows moved from `original` to `item` in the Recycle Bin.
     fn binned(original: PathBuf, item: PathBuf) -> Result<Self> {
         Ok(Self {
-            fingerprint: file_identity(&item)?,
+            fingerprint: recycle_identity(&item)?,
             source: original.clone(),
             destination: original,
             transfer: Transfer::Move,
@@ -1438,6 +1483,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires two writable Windows fixed volumes and the real Recycle Bin"]
+    fn cross_volume_replacement_round_trips_both_versions() {
+        assert!(std::env::var_os("VELOCITY_REAL_WINDOWS").is_some());
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir_in(std::env::var_os("VELOCITY_SECOND_VOLUME_FIXTURE").unwrap()).unwrap();
+        assert_ne!(volume_of(from.path()), volume_of(to.path()));
+        let source = from.path().join("report.txt");
+        let target = to.path().join("report.txt");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&target, b"old").unwrap();
+        let cancel = AtomicBool::new(false);
+        let receipts = Mutex::new(Vec::new());
+        let problems = Mutex::new(Vec::new());
+        let control = TransferControl {
+            extra_receipts: Some(&receipts),
+            problems: Some(&problems),
+            ..TransferControl::new(&cancel)
+        };
+        transfer_with_options(&source, to.path(), Transfer::Move, Conflict::Replace, &control).unwrap().unwrap();
+        assert!(problems.into_inner().unwrap().is_empty());
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        let mut receipts = receipts.into_inner().unwrap();
+        assert_eq!(receipts.len(), 3);
+        let undo = |receipts: &mut [Receipt]| {
+            let mut parking = Parking::new();
+            for receipt in receipts.iter_mut().rev() {
+                receipt.toggle_with(&mut parking).unwrap();
+            }
+        };
+        undo(&mut receipts);
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        let mut parking = Parking::new();
+        for receipt in &mut receipts {
+            receipt.toggle_with(&mut parking).unwrap();
+        }
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        undo(&mut receipts);
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+    }
+
+    #[test]
     fn new_folders_can_be_renamed_and_undone_without_losing_contents() {
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
@@ -1627,11 +1717,11 @@ fn recycle_verified(path: &Path, expected: Option<Identity>, cancel: &AtomicBool
         "Recycle Bin is available for local fixed drives"
     );
     let item = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
-    ensure!(
-        expected
-            .is_none_or(|expected| Identity::read(&item).is_ok_and(|current| current == expected)),
-        "The file changed before it could be recycled"
-    );
+    if let Some(expected) = expected {
+        if Identity::read(&item)? != expected {
+            return Err(RecycleReviewRequired("This item changed. Select it again.").into());
+        }
+    }
     check(cancel)?;
     ensure!(
         !send_to_bin(&[path])?,
@@ -1654,17 +1744,90 @@ fn reviewed_delete_rejects_a_replacement_at_the_same_path() {
     assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
 }
 
+#[test]
+fn undo_recycle_matches_the_selected_version_even_with_a_recent_older_entry() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("report.txt");
+    fs::write(&path, b"old contents").unwrap();
+    crate::workspace::pretend_bin::take(&[&path]).unwrap();
+    fs::write(&path, b"new contents").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut receipts = recycle_checked(&[path.clone()], None, &TransferControl::new(&cancel), |_, result| result.unwrap());
+    assert_eq!(receipts.len(), 1);
+    receipts[0].toggle().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new contents");
+}
+
+#[test]
+fn failed_replacement_restores_the_original_without_a_bin_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let destination = folder.path().join("report.txt");
+    let incoming = folder.path().join("incoming.txt");
+    fs::write(&destination, b"original").unwrap();
+    fs::write(&incoming, b"new").unwrap();
+    let original = file_identity(&destination).unwrap();
+    // A handle without DELETE access cannot publish the staged file.
+    let input = source_file(&incoming).unwrap();
+    let cancel = AtomicBool::new(false);
+    let control = TransferControl {
+        set_aside: |path, _, _| Ok(fs::rename(path, path.with_extension("parked"))?),
+        ..TransferControl::new(&cancel)
+    };
+    assert!(publish_transfer(&input, &incoming, &destination, Some(original), &control).is_err());
+    assert_eq!(file_identity(&destination).unwrap(), original);
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+    assert!(!destination.with_extension("parked").exists());
+}
+
 pub(crate) type Reviewed = std::collections::HashMap<PathBuf, Identity>;
+
+#[derive(Debug)]
+pub(crate) struct RecycleReviewRequired(&'static str);
+
+impl std::fmt::Display for RecycleReviewRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RecycleReviewRequired {}
+
+pub(crate) fn recycle_problem(error: &anyhow::Error) -> (String, bool) {
+    if error.downcast_ref::<RecycleReviewRequired>().is_some() {
+        return (error.to_string(), false);
+    }
+    let locked = error.chain().any(|cause| {
+        cause.downcast_ref::<io::Error>().is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)))
+            || cause.downcast_ref::<windows::core::Error>().is_some_and(|e| {
+                matches!(e.code().0 as u32, 0x80270027 | 0x80070020 | 0x80070021)
+            })
+    });
+    if locked {
+        return ("This item is in use. Close its preview or the app using it, then try again.".to_owned(), true);
+    }
+    (format!("{error:#}"), true)
+}
 
 pub(crate) fn recycle_many(paths: &[PathBuf], control: &TransferControl<'_>, done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
     recycle_checked(paths, None, control, done)
 }
 
 /// Check reviewed identities again after any queue delay, including retries.
-pub(crate) fn recycle_checked(paths: &[PathBuf], expected: Option<&Reviewed>, control: &TransferControl<'_>, mut done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
+pub(crate) fn recycle_checked(paths: &[PathBuf], expected: Option<&Reviewed>, control: &TransferControl<'_>, done: impl FnMut(&Path, Result<()>)) -> Vec<Receipt> {
+    recycle_checked_by(paths, expected, control, send_to_bin, done)
+}
+
+fn recycle_checked_by(
+    paths: &[PathBuf],
+    expected: Option<&Reviewed>,
+    control: &TransferControl<'_>,
+    batch: impl Fn(&[&Path]) -> Result<bool>,
+    mut done: impl FnMut(&Path, Result<()>),
+) -> Vec<Receipt> {
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
     let started = std::time::SystemTime::now();
-    let mut sent = Vec::new();
+    let mut sent = Reviewed::new();
+    let mut pending = Vec::new();
     for group in paths.chunks(100) {
         if !control.ready() {
             break;
@@ -1673,37 +1836,89 @@ pub(crate) fn recycle_checked(paths: &[PathBuf], expected: Option<&Reviewed>, co
         let mut ready = Vec::new();
         for path in group {
             let opened = path.parent().context("Item has no containing folder").and_then(|folder| {
-                ensure!(has_recycle_bin(folder), "Recycle Bin is available for local fixed drives");
+                if !has_recycle_bin(folder) {
+                    return Err(RecycleReviewRequired("Recycle Bin is available for local fixed drives").into());
+                }
+                let reviewed = expected.map(|review| {
+                    review.get(path).ok_or(RecycleReviewRequired("Could not verify this item. Select it again."))
+                }).transpose()?;
                 if !parents.contains_key(folder) {
                     parents.insert(folder, pin_folders(folder)?);
                 }
-                let file = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?;
-                if let Some(reviewed) = expected {
-                    let original = reviewed.get(path).context("Could not verify this item. Select it again")?;
-                    ensure!(Identity::read(&file)? == *original, "Item changed. Review it again");
+                let file = open_entry(path, FILE_SHARE_READ | FILE_SHARE_DELETE, false).map_err(|error| {
+                    if reviewed.is_some() && error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::NotFound) {
+                        RecycleReviewRequired("This item is no longer at the reviewed path. Select it again.").into()
+                    } else {
+                        error
+                    }
+                })?;
+                let identity = Identity::read(&file)?;
+                if reviewed.is_some_and(|original| *original != identity) {
+                    return Err(RecycleReviewRequired("This item changed. Select it again.").into());
                 }
-                Ok(file)
+                Ok((identity, file))
             });
             match opened {
-                Ok(file) => ready.push((path.as_path(), file)),
+                Ok((identity, file)) => ready.push((path.as_path(), identity, file)),
                 Err(error) => done(path, Err(error)),
             }
         }
-        let names: Vec<_> = ready.iter().map(|(path, _)| *path).collect();
+        let names: Vec<_> = ready.iter().map(|(path, _, _)| *path).collect();
         // One refused item can stop the rest of a group, so what remains is tried on its own.
-        let _ = send_to_bin(&names);
-        drop(ready);
-        for path in names {
+        let _ = batch(&names);
+        let identities: Vec<_> = ready.into_iter().map(|(path, identity, _)| (path, identity)).collect();
+        for (path, identity) in identities {
             let gone = path.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-            let result = if gone { Ok(()) } else { recycle_verified(path, expected.and_then(|map| map.get(path).copied()), control.cancel) };
+            let result = if gone { Ok(()) } else { recycle_verified(path, Some(identity), control.cancel) };
             if result.is_ok() {
-                sent.push(path.to_owned());
+                sent.insert(path.to_owned(), identity);
             }
-            done(path, result);
+            if let Some(progress) = control.progress {
+                progress.files.fetch_add(1, Ordering::Relaxed);
+            }
+            pending.push((path, result));
         }
     }
-    let found = crate::workspace::in_bin_since(sent, started);
-    found.into_iter().filter_map(|(original, item)| Receipt::binned(original, item).ok()).collect()
+    let found = crate::workspace::in_bin_since(&sent, started);
+    // Preserve selection order so multi-item undo remains predictable.
+    let found: std::collections::HashMap<_, _> = found.into_iter().collect();
+    let receipts: Vec<_> = paths.iter().filter_map(|path| {
+        let receipt = Receipt::binned(path.clone(), found.get(path)?.clone()).ok()?;
+        (sent.get(path) == Some(&receipt.fingerprint)).then_some(receipt)
+    }).collect();
+    let confirmed: std::collections::HashSet<_> = receipts.iter().map(|receipt| receipt.source.as_path()).collect();
+    for (path, result) in pending {
+        done(path, result.and_then(|()| {
+            if confirmed.contains(path) {
+                Ok(())
+            } else {
+                Err(RecycleReviewRequired("Windows did not confirm this item in the Recycle Bin. Check the Bin before selecting it again.").into())
+            }
+        }));
+    }
+    receipts
+}
+
+#[test]
+fn a_file_moved_elsewhere_does_not_count_as_recycled() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("report.txt");
+    let moved = folder.path().join("moved.txt");
+    fs::write(&path, b"outside the bin").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut result = None;
+    let receipts = recycle_checked_by(
+        std::slice::from_ref(&path), None, &TransferControl::new(&cancel),
+        |_| {
+            fs::rename(&path, &moved)?;
+            Ok(true)
+        },
+        |_, outcome| result = Some(outcome),
+    );
+    assert!(receipts.is_empty());
+    let error = result.unwrap().unwrap_err();
+    assert!(!recycle_problem(&error).1);
+    assert_eq!(fs::read(moved).unwrap(), b"outside the bin");
 }
 
 /// Returns true when Windows stopped before the end.

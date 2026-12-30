@@ -61,7 +61,7 @@ fn measure_a_folder() {
         };
         match &loaded.content {
             Content::Document(book) => {
-                let mut worker = worker::Pages::open(&path).unwrap();
+                let mut worker = worker::Pages::open(&path, &never).unwrap();
                 worker.wait(Duration::from_secs(8), &never);
                 let pages = book.sizes.len() as u32;
                 for page in [0, 1, pages / 2, pages - 1] {

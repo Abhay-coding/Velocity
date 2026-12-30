@@ -81,14 +81,19 @@ impl Default for Saved {
     }
 }
 
-fn read(path: &Path) -> Saved {
+fn read_settings(path: &Path) -> anyhow::Result<Saved> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|error| {
-            tracing::warn!(%error, "Could not read the colors");
-            Saved::default()
-        }),
-        Err(_) => Saved::default(),
+        Ok(text) => Ok(toml::from_str(&text)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+        Err(error) => Err(error.into()),
     }
+}
+
+fn read(path: &Path) -> Saved {
+    read_settings(path).unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not read appearance settings");
+        Saved::default()
+    })
 }
 
 /// The colors for a window that opens without the rest of Velocity.
@@ -101,6 +106,7 @@ struct Desk {
     ui: Weak<SearchBar>,
     path: Option<PathBuf>,
     saved: RefCell<Saved>,
+    load_problem: Option<String>,
     revision: Cell<u64>,
     configured: Look,
     windows_dark: Cell<bool>,
@@ -241,7 +247,7 @@ impl Desk {
             sheet.set_home_tabs(saved.home.in_new_tabs);
             // Who already uses Velocity gets a line on Home and no window.
             ui.global::<TourDesk>().set_offered(saved.welcomed && !saved.toured);
-            if let Some(problem) = problem {
+            if let Some(problem) = self.load_problem.as_deref().or(problem) {
                 sheet.set_problem(problem.into());
             }
         });
@@ -253,6 +259,9 @@ impl Desk {
         self.revision.set(revision);
         *self.saved.borrow_mut() = next.clone();
         self.paint(Some(""));
+        if self.load_problem.is_some() {
+            return;
+        }
         let Some(path) = &self.path else { return };
         let result = crate::settings_write::save(path.clone(), next, move |error| {
             if let Some(error) = error {
@@ -370,8 +379,13 @@ pub(crate) fn repaint() {
 /// Call before the first window is painted.
 pub(crate) fn start(ui: &SearchBar, path: Option<PathBuf>, configured: &str) {
     workspace::decorations::start(path.clone());
-    let saved = path.as_deref().map(read).unwrap_or_default();
-    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), revision: Cell::new(0), windows_dark: Cell::new(true), style: style::Editor::default() });
+    let loaded = path.as_deref().map(read_settings).transpose();
+    let load_problem = loaded.as_ref().err().map(|error| {
+        tracing::warn!(%error, "Could not read appearance settings");
+        "Changes apply until Velocity closes. Repair or rename appearance.toml and restart Velocity to save changes.".into()
+    });
+    let saved = loaded.ok().flatten().unwrap_or_default();
+    let desk = Rc::new(Desk { ui: ui.as_weak(), path, configured: Look::named(configured), saved: RefCell::new(saved), load_problem, revision: Cell::new(0), windows_dark: Cell::new(true), style: style::Editor::default() });
     DESK.set(Some(desk.clone()));
     desk.paint(None);
     desk.load_wallpaper();
@@ -398,7 +412,7 @@ pub(crate) fn wire(ui: &SearchBar) {
         paint_start(&ui, "");
         crate::app_icon::paint(&ui);
         let sheet = ui.global::<SettingsDesk>();
-        sheet.set_problem("".into());
+        sheet.set_problem(desk().and_then(|desk| desk.load_problem.clone()).unwrap_or_default().into());
         sheet.set_open(true);
     });
     sheet.on_choose_theme(|theme| {
@@ -629,6 +643,7 @@ mod tests {
         let answered = read(&path);
         assert!(answered.welcomed && !answered.toured);
         std::fs::write(&path, "theme = [").unwrap();
+        assert!(read_settings(&path).is_err());
         assert!(read(&path).theme.is_none());
         assert_eq!([Look::named("system"), Look::named("light"), Look::named("dark")], [Look::System, Look::Light, Look::Dark]);
     }

@@ -50,7 +50,7 @@ impl Book {
 /// Opens a document and renders its first page.
 pub(super) fn open(path: &Path, key: FileKey, slides: bool, cancelled: &AtomicBool) -> Result<Arc<Book>, String> {
     let failed = || "This document is damaged or took too long to open.".to_owned();
-    let mut worker = Pages::open(path).map_err(|_| failed())?;
+    let mut worker = Pages::open(path, cancelled).map_err(|_| failed())?;
     let sizes = match worker.wait(Duration::from_secs(8), cancelled) {
         Some(Reply::Sizes(sizes)) => sizes,
         Some(Reply::Failed(reason)) => return Err(reason),
@@ -64,7 +64,7 @@ pub(super) fn open(path: &Path, key: FileKey, slides: bool, cancelled: &AtomicBo
 
 /// The first page alone, without keeping the document open.
 pub(super) fn cover(path: &Path, edge: u32, cancelled: &AtomicBool) -> Option<Pixels> {
-    let mut worker = Pages::open(path).ok()?;
+    let mut worker = Pages::open(path, cancelled).ok()?;
     let Some(Reply::Sizes(sizes)) = worker.wait(Duration::from_secs(8), cancelled) else { return None };
     let (width, height) = *sizes.first()?;
     let width = if height > width { edge as f32 * width / height } else { edge as f32 };
@@ -282,7 +282,7 @@ fn reopen(book: &Book, closed: &AtomicBool) -> Option<Pages> {
     if FileKey::new(&book.key.path, &metadata) != book.key {
         return None;
     }
-    let worker = Pages::open(&book.key.path).ok()?;
+    let worker = Pages::open(&book.key.path, closed).ok()?;
     matches!(worker.wait(Duration::from_secs(8), closed), Some(Reply::Sizes(_))).then_some(worker)
 }
 
