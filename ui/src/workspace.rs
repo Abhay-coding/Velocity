@@ -414,6 +414,7 @@ impl Browser {
         }
         ui.global::<crate::FileDesk>().invoke_window_shown();
         crate::glass::dress(ui);
+        crate::frame::install(ui);
         if let Some(hwnd) = crate::window_placement::window_handle(ui.window()) {
             unsafe {
                 if IsIconic(hwnd) != 0 {

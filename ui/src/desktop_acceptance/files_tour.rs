@@ -249,9 +249,9 @@ impl Tour<'_> {
         sleep(Duration::from_secs(2)).await;
         let (kept, tile) = on_ui(self.ui, |ui| (ui.get_first().revision, ui.get_first().view.tile)).await?;
         ensure(kept == revision && tile == 300, "A new thumbnail size read the folder again")?;
-        self.click(610., 155.).await?;
+        self.click(659., 101.).await?;
         self.shot("thumbnails-large").await?;
-        self.click(610., 155.).await?;
+        self.click(659., 101.).await?;
         on_ui(self.ui, |ui| ui.invoke_change_view(6, 5000)).await?;
         ensure(on_ui(self.ui, |ui| ui.get_first().view.tile).await? == 320, "The size has no upper limit")?;
         on_ui(self.ui, |ui| ui.invoke_change_view(6, 112)).await?;
@@ -273,9 +273,9 @@ impl Tour<'_> {
         })
         .await?;
         self.shot("folder-sizes").await?;
-        self.click(610., 155.).await?;
+        self.click(659., 101.).await?;
         self.shot("view-menu").await?;
-        self.click(610., 155.).await?;
+        self.click(659., 101.).await?;
         on_ui(self.ui, |ui| ui.invoke_change_view(7, 0)).await?;
         Ok(())
     }
@@ -912,7 +912,17 @@ impl Tour<'_> {
         // A narrow window keeps the first commands as icons.
         on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(620., 620.))).await?;
         self.shot("toolbar-narrow").await?;
-        on_ui(self.ui, |ui| ui.window().set_size(LogicalSize::new(1180., 760.))).await?;
+        // The app draws its own title bar, so the window must not grow with every size it is given.
+        for (width, height) in [(900., 620.), (1180., 760.), (1180., 760.)] {
+            on_ui(self.ui, move |ui| ui.window().set_size(LogicalSize::new(width, height))).await?;
+            sleep(Duration::from_millis(300)).await;
+            let (size, scale) = on_ui(self.ui, |ui| (ui.window().size(), ui.window().scale_factor())).await?;
+            let wrong = (size.width as f32 / scale - width).abs().max((size.height as f32 / scale - height).abs());
+            ensure(wrong < 1.5, &format!("Asked for {width} x {height}, got {size:?} at {scale}"))?;
+        }
+        self.click(1146., 101.).await?;
+        self.shot("more-menu").await?;
+        self.click(700., 500.).await?;
 
         // A new key for an everyday command works at once, and the old one stops.
         on_ui(self.ui, |ui| {
@@ -1280,7 +1290,7 @@ impl Tour<'_> {
         }
         self.go(folder).await?;
         ui_wait(self.ui, "the two plain files and the folder", |ui| ui.get_first().rows.row_count() == 3).await?;
-        self.click(613., 119.).await?;
+        self.click(659., 101.).await?;
         self.shot("hidden-menu").await?;
         on_ui(self.ui, |ui| ui.global::<BarDesk>().invoke_run("hidden_items".into())).await?;
         ui_wait(self.ui, "the hidden items", |ui| ui.get_first().rows.row_count() == 5).await?;
@@ -1318,9 +1328,9 @@ impl Tour<'_> {
             self.shot(&format!("icons-{name}")).await?;
         }
         on_ui(self.ui, |ui| ui.invoke_change_view(6, 176)).await?;
-        self.click(613., 119.).await?;
+        self.click(659., 101.).await?;
         self.shot("icons-menu").await?;
-        self.click(613., 119.).await?;
+        self.click(659., 101.).await?;
         on_ui(self.ui, |ui| ui.set_dark(false)).await?;
         sleep(Duration::from_millis(500)).await;
         self.shot("icons-light").await?;
@@ -1367,10 +1377,10 @@ impl Tour<'_> {
             })
         };
         for (name, x, y) in [
-            ("settings", 1040., 30.), ("compact", 1125., 30.),
-            ("back", 256., 81.), ("forward-off", 292., 81.), ("up", 328., 81.), ("refresh", 364., 81.),
-            ("filter", 1023., 81.), ("tabs", 1066., 81.), ("commands", 1108., 81.), ("workspaces", 1151., 81.),
-            ("copy-off", 401., 119.), ("sort", 552., 119.),
+            ("new-tab", 468., 21.), ("tabs", 500., 21.),
+            ("back", 265., 63.), ("forward-off", 302., 63.), ("up", 339., 63.), ("refresh", 376., 63.),
+            ("search", 1010., 63.), ("filter", 1145., 63.),
+            ("copy-off", 418., 101.), ("sort", 593., 101.), ("more", 1146., 101.),
         ] {
             point(700., 500.).await?;
             sleep(Duration::from_millis(250)).await;

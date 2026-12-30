@@ -1,3 +1,4 @@
+import { WindowFrame } from "frame.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Button, Glyph, Theme } from "theme.slint";
 import { FileIcon } from "file-menu.slint";
@@ -138,7 +139,7 @@ export component WelcomeSheet inherits Rectangle {
             return accept;
         }
         card := Rectangle {
-            property <length> room: parent.height - 20px;
+            property <length> room: parent.height - WindowFrame.sheet-margin;
             property <length> final-width: min(parent.width - 24px, 496px * max(1, Theme.text-scale * 0.94));
             property <length> head: done ? 150px : 150px + 22px * Theme.text-scale;
             property <length> rest: words.preferred-height + ends.preferred-height;

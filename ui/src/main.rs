@@ -42,6 +42,7 @@ mod file_jobs;
 mod folder_key;
 mod folder_setup;
 mod settings_write;
+mod frame;
 mod glass;
 mod hotkey;
 mod integration;
@@ -1788,6 +1789,7 @@ fn main() -> VelocityResult<()> {
         ui.show()?;
         ui.global::<FileDesk>().invoke_window_shown();
         glass::dress(&ui);
+        frame::install(&ui);
     }
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
         integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone(), { let browser = browser.clone(); move |ui, folder| browser.browse(ui, folder) });
@@ -1963,6 +1965,7 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
     }
     ui.global::<FileDesk>().invoke_window_shown();
     glass::dress(&ui);
+    frame::install(&ui);
     ui.invoke_refresh_quick();
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,

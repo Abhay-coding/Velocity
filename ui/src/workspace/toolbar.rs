@@ -137,8 +137,8 @@ impl Browser {
             .iter()
             .map(|item| match item.kind {
                 1 | 2 => 10,
-                _ if item.caption => 45 + item.label.chars().count() * 7,
-                _ => 31,
+                _ if item.caption => 48 + item.label.chars().count() * 7,
+                _ => 38,
             })
             .sum();
         let mut rest: Vec<String> = vec![SORT.into(), VIEW.into()];

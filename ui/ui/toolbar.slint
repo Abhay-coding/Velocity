@@ -3,6 +3,7 @@ import { Button, Glyph, Theme } from "theme.slint";
 import { Label } from "field.slint";
 import { Sheet } from "batch.slint";
 import { FileIcon } from "file-menu.slint";
+import { CommandArt } from "command-art.slint";
 
 // kind: 0 command, 1 divider, 2 space, 3 sort menu, 4 view menu
 // needs: 0 nothing, 1 a selected item, 2 an open folder, 3 a tab
@@ -39,7 +40,9 @@ component Line inherits Rectangle {
     hover := TouchArea { }
     HorizontalLayout {
         padding-left: 9px; padding-right: 4px; spacing: 9px;
-        VerticalLayout { alignment: center; Glyph { commands: item.kind == 1 ? "M 8 2 V 14" : item.kind == 2 ? "M 1 8 H 15 M 4 5 L 1 8 L 4 11 M 12 5 L 15 8 L 12 11" : FileIcon.path(item.icon); tint: Theme.icon; } }
+        property <image> art: CommandArt.of(item.icon);
+        if art.width > 0 && !Theme.high-contrast: VerticalLayout { alignment: center; Image { width: 20px; height: 20px; source: art; } }
+        if art.width == 0 || Theme.high-contrast: VerticalLayout { alignment: center; padding-left: 2px; padding-right: 2px; Glyph { commands: item.kind == 1 ? "M 8 2 V 14" : item.kind == 2 ? "M 1 8 H 15 M 4 5 L 1 8 L 4 11 M 12 5 L 15 8 L 12 11" : FileIcon.path(item.icon); tint: Theme.icon; } }
         Text { text: item.label; color: Theme.ink; font-size: 13px * Theme.text-scale; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
         @children
     }

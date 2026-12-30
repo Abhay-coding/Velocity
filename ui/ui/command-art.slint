@@ -1,0 +1,40 @@
+// The colored drawings of the commands. A command without one keeps its line drawing.
+export global CommandArt {
+    public pure function of(name: string) -> image {
+        return name == "archive" ? @image-url("../assets/icons/commands/archive.svg") :
+            name == "compact" ? @image-url("../assets/icons/commands/compact.svg") :
+            name == "convert" ? @image-url("../assets/icons/commands/convert.svg") :
+            name == "copy" ? @image-url("../assets/icons/commands/copy.svg") :
+            name == "cut" ? @image-url("../assets/icons/commands/cut.svg") :
+            name == "delete" ? @image-url("../assets/icons/commands/delete.svg") :
+            name == "extract" ? @image-url("../assets/icons/commands/extract.svg") :
+            name == "eye" ? @image-url("../assets/icons/commands/eye.svg") :
+            name == "favorite" ? @image-url("../assets/icons/commands/favorite.svg") :
+            name == "filter" ? @image-url("../assets/icons/commands/filter.svg") :
+            name == "link" ? @image-url("../assets/icons/commands/link.svg") :
+            name == "new-folder" ? @image-url("../assets/icons/commands/new-folder.svg") :
+            name == "open" ? @image-url("../assets/icons/commands/open.svg") :
+            name == "operations" ? @image-url("../assets/icons/commands/operations.svg") :
+            name == "options" ? @image-url("../assets/icons/commands/options.svg") :
+            name == "paste" ? @image-url("../assets/icons/commands/paste.svg") :
+            name == "preview" ? @image-url("../assets/icons/commands/preview.svg") :
+            name == "properties" ? @image-url("../assets/icons/commands/properties.svg") :
+            name == "redo" ? @image-url("../assets/icons/commands/redo.svg") :
+            name == "refresh" ? @image-url("../assets/icons/commands/refresh.svg") :
+            name == "rename" ? @image-url("../assets/icons/commands/rename.svg") :
+            name == "reveal" ? @image-url("../assets/icons/commands/reveal.svg") :
+            name == "search" ? @image-url("../assets/icons/commands/search.svg") :
+            name == "select" ? @image-url("../assets/icons/commands/select.svg") :
+            name == "shelf" ? @image-url("../assets/icons/commands/shelf.svg") :
+            name == "shield" ? @image-url("../assets/icons/commands/shield.svg") :
+            name == "sort" ? @image-url("../assets/icons/commands/sort.svg") :
+            name == "split" ? @image-url("../assets/icons/commands/split.svg") :
+            name == "tabs" ? @image-url("../assets/icons/commands/tabs.svg") :
+            name == "terminal" ? @image-url("../assets/icons/commands/terminal.svg") :
+            name == "text" ? @image-url("../assets/icons/commands/text.svg") :
+            name == "undo" ? @image-url("../assets/icons/commands/undo.svg") :
+            name == "view" ? @image-url("../assets/icons/commands/view.svg") :
+            name == "workspaces" ? @image-url("../assets/icons/commands/workspaces.svg") :
+            @image-url("");
+    }
+}

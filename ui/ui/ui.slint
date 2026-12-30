@@ -23,6 +23,7 @@ import { UiverseInputSurface } from "uiverse-input.slint";
 
 import { Button, EntryIcon, Glyph, ShortcutKey, Theme, VelocityMark, VelocityWindow } from "theme.slint";
 export { Theme } from "theme.slint";
+import { PlaceArt } from "home.slint";
 export { HomeBlock, HomeDesk, HomeItem } from "home.slint";
 export { Hint } from "theme.slint";
 export { PaneArea, PaneLine, PaneTab, TabDesk } from "tabs.slint";
@@ -31,6 +32,9 @@ import { BoxCatcher, BoxDesk } from "box-select.slint";
 export { BoxDesk, BoxReach } from "box-select.slint";
 import { BarDesk, BarSheet } from "toolbar.slint";
 export { BarDesk, BarItem } from "toolbar.slint";
+import { CommandArt } from "command-art.slint";
+import { CaptionButtons, DragArea, WindowFrame } from "frame.slint";
+export { WindowFrame }
 import { PlaceDesk, PlaceMenu, TagDesk, TagSheet } from "tags.slint";
 export { PlaceDesk, TagDesk, TagRow } from "tags.slint";
 import { BatchDialog, BatchRename, CopyFinder, CopySheet } from "batch.slint";
@@ -71,6 +75,7 @@ component Fact inherits HorizontalLayout {
 component HomeCard inherits Button {
     in property <color> tone;
     in property <string> symbol;
+    in property <image> picture;
     in property <string> note;
     fill-width: true;
     horizontal-stretch: 1;
@@ -88,7 +93,14 @@ component HomeCard inherits Button {
         x: root.dense ? 10px : root.large ? 20px : 16px; y: (parent.height - self.height) / 2;
         width: root.chip; height: root.chip; border-radius: root.chip * 0.29;
         background: Theme.high-contrast ? Theme.canvas : root.tone.with-alpha(Theme.dark ? 0.18 : 0.13);
+        if picture.width > 0 && !Theme.high-contrast: Image {
+            width: round((root.dense ? 20px : root.large ? 30px : 25px) / 1phx) * 1phx; height: self.width; source: picture;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            transform-scale: root.hovered && Theme.accelerated && !Theme.reduce-motion ? 1.12 : 1;
+            animate transform-scale { duration: 200ms; easing: cubic-bezier(0.2, 1.5, 0.4, 1); }
+        }
         Path {
+            visible: picture.width == 0 || Theme.high-contrast;
             width: root.large ? 21px : 18px; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             viewbox-width: 16; viewbox-height: 16;
             stroke-width: 1.4px; fill: transparent; stroke: root.tone;
@@ -452,12 +464,17 @@ export component SearchBar inherits VelocityWindow {
     out property <length> menu-y;
     shell := WorkspaceShell {
         x: 0px; y: 0px; width: root.width; height: root.height;
+        covered: root.covered;
+        search-everywhere => { focus-search(); }
+        open-settings => { SettingsDesk.show(); }
+        shrink => { toggle-compact(); }
         context-requested(index, mx, my) => {
             prepare-context(index);
             menu-x = mx; menu-y = my;
             file-menu-open = explorer-commands.length > 0;
         }
     }
+    property <bool> covered: BarDesk.open || TagDesk.open || BatchDialog.open || CopyFinder.open || SettingsDesk.open || PackDialog.open || ExplorerMenu.open || FolderTools.open || UndoDesk.open || RecycleShotDesk.open || DeviceShareDesk.open || TourDesk.open || WelcomeDesk.open;
     in-out property <bool> browsing <=> shell.browsing;
     in property <bool> detached <=> shell.detached;
     in-out property <bool> compact-mode <=> shell.compact-mode;
@@ -1112,9 +1129,18 @@ export component SearchBar inherits VelocityWindow {
     changed dark => { apply-theme(); workspace-theme-changed(root.dark); }
     init => { apply-theme(); input.focus-input(); }
 
+    // The strip above the search field. Beside the sidebar the whole of it moves the window.
+    if shell.title-height > 0px: Rectangle {
+        x: root.sidebar-space; y: 0px; width: root.width - self.x; height: shell.title-height;
+        Text {
+            x: 17px; width: parent.width - 170px; height: parent.height; text: "Velocity"; color: WindowFrame.active ? Theme.ink : Theme.muted;
+            font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; accessible-role: none;
+        }
+        DragArea { x: 0px; y: 0px; width: max(0px, parent.width - WindowFrame.buttons-width); height: root.covered ? 10px : parent.height; live: !root.browsing; }
+    }
     HorizontalLayout {
-        visible: !root.detached;
-        x: root.sidebar-space; y: 0px; width: root.width - self.x; height: root.header-height;
+        visible: !root.detached && !root.browsing;
+        x: root.sidebar-space; y: shell.title-height; width: root.width - self.x; height: max(0px, root.header-height - self.y);
         padding-left: 10px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px; spacing: 4px;
         Rectangle {
             width: 35px;
@@ -1125,13 +1151,6 @@ export component SearchBar inherits VelocityWindow {
         }
         Rectangle {
             min-width: 0px; horizontal-stretch: 1;
-            if root.browsing: Button {
-                y: (parent.height - self.height) / 2; width: parent.width; height: input.height;
-                text: "Search all indexed files"; tip: "Search every indexed drive"; fill-width: true; horizontal-stretch: 1;
-                align-left: true;
-                glyph: "M 11 6 A 5 5 0 1 1 1 6 A 5 5 0 1 1 11 6 M 10 10 L 15 15";
-                clicked => { focus-search(); }
-            }
             input := SearchInput {
                 x: 0px; y: (parent.height - self.height) / 2; width: parent.width;
                 visible: !root.browsing;
@@ -1208,7 +1227,7 @@ export component SearchBar inherits VelocityWindow {
             alignment: center;
             Button {
                 text: "Settings"; quiet: true; hide-caption: true; min-width: 34px; min-height: 32px;
-                tip: "Settings"; tip-key: "Ctrl+,"; glyph: FileIcon.path("settings");
+                tip: "Settings"; tip-key: "Ctrl+,"; glyph: FileIcon.path("settings"); art: PlaceArt.of("settings"); art-size: 20px;
                 clicked => { SettingsDesk.show(); }
             }
         }
@@ -1217,6 +1236,7 @@ export component SearchBar inherits VelocityWindow {
             Button {
                 text: root.compact-mode ? "Expand" : "Compact"; quiet: true; compact: true;
                 accessible-name: root.compact-mode ? "Return to full window" : "Use compact launcher";
+                art: CommandArt.of("compact");
                 glyph: root.compact-mode ? "M 2 6 V 2 H 6 M 10 2 H 14 V 6 M 14 10 V 14 H 10 M 6 14 H 2 V 10" :
                     "M 6 2 V 6 H 2 M 10 2 V 6 H 14 M 14 10 H 10 V 14 M 2 10 H 6 V 14";
                 hide-caption: search-width < 530px; min-height: 32px;
@@ -1855,6 +1875,9 @@ export component SearchBar inherits VelocityWindow {
                                 y: floor(index / folders.columns) * (folders.tile-height + folders.gap);
                                 width: folders.tile-width; height: folders.tile-height;
                                 text: folder.name; note: folder.note; tone: folder.tone; symbol: folder.symbol;
+                                picture: folder.name == "PDFs" ? @image-url("../assets/icons/pdf.svg") : folder.name == "Archives" ? CommandArt.of("archive") :
+                                    PlaceArt.of(folder.name == "Images" || folder.name == "Pictures" ? "picture" : folder.name == "Videos" ? "video" : folder.name == "Audio" || folder.name == "Music" ? "music" :
+                                        folder.name == "Desktop" ? "desktop" : folder.name == "Downloads" ? "download" : "document");
                                 clicked => {
                                     if root.sidebar-space > 0px {
                                         restore-search("ext:" + ["doc;docx;odt;txt;md", "jpg;jpeg;png;webp;gif;bmp", "pdf", "mp4;mkv;mov;webm;avi", "mp3;wav;flac;ogg;m4a", "zip;7z;rar;tar;gz"][index], 0);
@@ -2734,4 +2757,6 @@ export component SearchBar inherits VelocityWindow {
         closed => { if browsing { root.focus-list(); } else { input.focus-input(); } }
     }
     CommandPalette { width: root.width; height: root.height; }
+    // Above everything, so the window can always be closed.
+    if WindowFrame.custom: CaptionButtons { x: root.width - self.width; y: 0px; }
 }

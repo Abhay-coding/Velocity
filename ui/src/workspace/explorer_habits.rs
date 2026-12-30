@@ -69,6 +69,13 @@ fn private_clipboard() {
     }
 }
 
+/// Windows gives every process of a session the same private clipboard, so the tests that use it take turns.
+fn clipboard_turn() -> fs::File {
+    let turn = fs::File::create(std::env::current_exe().unwrap().with_extension("clipboard")).unwrap();
+    turn.lock().unwrap();
+    turn
+}
+
 struct Desk {
     ui: WorkspaceWindow,
     window: Rc<MinimalSoftwareWindow>,
@@ -199,6 +206,7 @@ impl Desk {
 #[test]
 fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     private_clipboard();
+    let _turn = clipboard_turn();
     let files = vec![std::env::temp_dir()];
     clipboard::put(&files, true).unwrap();
     let (read, token) = clipboard::get().unwrap().unwrap();
@@ -2144,6 +2152,7 @@ fn every_screen_works_as_it_looks() {
     fs::File::options().write(true).open(other.join("Meeting notes.md")).unwrap().set_modified(begin).unwrap();
     fs::write(other.join("Contract.docx"), "x").unwrap();
     let wanted = ["Contract.docx", "Meeting notes.md"].map(|name| studio.join(name));
+    let turn = clipboard_turn();
     clipboard::put(&wanted, false).unwrap();
     desk.open(&other);
     desk.press(&[Key::Control], "v");
@@ -2159,6 +2168,7 @@ fn every_screen_works_as_it_looks() {
     desk.until("both kept", |_| asked().is_none() && fs::read_dir(&other).unwrap().count() == 8);
     jobs.set_transfers_open(false);
     desk.until("the copy ended", |ui| !ui.get_transfer_busy());
+    drop(turn);
 
     // The history names what each step did.
     fs::write(other.join("draft.txt"), "x").unwrap();
@@ -2197,7 +2207,7 @@ fn every_screen_works_as_it_looks() {
     picture(&desk, "36-photos");
     let before = desk.ui.invoke_list_scroll();
     // The month opens a list that works with the keyboard alone.
-    let position = LogicalPosition::new(330., 200.);
+    let position = LogicalPosition::new(330., 157.);
     desk.window.dispatch_event(WindowEvent::PointerMoved { position });
     desk.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
     desk.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });

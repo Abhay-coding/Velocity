@@ -1,3 +1,4 @@
+import { CommandArt } from "command-art.slint";
 import { Theme, Glyph, Hint } from "theme.slint";
 
 export enum FileCommand { cut, copy, paste, rename, delete, undo, redo, select-all, new-folder }
@@ -152,7 +153,16 @@ export component FileMenu inherits FocusScope {
                 accessible-role: button; accessible-label: item.label + " " + item.shortcut;
                 accessible-enabled: item.enabled;
                 accessible-action-default => { if item.enabled { choose(i); } }
+                property <image> art: CommandArt.of(item.icon);
+                property <bool> pictured: art.width > 0 && !Theme.high-contrast && item.enabled && !(i == submenu && converting);
+                if pictured: Image {
+                    width: round((tool ? 22px : 18px) / 1phx) * 1phx; height: self.width; source: art;
+                    x: tool ? (parent.width - self.width) / 2 : lit ? 12px : 9px;
+                    y: (tool ? line - (lit ? 25px : 23px) : (line - self.height) / 2);
+                    animate x, y { duration: glide; easing: ease-out; }
+                }
                 Glyph {
+                    visible: !pictured;
                     x: tool ? (parent.width - self.width) / 2 : lit ? 13px : 10px;
                     y: tool ? line - (lit ? 22px : 20px) : (line - self.height) / 2;
                     animate x, y { duration: glide; easing: ease-out; }

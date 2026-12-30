@@ -215,7 +215,7 @@ The usual keys work in the file list:
 | Go back | <kbd>Backspace</kbd> or <kbd>Alt</kbd> + <kbd>←</kbd> |
 | Jump to a name | Start typing it |
 
-The bar above the files has the same actions, followed by Sort, View, Split and Preview. Files cut or copied in File Explorer paste in Velocity, and the other way around. If a name is taken, Velocity asks before anything changes.
+The bar above the files has the same actions, followed by Sort, View, Split and Preview. Icons light up when a command can be used. **⋯** has all commands, workspaces and settings. Files cut or copied in File Explorer paste in Velocity, and the other way around. If a name is taken, Velocity asks before anything changes.
 
 [Transfers, drag and drop, batch rename, tags, favorites and the custom toolbar](file-management.md)
 
@@ -235,9 +235,9 @@ Use **Duplicates → Verify duplicates** for a read-only check of matching copie
 
 ## Browse folders in the workspace
 
-Search and folder tabs share one window. Select a folder result and press <kbd>Enter</kbd> or choose **Open in tab**. Select **Search all indexed files** or press <kbd>Esc</kbd> from the file list to return to your query. Select a tab or **Resume tab** to continue browsing. Closing the final tab returns you to search.
+Search and folder tabs share one window. In a folder the tabs lie in the title bar. Drag the free space beside them to move the window, or double-click it to maximize. Select a folder result and press <kbd>Enter</kbd> or choose **Open in tab**. Select **Search everywhere** beside the address or press <kbd>Esc</kbd> from the file list to return to your query. Select a tab or **Resume tab** to continue browsing. Closing the final tab returns you to search.
 
-Choose **Compact** for a smaller search window. **Expand** restores the previous size. Opening a folder also restores the full window. This mode is separate from the optional app launcher that uses queries starting with `>`.
+Choose **Compact** on the search page, or **Compact search bar** under **⋯** in a folder, for a smaller search window. **Expand** restores the previous size. Opening a folder also restores the full window. This mode is separate from the optional app launcher that uses queries starting with `>`.
 
 Double-click a folder to enter it, or use the address field to open any readable folder by its absolute path. Browsing a folder outside your search roots leaves the index unchanged. Folders with more than 100,000 items show a partial-listing status.
 
@@ -251,7 +251,7 @@ Without a mouse, <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>→</kbd> and <kbd>Alt
 
 The **overview** opens in every new tab and with <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Home</kbd>. It has a search field, what you pinned, your folders and favorites, saved workspaces, recent folders, drives with their free space, and tags. Right-click a file or folder and choose **Pin to Overview** to add it. **Customize this page** moves or hides each group. Recent files appear only if you turned them on for the search window. To open the current folder in new tabs instead, turn off **Settings → New tabs open the overview**.
 
-Under **Workspaces**, enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. The tabs of the last session reopen by themselves. To open a saved workspace, choose **Browse**, open **Workspaces** and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
+Open **⋯** at the end of the bar above the files and choose **Workspaces**. Enter a name and choose **Save** to keep your tabs, active pane, queries, selections, and scroll positions. The tabs of the last session reopen by themselves. To open a saved workspace, choose **Browse**, open **Workspaces** in the same way and select the saved name. If a folder is unavailable, its pane keeps the address so you can refresh it when it comes back.
 
 ### Commands and file selection
 

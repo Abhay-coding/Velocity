@@ -61,6 +61,9 @@ export component TabChip inherits Rectangle {
     in property <int> slot: -1;
     in property <int> id;
     in property <int> index;
+    // The strip draws one shape for the open tab, which glides from tab to tab.
+    in property <bool> joined;
+    property <bool> flat: joined && !Theme.high-contrast;
     callback show();
     callback close();
     callback menu(length, length);
@@ -68,9 +71,9 @@ export component TabChip inherits Rectangle {
     property <bool> warm: touch.has-hover || cross.has-hover;
     property <bool> roomy: self.width >= 78px * Theme.text-scale;
     border-radius: 10px;
-    background: active ? (Theme.high-contrast ? Theme.selection : Theme.control) : warm ? Theme.hover : transparent;
-    border-width: 1px; border-color: keys.has-focus ? Theme.accent : Theme.high-contrast ? Theme.line : active ? Theme.rim : transparent;
-    drop-shadow-blur: active && lead && !Theme.high-contrast ? 9px : 0px; drop-shadow-offset-y: active && lead && !Theme.high-contrast ? 2px : 0px; drop-shadow-color: active && lead && !Theme.frosted ? Theme.shadow : transparent;
+    background: flat && active ? transparent : active ? (Theme.high-contrast ? Theme.selection : Theme.control) : warm ? Theme.hover : transparent;
+    border-width: 1px; border-color: keys.has-focus ? Theme.accent : Theme.high-contrast ? Theme.line : active && !flat ? Theme.rim : transparent;
+    drop-shadow-blur: active && lead && !flat && !Theme.high-contrast ? 9px : 0px; drop-shadow-offset-y: active && lead && !flat && !Theme.high-contrast ? 2px : 0px; drop-shadow-color: active && lead && !flat && !Theme.frosted ? Theme.shadow : transparent;
     opacity: carried ? 0.45 : 1;
     animate background, opacity { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 110ms; }
     accessible-role: tab; accessible-label: address; accessible-item-selected: active;
@@ -78,7 +81,7 @@ export component TabChip inherits Rectangle {
     accessible-action-default => { show(); }
     forward-focus: keys;
 
-    if active && !Theme.high-contrast: Rectangle {
+    if active && !flat && !Theme.high-contrast: Rectangle {
         x: (parent.width - self.width) / 2; y: parent.height - self.height; width: min(28px, parent.width - 18px); height: 3px; border-radius: 1.5px;
         background: lead ? Theme.accent : Theme.line;
         drop-shadow-blur: lead ? 8px : 0px; drop-shadow-color: lead ? Theme.accent.with-alpha(0.6) : transparent;
@@ -97,7 +100,7 @@ export component TabChip inherits Rectangle {
     }
     if Theme.high-contrast || split: Glyph {
         x: 9px; y: (parent.height - self.height) / 2;
-        commands: split ? FileIcon.path("split") : "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; tint: active ? Theme.ink : Theme.icon;
+        commands: split ? FileIcon.path("split") : "M 1 4 H 6 L 8 6 H 15 V 13 H 1 Z"; tint: active && Theme.high-contrast ? Theme.selection-ink : active ? Theme.ink : Theme.icon;
     }
     Text {
         x: 31px; width: max(0px, parent.width - self.x - (roomy ? 27px : 6px)); height: parent.height;
@@ -146,7 +149,7 @@ export component TabChip inherits Rectangle {
         x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; border-radius: 6px;
         background: cross.has-hover ? Theme.pressed : transparent; opacity: active || warm ? 1 : 0;
         accessible-role: button; accessible-label: "Close " + name; accessible-action-default => { close(); }
-        Glyph { x: 4px; y: 4px; width: 12px; height: 12px; commands: FileIcon.path("close"); tint: cross.has-hover ? Theme.ink : Theme.muted; }
+        Glyph { x: 4px; y: 4px; width: 12px; height: 12px; commands: FileIcon.path("close"); tint: cross.has-hover ? Theme.ink : active && Theme.high-contrast ? Theme.selection-ink : Theme.muted; }
     }
     cross := TouchArea {
         x: parent.width - self.width - 5px; y: (parent.height - self.height) / 2; width: roomy ? 20px : 0px; height: 20px;

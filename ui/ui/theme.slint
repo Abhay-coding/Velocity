@@ -45,6 +45,8 @@ export global Theme {
     out property <color> canvas: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #0b0c1094 : #f1f1f799) : dark ? (charcoal ? #1f2023 : #0a0a11) : #f2f2f8, surface-strength);
     // The canvas behind a whole window. The renderer clears with it as it is, so its color holds its opacity already.
     out property <color> backdrop: frosted ? (dark ? #06070994 : #91919499) : canvas;
+    // The toolbar and the open tab that grows out of it. They overlap, so they hide what is behind them.
+    out property <color> bar: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? (charcoal ? #303135 : #1d1c2b) : #ffffff, surface-strength);
     out property <color> surface: high-contrast ? system-canvas : surface-tint.mix(frosted ? (dark ? #1b1d2680 : #ffffff94) : dark ? (charcoal ? #2a2b2d : #15161f) : #ffffff, surface-strength);
     out property <color> chrome: high-contrast ? system-canvas : surface-tint.mix(dark ? (charcoal ? #2b2c30 : #1a1b26) : #fcfcfe, surface-strength);
     // The large panels let a little of the glow behind the window through, most of it at their top.
@@ -157,6 +159,14 @@ export component Button inherits Rectangle {
     // A colored picture in place of the glyph. High contrast keeps the glyph.
     in property <image> art;
     in property <color> art-color: transparent;
+    in property <length> art-size: 18px;
+    // The drawing moves this way under the pointer.
+    in property <length> nudge-x;
+    in property <length> nudge-y;
+    // The drawing turns once with every click.
+    in property <bool> spins;
+    property <angle> turn;
+    property <bool> still: Theme.reduce-motion || Theme.high-contrast;
     in property <length> glyph-offset;
     in property <color> glyph-color: Theme.icon;
     in property <bool> hide-caption;
@@ -169,7 +179,7 @@ export component Button inherits Rectangle {
     // A right click, or the menu key. The position is in the window.
     callback context(length, length);
 
-    out property <length> plain-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : 29px + inset);
+    out property <length> plain-width: fill-width ? 0px : hide-caption ? 28px : caption.preferred-width + (glyph == "" ? 2 * inset : caption-x + inset);
     min-width: plain-width;
     min-height: max(compact ? 28px : 30px, caption.preferred-height + 6px);
     horizontal-stretch: 0;
@@ -194,22 +204,33 @@ export component Button inherits Rectangle {
         active && !tab-style ? (highlighted ? Theme.pressed : Theme.selection) :
         highlighted ? Theme.hover : quiet || filter || tab-style ? transparent : Theme.control;
 
-    animate background { duration: Theme.reduce-motion || Theme.high-contrast || touch.pressed ? 0ms : 115ms; }
+    animate background { duration: Theme.reduce-motion || Theme.high-contrast || touch.pressed ? 0ms : 140ms; easing: ease-out; }
+    animate turn { duration: 620ms; easing: cubic-bezier(0.3, 0.9, 0.3, 1); }
     animate border-color { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 95ms; }
 
-    property <length> glyph-x: hide-caption ? (self.width - 16px) / 2 : 8px;
+    property <length> caption-x: 11px + max(18px, art-size);
+    property <length> glyph-x: (hide-caption ? (self.width - 16px) / 2 : 8px + (art-size - 18px) / 2) + shift-x;
+    property <length> shift-x: highlighted && !still ? nudge-x : 0px;
+    property <length> shift-y: !highlighted || still ? 0px : touch.pressed ? 0.5px : nudge-y;
+    animate shift-x, shift-y { duration: 190ms; easing: cubic-bezier(0.2, 1.5, 0.4, 1); }
     // Whole screen pixels keep the lines crisp at 125% and 150% scaling.
-    property <length> glyph-y: round((self.height - 16px) / 2 / 1phx) * 1phx + glyph-offset;
+    property <length> glyph-y: round((self.height - 16px) / 2 / 1phx) * 1phx + glyph-offset + shift-y;
     property <color> glyph-tint: !enabled || active || primary || highlighted ? label-color : glyph-color;
     property <bool> pictured: art.width > 0 && !Theme.high-contrast;
     if pictured: Image {
-        width: round(18px / 1phx) * 1phx; height: self.width;
-        x: round((root.glyph-x - 1px) / 1phx) * 1phx; y: round((root.height - self.height) / 2 / 1phx) * 1phx;
-        source: root.art; colorize: root.art-color; opacity: root.enabled ? 1 : 0.4;
+        width: round(root.art-size / 1phx) * 1phx; height: self.width;
+        x: round((root.glyph-x + 8px - self.width / 2) / 1phx) * 1phx; y: round((root.height - self.height) / 2 / 1phx) * 1phx + root.shift-y;
+        source: root.art; colorize: root.art-color; opacity: root.enabled ? 1 : root.glyph == "" ? 0.4 : 0;
+        // Only a graphics card can draw it larger without redrawing it.
+        transform-scale: still || !Theme.accelerated || !root.highlighted ? 1 : touch.pressed ? 0.9 : 1.1;
+        animate transform-scale { duration: 190ms; easing: cubic-bezier(0.2, 1.5, 0.4, 1); }
+        animate opacity { duration: still ? 0ms : 170ms; easing: ease-out; }
     }
-    if glyph != "" && !pictured: Glyph {
+    // A drawing that is off steps back to its lines.
+    if glyph != "" && (!pictured || !root.enabled): Glyph {
         x: root.glyph-x; y: root.glyph-y;
         commands: root.glyph; tint: root.glyph-tint;
+        transform-rotation: root.turn;
     }
 
     accessible-role: button;
@@ -220,7 +241,7 @@ export component Button inherits Rectangle {
     accessible-action-default => { if enabled { clicked(); } }
 
     caption := Text {
-        x: root.glyph == "" ? root.inset : 29px;
+        x: root.glyph == "" ? root.inset : root.caption-x;
         width: max(0px, parent.width - self.x - root.inset);
         visible: !root.hide-caption;
         text: root.text;
@@ -237,7 +258,7 @@ export component Button inherits Rectangle {
         // A button that is off still says what it is for.
         enabled: root.enabled || root.tip != "";
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if root.enabled { focus.focus(); root.clicked(); } }
+        clicked => { if root.enabled { focus.focus(); if spins && !still { turn += 360deg; } root.clicked(); } }
         changed has-hover => { root.tell(); }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down { Hint.text = ""; }

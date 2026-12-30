@@ -1,3 +1,4 @@
+import { WindowFrame } from "frame.slint";
 import { ListView } from "std-widgets.slint";
 import { Badge, Button, Theme } from "theme.slint";
 import { Field, Label } from "field.slint";
@@ -66,7 +67,7 @@ export component Sheet inherits Rectangle {
             return accept;
         }
         Rectangle {
-            width: min(parent.width - 24px, (wanted-width + 12px) * Theme.text-scale); height: min(parent.height - 20px, (wanted-height + 18px) * Theme.text-scale);
+            width: min(parent.width - 24px, (wanted-width + 12px) * Theme.text-scale); height: min(parent.height - WindowFrame.sheet-margin, (wanted-height + 18px) * Theme.text-scale);
             y: (parent.height - self.height) / 2 + (shown ? 0px : 8px); opacity: shown ? 1 : 0;
             animate y, opacity { duration: pace; easing: ease-out; }
             background: Theme.chrome; border-radius: 16px; border-width: 1px; border-color: Theme.line; clip: true;

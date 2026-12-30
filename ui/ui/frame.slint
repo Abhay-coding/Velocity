@@ -1,0 +1,75 @@
+import { Glyph, Theme } from "theme.slint";
+
+// The title bar that the window draws itself. Windows still moves, snaps and resizes it.
+export global WindowFrame {
+    // Windows left the title bar to the app. Otherwise it has its own.
+    in property <bool> custom;
+    in property <bool> maximized;
+    in property <bool> active: true;
+    // Counts up when Windows must hear all places again.
+    in property <int> round;
+    // Windows watches the pointer over this button, because it shows its layouts there.
+    in property <bool> fill-hover;
+    in property <bool> fill-pressed;
+    out property <length> buttons-width: custom ? 138px : 0px;
+    // What a sheet leaves free above and below, so its own button to close stays away from the one of the window.
+    out property <length> sheet-margin: custom ? 82px : 20px;
+    callback minimize();
+    callback fill();
+    callback close();
+    // Where Windows moves the window (0 to 2) and where the maximize button is (3).
+    callback placed(int, length, length, length, length);
+}
+
+// Dragging this part moves the window, and two clicks maximize it.
+export component DragArea inherits Rectangle {
+    in property <int> part;
+    in property <bool> live: true;
+    property <length> at-x: self.absolute-position.x;
+    property <length> at-y: self.absolute-position.y;
+    property <bool> on: live && WindowFrame.custom;
+    property <int> round: WindowFrame.round;
+    changed round => { tell(); }
+    function tell() { WindowFrame.placed(part, at-x, at-y, on ? root.width : 0px, on ? root.height : 0px); }
+    accessible-role: none;
+    init => { tell(); }
+    changed at-x => { tell(); }
+    changed at-y => { tell(); }
+    changed width => { tell(); }
+    changed height => { tell(); }
+    changed on => { tell(); }
+}
+
+component CaptionButton inherits Rectangle {
+    in property <string> name;
+    in property <string> symbol;
+    in property <bool> closes;
+    in property <bool> hot: touch.has-hover;
+    in property <bool> down: touch.pressed;
+    callback clicked();
+    width: 46px;
+    background: hot || down ? (Theme.high-contrast ? Theme.system-highlight : closes ? (down ? #b3261e : #e5413f) : down ? Theme.pressed : Theme.hover) : transparent;
+    animate background { duration: Theme.reduce-motion || Theme.high-contrast ? 0ms : 120ms; }
+    accessible-role: button; accessible-label: name; accessible-action-default => { clicked(); }
+    Glyph {
+        x: round((parent.width - self.width) / 2 / 1phx) * 1phx; y: round((parent.height - self.height) / 2 / 1phx) * 1phx; width: 14px; height: 14px;
+        commands: symbol; stroke-width: 1.2px;
+        tint: hot && Theme.high-contrast ? Theme.system-highlight-ink : hot && closes ? white : WindowFrame.active || hot ? Theme.ink : Theme.muted.with-alpha(0.7);
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component CaptionButtons inherits Rectangle {
+    width: WindowFrame.buttons-width; height: 38px;
+    HorizontalLayout {
+        CaptionButton { name: "Minimize"; symbol: "M 3 8 H 13"; clicked => { WindowFrame.minimize(); } }
+        fill := CaptionButton {
+            name: WindowFrame.maximized ? "Restore" : "Maximize";
+            symbol: WindowFrame.maximized ? "M 3 6.5 Q 3 5.5 4 5.5 H 9.5 Q 10.5 5.5 10.500 6.5 V 12 Q 10.5 13 9.5 13 H 4 Q 3 13 3 12 Z M 5.5 3 H 11.500 Q 13 3 13 4.500 V 10.5" : "M 3 4.500 Q 3 3 4.500 3 H 11.500 Q 13 3 13 4.500 V 11.500 Q 13 13 11.500 13 H 4.500 Q 3 13 3 11.500 Z";
+            hot: WindowFrame.fill-hover; down: WindowFrame.fill-pressed;
+            clicked => { WindowFrame.fill(); }
+            DragArea { part: 3; }
+        }
+        CaptionButton { name: "Close window"; symbol: "M 3.5 3.5 L 12.5 12.5 M 12.5 3.5 L 3.5 12.5"; closes: true; clicked => { WindowFrame.close(); } }
+    }
+}

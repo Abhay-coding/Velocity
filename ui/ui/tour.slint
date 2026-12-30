@@ -1,3 +1,4 @@
+import { WindowFrame } from "frame.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Button, Glyph, Theme, VelocityMark } from "theme.slint";
 import { TourDesk } from "tour-parts.slint";
@@ -129,7 +130,7 @@ export component TourSheet inherits Rectangle {
             property <length> foot: 34px * max(1, scale * 0.94);
             property <length> below: min(copy.preferred-height, (self.height - head - foot) * 0.36);
             visible: !root.opening;
-            width: min(parent.width - 24px, 940px); height: min(parent.height - 20px, 560px * max(1, scale * 0.86));
+            width: min(parent.width - 24px, 940px); height: min(parent.height - WindowFrame.sheet-margin, 560px * max(1, scale * 0.86));
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2 + (shown ? 0px : 20px); opacity: shown ? 1 : 0;
             animate y, opacity { duration: root.still ? 0ms : 380ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
             background: Theme.chrome; border-radius: 16px; border-width: 1px; border-color: Theme.line; clip: true;

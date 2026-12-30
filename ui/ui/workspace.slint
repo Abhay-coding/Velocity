@@ -12,6 +12,8 @@ import { Drawer } from "drawer.slint";
 import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
+import { CommandArt } from "command-art.slint";
+import { DragArea, WindowFrame } from "frame.slint";
 import { SettingsDesk } from "settings.slint";
 import { SwipeArea, SwipeArrow } from "swipe.slint";
 import { FolderTools } from "folder-tools.slint";
@@ -134,7 +136,11 @@ export component WorkspaceMenu inherits Rectangle {
     clip: true;
     property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
     opacity: shown ? 1 : 0;
-    animate opacity { duration: Theme.reduce-motion ? 0ms : 90ms; easing: ease-out; }
+    // It unfolds from its button.
+    transform-origin: { x: self.width / 2, y: 0px };
+    transform-scale: shown || !Theme.accelerated ? 1 : 0.95;
+    animate opacity { duration: Theme.reduce-motion ? 0ms : 110ms; easing: ease-out; }
+    animate transform-scale { duration: Theme.reduce-motion ? 0ms : 200ms; easing: cubic-bezier(0.2, 1.2, 0.35, 1); }
     Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
     TouchArea {}
     @children
@@ -928,7 +934,14 @@ export component WorkspaceShell inherits Rectangle {
     in property <bool> detached;
     in-out property <bool> compact-mode;
     in property <bool> preview-enabled: true;
-    out property <length> header-height: detached ? 0px : max(60px, 52px * Theme.text-scale);
+    // The folder view has its own tabs and toolbar at the top. The search page keeps its large search field.
+    out property <length> title-height: detached || browsing || !WindowFrame.custom ? 0px : 38px;
+    out property <length> header-height: detached || browsing ? 0px : title-height + max(60px, 52px * Theme.text-scale);
+    // A sheet lies over the window, so less of the upper edge moves it.
+    in property <bool> covered;
+    callback search-everywhere();
+    callback open-settings();
+    callback shrink();
     out property <length> sidebar-space: compact-mode || (!browsing && window-width < 900px) ? 0px : rail.width + 10px;
     public function begin-browsing() {
         browsing = true;
@@ -992,18 +1005,19 @@ export component WorkspaceShell inherits Rectangle {
     property <bool> places-expanded: true;
     property <bool> expand-places-when-narrow;
     property <length> places-width: 222px;
-    property <bool> single-toolbar: vertical-tabs && keyboard.width >= 780px * Theme.text-scale;
     property <bool> vertical-tabs: Theme.sidebar-tabs && places-wide && window-width >= 900px && self.height >= 530px;
     property <length> vertical-tab-height: max(34px, 29px * Theme.text-scale);
     property <length> vertical-room: vertical-tabs ? min(rail.height * 0.32, tabs.length * vertical-tab-height) : 0px;
     changed vertical-room => { reveal-tab(tab-to-reveal); }
     property <length> tab-height: max(31px, 26px * Theme.text-scale);
     property <length> tab-gap: 3px;
-    // The buttons after the search box and after the address are equally wide, so both boxes end at the same line.
+    // Room for the curves beside the open tab.
+    property <length> tab-inset: 10px;
+    property <length> strip-height: tab-height + 9px;
+    property <int> tab-shown: -1;
+    property <duration> tab-glide: Theme.reduce-motion ? 0ms : 240ms;
     out property <length> tools-width: 58px + 90px * Theme.text-scale;
-    property <length> tool-width: (tools-width - 12px) / 4;
-    property <length> tab-room: max(0px, window-width - sidebar-space - 40px - new-tab-button.min-width - tabs-button.min-width -
-        actions-button.min-width - workspaces-button.min-width);
+    property <length> tab-room: max(0px, window-width - sidebar-space - 20px - 2 * tab-inset - 66px - WindowFrame.buttons-width - (window-width < 760px ? 24px : 70px));
     property <length> tab-width: min(196px, 150px * Theme.text-scale + 40px,
         max(112px, (tab-room - (tabs.length - 1) * tab-gap) / max(1, tabs.length)));
     property <length> tab-content-width: max(0px, tabs.length * (tab-width + tab-gap) - tab-gap);
@@ -1011,7 +1025,7 @@ export component WorkspaceShell inherits Rectangle {
     property <int> tab-to-reveal: 0;
     changed tab-width => { reveal-tab(tab-to-reveal); }
     changed tab-strip-width => { reveal-tab(tab-to-reveal); }
-    out property <bool> menu-open: tab-menu || tab-choices || workspace-menu || view-menu || sort-menu || TabDesk.menu;
+    out property <bool> menu-open: tab-menu || tab-choices || workspace-menu || view-menu || sort-menu || more-menu || TabDesk.menu;
     out property <bool> places-wide: !Theme.sidebar-icons-only && places-expanded && (!stacked || expand-places-when-narrow);
     property <length> place-height: max((Theme.sidebar-density == 0 ? 27px : Theme.sidebar-density == 2 ? 39px : 32px), 26px * Theme.text-scale);
     property <bool> view-menu;
@@ -1029,6 +1043,7 @@ export component WorkspaceShell inherits Rectangle {
     }
     property <bool> tab-menu;
     property <bool> workspace-menu;
+    property <bool> more-menu;
     property <bool> editing-address;
     out property <bool> stacked: false;
     property <length> window-width: 1080px;
@@ -1043,8 +1058,8 @@ export component WorkspaceShell inherits Rectangle {
             return px < side-tabs.absolute-position.x || px > side-tabs.absolute-position.x + side-tabs.width || py < side-tabs.absolute-position.y - tab-height || py > side-tabs.absolute-position.y + side-tabs.height + 14px ? -1 :
                 clamp(round((py - side-tabs.absolute-position.y - side-tabs.content-y) / vertical-tab-height), 0, tabs.length);
         }
-        return py < tab-clip.absolute-position.y - 5px || py > tab-clip.absolute-position.y + tab-height + 4px || px < keyboard.absolute-position.x || px > keyboard.absolute-position.x + keyboard.width ? -1 :
-            clamp(round((px - tab-clip.absolute-position.x - tab-scroll.content-x) / (tab-width + tab-gap)), 0, tabs.length);
+        return py < tab-clip.absolute-position.y - 5px || py > tab-clip.absolute-position.y + strip-height || px < keyboard.absolute-position.x || px > keyboard.absolute-position.x + keyboard.width ? -1 :
+            clamp(round((px - tab-clip.absolute-position.x - tab-inset - tab-scroll.content-x) / (tab-width + tab-gap)), 0, tabs.length);
     }
     public pure function pane-spot(slot: int, px: length, py: length) -> int {
         return slot == 3 ? quad.strip-spot(px, py) : slot == 2 ? lower.strip-spot(px, py) : slot == 1 ? right.strip-spot(px, py) : left.strip-spot(px, py);
@@ -1174,7 +1189,7 @@ export component WorkspaceShell inherits Rectangle {
     property <length> bar-menu-x;
     property <length> bar-menu-width;
     function bar-run(id: string) { close-menus(); focus-list(); BarDesk.run(id); }
-    function close-menus() { tab-menu = false; tab-choices = false; workspace-menu = false; view-menu = false; sort-menu = false; TabDesk.menu = false; }
+    function close-menus() { tab-menu = false; tab-choices = false; workspace-menu = false; view-menu = false; sort-menu = false; more-menu = false; TabDesk.menu = false; }
     public function focus-filter() { if active-pane == 3 { quad.focus-filter(); } else if active-pane == 2 { lower.focus-filter(); } else if active-pane == 1 { right.focus-filter(); } else { left.focus-filter(); } }
     public function edit-address() { editing-address = true; address.focus(); address.select-all(); }
     function remember-command-focus() {
@@ -1189,7 +1204,7 @@ export component WorkspaceShell inherits Rectangle {
             0px, max(0px, tabs.length * vertical-tab-height - vertical-room));
         let start = tab-to-reveal * (tab-width + tab-gap);
         let offset = max(0px, -tab-scroll.content-x);
-        let available = tab-scroll.width;
+        let available = tab-scroll.width - 2 * tab-inset;
         let desired = start < offset ? start : max(offset, start + tab-width - available);
         tab-scroll.content-x = -clamp(desired, 0px, max(0px, tab-content-width - available));
     }
@@ -1364,7 +1379,7 @@ export component WorkspaceShell inherits Rectangle {
             }
             if event.text == Key.Escape && menu-open {
                 if tab-menu { tabs-button.focus-button(); }
-                else if workspace-menu { workspaces-button.focus-button(); }
+                else if workspace-menu || more-menu { more-button.focus-button(); }
                 else { focus-list(); }
                 close-menus(); return accept;
             }
@@ -1405,171 +1420,205 @@ export component WorkspaceShell inherits Rectangle {
         }
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding-left: 10px; padding-right: 10px; padding-top: 5px; padding-bottom: 8px; spacing: 4px;
+            padding-left: 10px; padding-right: 10px; padding-top: 0px; padding-bottom: 8px; spacing: 7px;
             Rectangle {
-                height: (single-toolbar ? 0px : tab-height + 4px) + max(32px, 28px * Theme.text-scale);
-                HorizontalLayout {
-                    x: parent.width - self.width; y: 0px;
-                    width: single-toolbar ? 3 * tool-width + 16px : parent.width;
-                    spacing: 4px;
-                    height: tab-height;
-                    tab-clip := Rectangle {
-                        width: tab-strip-width; visible: !vertical-tabs;
-                        clip: true;
-                        tab-scroll := Flickable {
-                            x: 0px; y: 0px; width: parent.width; height: tab-height;
-                            accessible-role: tab-list; accessible-label: "Workspace tabs";
-                            content-width: max(self.width, tab-content-width); content-height: tab-height;
-                            interactive: false;
-                            for tab[i] in tabs: TabChip {
-                                x: i * (tab-width + tab-gap); y: 0px; width: tab-width; height: tab-height;
-                                animate x { duration: Theme.reduce-motion ? 0ms : 140ms; easing: ease-out; }
-                                name: tab.pair != "" ? tab.pair : tab.name; address: tab.address; split: tab.pair != "";
-                                active: tab.id == active-tab; id: tab.id; index: i;
-                                show => { close-menus(); activate-tab(tab.id); }
-                                close => { close-menus(); close-tab(tab.id); }
-                                menu(mx, my) => { choose-tab(tab.id, mx, my); }
+                height: strip-height + tool-rows.preferred-height;
+                // The toolbar comes first, because the open tab grows out of it.
+                Rectangle {
+                    y: strip-height; height: parent.height - self.y;
+                    background: Theme.bar; border-radius: 13px; border-width: 1px; border-color: Theme.rim;
+                    tool-rows := VerticalLayout {
+                    padding: 6px; padding-bottom: 4px; spacing: 3px;
+                    HorizontalLayout {
+                        spacing: 3px; height: max(34px, 30px * Theme.text-scale);
+                        Button { text: @tr("Velocity" => "Back"); accessible-name: @tr("Velocity" => "Back"); tip: "Go back"; tip-key: BarDesk.back-key; min-width: 34px; nudge-x: -2px; nudge-y: 0px; glyph-color: Theme.ink; glyph: "M 13.5 8 H 2.8 M 7 3.6 L 2.6 8 L 7 12.4"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
+                        Button { text: @tr("Velocity" => "Forward"); accessible-name: @tr("Velocity" => "Forward"); tip: "Go forward"; tip-key: BarDesk.forward-key; min-width: 34px; nudge-x: 2px; nudge-y: 0px; glyph-color: Theme.ink; glyph: "M 2.5 8 H 13.2 M 9 3.6 L 13.4 8 L 9 12.4"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
+                        Button { text: @tr("Velocity" => "Up"); accessible-name: @tr("Velocity" => "Up"); tip: "Go up one folder"; tip-key: BarDesk.up-key; min-width: 34px; nudge-x: 0px; nudge-y: -2px; glyph-color: Theme.ink; glyph: "M 8 13.5 V 2.8 M 3.6 7 L 8 2.6 L 12.4 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
+                        Button {
+                            text: "Refresh"; accessible-name: "Refresh folder or results"; tip: self.accessible-name; tip-key: BarDesk.refresh-key; min-width: 34px; spins: true;
+                            glyph: "M 13.2 6.4 A 5.5 5.5 0 1 0 13.3 9.8 M 13.6 2.6 V 6.5 H 9.700"; glyph-color: Theme.ink;
+                            hide-caption: true; compact: true; quiet: true;
+                            clicked => { refresh(); }
+                        }
+                        UiverseInputSurface {
+                            min-width: 65px; horizontal-stretch: 1;
+                            focused: editing-address && address.has-focus;
+                            HorizontalLayout {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                visible: !editing-address; padding-left: 6px; padding-right: 3px; spacing: 2px;
+                                if crumbs.length > 2 && self.width > 310px: Button {
+                                    text: crumbs[0].name + " ›";
+                                    accessible-name: crumbs[0].address; compact: true; quiet: true;
+                                    width: min(self.min-width, parent.width * 0.23); align-left: true; inset: 4px;
+                                    clicked => { enter-crumb(0); }
+                                }
+                                if crumbs.length > 3 && self.width > 310px: Text {
+                                    text: "… ›"; color: Theme.muted; font-size: 12px * Theme.text-scale;
+                                    width: 22px; vertical-alignment: center;
+                                }
+                                if crumbs.length > 1 && self.width > 190px: Button {
+                                    text: crumbs[crumbs.length - 2].name + " ›";
+                                    accessible-name: crumbs[crumbs.length - 2].address;
+                                    width: min(self.min-width, parent.width * 0.32); quiet: true; compact: true; align-left: true; inset: 4px;
+                                    clicked => { enter-crumb(crumbs.length - 2); }
+                                }
+                                Text {
+                                    text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
+                                    color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
+                                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                                }
+                                Button {
+                                    text: "Edit"; accessible-name: "Edit folder address"; tip: "Type a folder address"; tip-key: BarDesk.address-key; compact: true; quiet: true; hide-caption: true;
+                                    glyph: "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
+                                    clicked => { edit-address(); }
+                                }
                             }
-                            if TabDesk.dragging && TabDesk.strip == -1: TabGap {
-                                x: clamp(TabDesk.gap * (tab-width + tab-gap) - 3px, 0px, max(0px, tab-content-width - 3px)); y: 3px; height: tab-height - 6px;
+                            address := TextInput {
+                                visible: editing-address; x: 8px; width: parent.width - 16px; height: parent.height;
+                                color: Theme.ink; font-size: 13px * Theme.text-scale; single-line: true; vertical-alignment: center;
+                                selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
+                                accessible-role: text-input; accessible-label: "Folder address";
+                                accepted => { enter-address(self.text); }
+                                key-pressed(event) => {
+                                    if event.text == Key.Escape { editing-address = false; self.text = location; focus-list(); return accept; }
+                                    return reject;
+                                }
+                            }
+                        }
+                        // Everything on the left, only this folder on the right.
+                        UiverseInputSurface {
+                            property <bool> small: keyboard.width < 700px * Theme.text-scale;
+                            width: small ? 71px : clamp(keyboard.width * 0.24, 176px * Theme.text-scale, 270px * Theme.text-scale); horizontal-stretch: 0;
+                            HorizontalLayout {
+                                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; padding-right: 2px; spacing: 1px;
+                                Button {
+                                    text: detached ? "Search" : "Search everywhere"; hide-caption: small; align-left: true; fill-width: true; horizontal-stretch: 1; quiet: true; soft: true; text-size: 13px;
+                                    accessible-name: detached ? "Return to Velocity Search" : "Search all indexed files"; tip: detached ? self.accessible-name : "Search every indexed drive";
+                                    glyph: FileIcon.path("search"); art: CommandArt.of("search");
+                                    clicked => { close-menus(); if detached { return-to-search(); } else { search-everywhere(); } }
+                                }
+                                VerticalLayout { alignment: center; Rectangle { width: 1px; height: 16px; background: Theme.line; } }
+                                search-button := Button {
+                                    text: "Filter"; accessible-name: "Filter this folder, Control F"; tip: "Filter this folder"; tip-key: BarDesk.filter-key;
+                                    min-width: 32px; hide-caption: true; quiet: true; compact: true; glyph: FileIcon.path("filter"); art: CommandArt.of("filter"); art-size: 17px;
+                                    clicked => {
+                                        close-menus();
+                                        if active-pane == 3 { quad.toggle-filter(); } else if active-pane == 2 { lower.toggle-filter(); } else if active-pane == 1 { right.toggle-filter(); }
+                                        else { left.toggle-filter(); }
+                                    }
+                                }
                             }
                         }
                     }
+                    command-bar := Rectangle {
+                        property <bool> icons-only: self.width < (BarDesk.wide + 90) * 1px * Theme.text-scale;
+                        // Every icon is as wide as the next one, so the number that fits is known.
+                        property <int> fits: icons-only ? max(1, floor((self.width - (self.width > 520px ? 84px : 10px) * Theme.text-scale - 38px) / 38px)) : 1000;
+                        property <bool> chosen: selected-row >= 0 && !current.computer;
+                        property <bool> in-folder: location != "" && !current.computer && !current.indexed && !current.archive.shown && !current.phone.shown;
+                        height: max(36px, 32px * Theme.text-scale);
+
+                        accessible-role: groupbox; accessible-label: "File commands";
+                        HorizontalLayout {
+                            padding: 2px; padding-left: 0px; padding-right: 0px; spacing: 2px;
+                            for item[index] in BarDesk.items: HorizontalLayout {
+                                horizontal-stretch: item.kind == 2 ? 1 : 0;
+                                property <bool> shown: index < command-bar.fits;
+                                if shown && item.kind == 1: BarDivider { }
+                                if shown && item.kind == 2: Rectangle { horizontal-stretch: 1; }
+                                if shown && item.kind == 0 && (item.id != "reveal" || split) && (item.id != "preview" || preview-enabled): Button {
+                                    text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint; tip: item.tip; tip-key: item.key;
+                                    quiet: true; compact: true; glyph: FileIcon.path(item.icon); art: CommandArt.of(item.icon); art-size: 20px; nudge-y: -1px; text-size: 13px;
+                                    min-width: self.hide-caption ? 36px : self.plain-width;
+                                    hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
+                                    active: (item.id == "preview" && preview-shown) || (item.id == "hidden_items" && BarDesk.hidden-items);
+                                    enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder) || (item.id == "paste" && current.archive.editable)) && !(item.waits && FileDesk.job-running)
+                                        && !(current.phone.shown && (item.id == "cut" || item.id == "rename" || item.id == "delete" || item.id == "reveal"))
+                                        && !(current.archive.shown && (item.id == "cut" || (!current.archive.editable && (item.id == "rename" || item.id == "delete"))));
+                                    clicked => { bar-run(item.id); }
+                                }
+                                if shown && item.kind >= 3: Button {
+                                    text: item.label; tip: item.tip; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true; text-size: 13px;
+                                    min-width: self.hide-caption ? 36px : self.plain-width; art: CommandArt.of(item.icon); art-size: 20px; nudge-y: -1px;
+                                    glyph: FileIcon.path(item.icon); hide-caption: command-bar.icons-only;
+                                    clicked => {
+                                        let show = item.kind == 3 ? !sort-menu : !view-menu;
+                                        close-menus();
+                                        bar-menu-x = self.absolute-position.x; bar-menu-width = self.width;
+                                        if item.kind == 3 { sort-menu = show; } else { view-menu = show; }
+                                    }
+                                }
+                            }
+                            if !BarDesk.spaced || command-bar.fits < BarDesk.items.length: Rectangle { horizontal-stretch: 1; }
+                            more-button := Button {
+                                text: "More"; accessible-name: "More commands"; tip: "Commands, workspaces and settings"; hide-caption: true; min-width: 36px; compact: true; quiet: true; active: more-menu;
+                                glyph: FileIcon.path("more"); glyph-color: Theme.ink;
+                                clicked => { let show = !more-menu; close-menus(); more-menu = show; }
+                            }
+                        }
+                    }
+                    }
+                }
+                tab-clip := Rectangle {
+                    x: 0px; y: 0px; width: vertical-tabs ? 0px : tab-strip-width + 2 * tab-inset; height: strip-height + 1px; visible: !vertical-tabs;
+                    clip: true;
+                    tab-scroll := Flickable {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        accessible-role: tab-list; accessible-label: "Workspace tabs";
+                        content-width: max(self.width, tab-content-width + 2 * tab-inset); content-height: self.height;
+                        interactive: false;
+                        // One shape for the open tab. It glides to the next one and flows into the toolbar.
+                        if !Theme.high-contrast && tab-shown >= 0 && tab-shown < tabs.length: Rectangle {
+                            x: tab-shown * (tab-width + tab-gap); y: 4px; width: tab-width + 2 * tab-inset; height: strip-height - 3px;
+                            animate x { duration: tab-glide; easing: cubic-bezier(0.22, 1, 0.3, 1); }
+                            property <float> w: tab-width / 1px;
+                            property <float> h: self.height / 1px;
+                            property <string> outline: "M 0 " + (h - 0.5) + " A 10 10 0 0 0 10 " + (h - 10.5) + " V 11.5 A 11 11 0 0 1 21 0.5 H " + (w - 1) + " A 11 11 0 0 1 " + (w + 10) + " 11.5 V " + (h - 10.5) + " A 10 10 0 0 0 " + (w + 20) + " " + (h - 0.5);
+                            Path { width: parent.width; height: parent.height; viewbox-width: parent.width / 1px; viewbox-height: h; fill: Theme.bar; commands: outline + " V " + h + " H 0 Z"; }
+                            Path { width: parent.width; height: parent.height; viewbox-width: parent.width / 1px; viewbox-height: h; stroke: Theme.rim; stroke-width: 1px; commands: outline; }
+                            Rectangle {
+                                x: (parent.width - self.width) / 2; y: 0px; width: min(46px, tab-width - 30px); height: 2.5px; border-radius: 1.25px; background: Theme.accent;
+                                drop-shadow-blur: Theme.glowing ? 9px : 0px; drop-shadow-color: Theme.accent.with-alpha(0.7);
+                            }
+                        }
+                        for tab[i] in tabs: TabChip {
+                            property <int> open-at: self.active ? i : -1;
+                            init => { if open-at >= 0 { tab-shown = open-at; } }
+                            changed open-at => { if open-at >= 0 { tab-shown = open-at; } }
+                            x: tab-inset + i * (tab-width + tab-gap); y: 6px; width: tab-width; height: tab-height;
+                            animate x { duration: tab-glide; easing: cubic-bezier(0.22, 1, 0.3, 1); }
+                            name: tab.pair != "" ? tab.pair : tab.name; address: tab.address; split: tab.pair != ""; joined: true;
+                            active: tab.id == active-tab; id: tab.id; index: i;
+                            show => { close-menus(); activate-tab(tab.id); }
+                            close => { close-menus(); close-tab(tab.id); }
+                            menu(mx, my) => { choose-tab(tab.id, mx, my); }
+                            // A thin line parts two tabs that are not open.
+                            if !Theme.high-contrast && i < tabs.length - 1 && i != tab-shown && i + 1 != tab-shown: Rectangle { x: parent.width + 1px; y: 9px; width: 1px; height: parent.height - 18px; background: Theme.line; }
+                        }
+                        if TabDesk.dragging && TabDesk.strip == -1: TabGap {
+                            x: clamp(tab-inset + TabDesk.gap * (tab-width + tab-gap) - 3px, 0px, max(0px, tab-content-width + tab-inset)); y: 9px; height: tab-height - 6px;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    x: tab-clip.width; y: 6px; width: max(0px, parent.width - self.x - max(0px, WindowFrame.buttons-width - 10px)); height: tab-height; spacing: 2px;
+                    if vertical-tabs: Text { text: "  " + (current.title != "" ? current.title : crumbs.length > 0 ? crumbs[crumbs.length - 1].name : ""); color: Theme.muted; font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; overflow: elide; max-width: 320px; }
                     new-tab-button := Button {
                         visible: !vertical-tabs;
-                        width: vertical-tabs ? 0px : 28px;
-                        text: "+"; accessible-name: "New tab"; quiet: true; compact: true;
+                        width: vertical-tabs ? 0px : 32px;
+                        text: "+"; accessible-name: "New tab"; quiet: true; compact: true; glyph-color: Theme.ink;
                         glyph: "M 8 3 V 13 M 3 8 H 13"; hide-caption: true;
                         clicked => { close-menus(); new-tab(); }
                     }
                     tabs-button := Button {
-                        text: @tr("Velocity" => "Tabs"); tip: "Open tabs and tab layout"; glyph: "M 1.5 13 V 4 Q 1.5 3 2.5 3 H 6.5 L 8 6 H 13.5 Q 14.5 6 14.5 7 V 12 Q 14.5 13 13.5 13 Z M 9 3 H 11.5 L 12.5 6";
-                        min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: stacked || single-toolbar; filter: true; active: tab-menu; compact: true;
+                        text: @tr("Velocity" => "Tabs"); tip: "Open tabs and tab layout"; glyph: "M 4 6 L 8 10 L 12 6"; nudge-y: 1.5px;
+                        min-width: 28px; hide-caption: true; filter: true; active: tab-menu; compact: true;
                         clicked => { let show = !tab-menu; close-menus(); tab-menu = show; }
                     }
-                    if !single-toolbar: Rectangle { horizontal-stretch: 1; }
-                    actions-button := Button { text: @tr("Velocity" => "Actions"); tip: "All commands"; tip-key: "Ctrl+K"; min-width: single-toolbar ? tool-width : self.plain-width; hide-caption: single-toolbar || stacked; glyph: "M 2.5 3.5 L 7 8 L 2.5 12.5 M 8.5 12.5 H 13.5"; accessible-name: "Commands, Control K"; quiet: true; compact: true; clicked => { show-commands(0); } }
-                    workspaces-button := Button {
-                        text: @tr("Velocity" => "Workspaces"); hide-caption: single-toolbar || stacked; glyph: "M 8 1.8 L 14.5 5.2 L 8 8.6 L 1.5 5.2 Z M 1.5 8.2 L 8 11.6 L 14.5 8.2 M 1.5 11 L 8 14.4 L 14.5 11"; filter: true;
-                        tip: "Saved workspaces"; min-width: single-toolbar ? tool-width : self.plain-width; active: workspace-menu; compact: true;
-                        clicked => { if workspace-menu { close-menus(); } else { show-workspaces(); } }
-                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                HorizontalLayout {
-                    x: 0px; y: single-toolbar ? 0px : tab-height + 4px;
-                    width: parent.width - (single-toolbar ? 3 * tool-width + 12px : 0px);
-                    spacing: 4px;
-                    height: max(32px, 28px * Theme.text-scale);
-                    Button { text: @tr("Velocity" => "Back"); accessible-name: @tr("Velocity" => "Back"); tip: "Go back"; tip-key: BarDesk.back-key; min-width: 32px; glyph: "M 14 8 H 3 M 7 4 L 3 8 L 7 12"; hide-caption: true; compact: true; enabled: can-back; quiet: true; clicked => { go-back(); } }
-                    Button { text: @tr("Velocity" => "Forward"); accessible-name: @tr("Velocity" => "Forward"); tip: "Go forward"; tip-key: BarDesk.forward-key; min-width: 32px; glyph: "M 2 8 H 13 M 9 4 L 13 8 L 9 12"; hide-caption: true; compact: true; enabled: can-forward; quiet: true; clicked => { go-forward(); } }
-                    Button { text: @tr("Velocity" => "Up"); accessible-name: @tr("Velocity" => "Up"); tip: "Go up one folder"; tip-key: BarDesk.up-key; min-width: 32px; glyph: "M 8 14 V 3 M 4 7 L 8 3 L 12 7"; hide-caption: true; compact: true; enabled: can-up; quiet: true; clicked => { go-up(); } }
-                    Button {
-                        text: "Refresh"; accessible-name: "Refresh folder or results"; tip: self.accessible-name; tip-key: BarDesk.refresh-key; min-width: 32px;
-                        glyph: "M 13 6 A 5.5 5.5 0 1 0 13 10 M 13 2 V 6 H 9";
-                        hide-caption: true; compact: true; quiet: true;
-                        clicked => { refresh(); }
-                    }
-                    UiverseInputSurface {
-                        min-width: 65px; horizontal-stretch: 1;
-                        focused: editing-address && address.has-focus;
-                        HorizontalLayout {
-                            x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            visible: !editing-address; padding-left: 6px; padding-right: 3px; spacing: 2px;
-                            if crumbs.length > 2 && self.width > 310px: Button {
-                                text: crumbs[0].name + " ›";
-                                accessible-name: crumbs[0].address; compact: true; quiet: true;
-                                width: min(self.min-width, parent.width * 0.23); align-left: true; inset: 4px;
-                                clicked => { enter-crumb(0); }
-                            }
-                            if crumbs.length > 3 && self.width > 310px: Text {
-                                text: "… ›"; color: Theme.muted; font-size: 12px * Theme.text-scale;
-                                width: 22px; vertical-alignment: center;
-                            }
-                            if crumbs.length > 1 && self.width > 190px: Button {
-                                text: crumbs[crumbs.length - 2].name + " ›";
-                                accessible-name: crumbs[crumbs.length - 2].address;
-                                width: min(self.min-width, parent.width * 0.32); quiet: true; compact: true; align-left: true; inset: 4px;
-                                clicked => { enter-crumb(crumbs.length - 2); }
-                            }
-                            Text {
-                                text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : "Indexed search" : crumbs[crumbs.length - 1].name;
-                                color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
-                                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                            }
-                            Button {
-                                text: "Edit"; accessible-name: "Edit folder address"; tip: "Type a folder address"; tip-key: BarDesk.address-key; compact: true; quiet: true; hide-caption: true;
-                                glyph: "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
-                                clicked => { edit-address(); }
-                            }
-                        }
-                        address := TextInput {
-                            visible: editing-address; x: 8px; width: parent.width - 16px; height: parent.height;
-                            color: Theme.ink; font-size: 13px * Theme.text-scale; single-line: true; vertical-alignment: center;
-                            selection-background-color: Theme.accent; selection-foreground-color: Theme.action-ink;
-                            accessible-role: text-input; accessible-label: "Folder address";
-                            accepted => { enter-address(self.text); }
-                            key-pressed(event) => {
-                                if event.text == Key.Escape { editing-address = false; self.text = location; focus-list(); return accept; }
-                                return reject;
-                            }
-                        }
-                    }
-                    search-button := Button {
-                        text: detached ? "Search" : "Filter"; quiet: true; compact: true;
-                        accessible-name: detached ? "Return to Velocity Search" : "Filter this folder, Control F";
-                        tip: detached ? self.accessible-name : "Filter this folder"; tip-key: detached ? "" : BarDesk.filter-key;
-                        min-width: single-toolbar ? tool-width : self.plain-width;
-                        glyph: "M 1.5 2.5 H 14.5 L 9.8 8.2 V 12.5 L 6.2 14 V 8.2 Z";
-                        hide-caption: stacked || single-toolbar;
-                        clicked => {
-                            close-menus();
-                            if detached { return-to-search(); }
-                            else if active-pane == 3 { quad.toggle-filter(); } else if active-pane == 2 { lower.toggle-filter(); } else if active-pane == 1 { right.toggle-filter(); }
-                            else { left.toggle-filter(); }
-                        }
-                    }
-                }
-            }
-            command-bar := Rectangle {
-                property <bool> icons-only: self.width < (BarDesk.wide + 46) * 1px * Theme.text-scale;
-                // Every icon is as wide as the next one, so the number that fits is known.
-                property <int> fits: icons-only ? max(1, floor((self.width - (self.width > 520px ? 130px : 50px) * Theme.text-scale) / 31px)) : 1000;
-                property <bool> chosen: selected-row >= 0 && !current.computer;
-                property <bool> in-folder: location != "" && !current.computer && !current.indexed && !current.archive.shown && !current.phone.shown;
-                height: max(36px, 32px * Theme.text-scale);
-                background: Theme.high-contrast ? Theme.surface : transparent; border-radius: 10px; border-width: Theme.high-contrast ? 1px : 0px; border-color: Theme.rim;
-                accessible-role: groupbox; accessible-label: "File commands";
-                HorizontalLayout {
-                    padding: 3px; padding-left: 0px; padding-right: 0px; spacing: 3px;
-                    for item[index] in BarDesk.items: HorizontalLayout {
-                        horizontal-stretch: item.kind == 2 ? 1 : 0;
-                        property <bool> shown: index < command-bar.fits;
-                        if shown && item.kind == 1: BarDivider { }
-                        if shown && item.kind == 2: Rectangle { horizontal-stretch: 1; }
-                        if shown && item.kind == 0 && (item.id != "reveal" || split) && (item.id != "preview" || preview-enabled): Button {
-                            text: item.id == "split" && split ? "Unsplit" : item.label; accessible-name: item.hint; tip: item.tip; tip-key: item.key;
-                            quiet: true; compact: true; glyph: FileIcon.path(item.icon);
-                            glyph-color: item.id == "new_folder" ? Theme.accent : Theme.icon;
-                            hide-caption: !item.caption || (command-bar.icons-only && (index > 0 || command-bar.width < 520px * Theme.text-scale));
-                            active: (item.id == "preview" && preview-shown) || (item.id == "hidden_items" && BarDesk.hidden-items);
-                            enabled: (item.needs == 0 || (item.needs == 1 && command-bar.chosen) || (item.needs == 2 && command-bar.in-folder) || (item.id == "paste" && current.archive.editable)) && !(item.waits && FileDesk.job-running)
-                                && !(current.phone.shown && (item.id == "cut" || item.id == "rename" || item.id == "delete" || item.id == "reveal"))
-                                && !(current.archive.shown && (item.id == "cut" || (!current.archive.editable && (item.id == "rename" || item.id == "delete"))));
-                            clicked => { bar-run(item.id); }
-                        }
-                        if shown && item.kind >= 3: Button {
-                            text: item.label; tip: item.tip; filter: true; active: item.kind == 3 ? sort-menu : view-menu; compact: true;
-                            glyph: FileIcon.path(item.icon); hide-caption: command-bar.icons-only;
-                            clicked => {
-                                let show = item.kind == 3 ? !sort-menu : !view-menu;
-                                close-menus();
-                                bar-menu-x = self.absolute-position.x; bar-menu-width = self.width;
-                                if item.kind == 3 { sort-menu = show; } else { view-menu = show; }
-                            }
-                        }
-                    }
-                    if !BarDesk.spaced || command-bar.fits < BarDesk.items.length: Rectangle { horizontal-stretch: 1; }
-                }
+                // Above the tabs only the edge is left, so the rest of the strip moves the window.
+                DragArea { part: 1; live: browsing; x: tab-clip.width + 66px + (vertical-tabs ? 330px : 0px); y: 0px; width: max(0px, parent.width - self.x - max(0px, WindowFrame.buttons-width - 10px)); height: covered ? 10px : strip-height; }
             }
             if pane-count > 2: HorizontalLayout {
                 spacing: 4px;
@@ -1830,15 +1879,15 @@ export component WorkspaceShell inherits Rectangle {
                 Text { text: action-notice; color: Theme.ink; font-size: 12px * Theme.text-scale; overflow: elide; accessible-label: action-notice; accessible-live-region: polite; horizontal-stretch: 1; vertical-alignment: center; }
                 if FileDesk.job-running && !transfer-panel: Button { text: @tr("Velocity" => "Cancel"); compact: true; clicked => { cancel-transfer(); } }
                 if FileDesk.shelf-available: Button {
-                    text: FileDesk.shelf-rows.length > 0 ? "Shelf · " + FileDesk.shelf-rows.length : "Shelf"; compact: true; quiet: true; active: FileDesk.shelf-open;
+                    text: FileDesk.shelf-rows.length > 0 ? "Shelf · " + FileDesk.shelf-rows.length : "Shelf"; compact: true; quiet: true; art: CommandArt.of("shelf"); art-size: 17px; glyph: FileIcon.path("shelf"); nudge-y: -1px; active: FileDesk.shelf-open;
                     accessible-name: (FileDesk.shelf-open ? "Close Shelf" : "Open Shelf") + ", " + FileDesk.shelf-rows.length + " items";
                     clicked => { FileDesk.shelf-open = !FileDesk.shelf-open; if FileDesk.shelf-open { FileDesk.shelf-action(0, 0); } }
                 }
                 Button {
-                    text: @tr("Velocity" => "Transfers"); compact: true; quiet: true; active: FileDesk.transfers-open;
+                    text: @tr("Velocity" => "Transfers"); compact: true; quiet: true; art: CommandArt.of("convert"); art-size: 17px; glyph: FileIcon.path("convert"); nudge-y: -1px; active: FileDesk.transfers-open;
                     clicked => { FileDesk.transfers-open = !FileDesk.transfers-open; if !FileDesk.transfers-open { focus-list(); } }
                 }
-                Button { text: "File operations"; compact: true; quiet: true; active: transfer-panel; clicked => {
+                Button { text: "File operations"; compact: true; quiet: true; art: CommandArt.of("operations"); art-size: 17px; glyph: FileIcon.path("new-folder"); nudge-y: -1px; active: transfer-panel; clicked => {
                     transfer-panel = !transfer-panel; confirm-recycle = false;
                     organize-panel = false; refresh-transfer-state();
                 } }
@@ -1862,10 +1911,10 @@ export component WorkspaceShell inherits Rectangle {
         // A dragged tab scrolls the strip from its two ends.
         Timer {
             property <length> into: TabDesk.x - tab-clip.absolute-position.x;
-            interval: 16ms; running: TabDesk.dragging && TabDesk.strip == -1 && !vertical-tabs && tab-content-width > tab-clip.width;
+            interval: 16ms; running: TabDesk.dragging && TabDesk.strip == -1 && !vertical-tabs && tab-content-width + 2 * tab-inset > tab-clip.width + 1px;
             triggered => {
                 let step = self.into < 26px ? 7px : self.into > tab-clip.width - 26px ? -7px : 0px;
-                tab-scroll.content-x = clamp(tab-scroll.content-x + step, min(0px, tab-clip.width - tab-content-width), 0px);
+                tab-scroll.content-x = clamp(tab-scroll.content-x + step, min(0px, tab-clip.width - 2 * tab-inset - tab-content-width), 0px);
             }
         }
         if TabDesk.dragging: TabGhost {
@@ -1946,7 +1995,7 @@ export component WorkspaceShell inherits Rectangle {
         }
         if workspace-menu: WorkspaceMenu {
             x: keyboard.width - self.width - 8px;
-            y: workspaces-button.absolute-position.y - header-height + workspaces-button.height + 4px;
+            y: more-button.absolute-position.y - header-height + more-button.height + 4px;
             width: min(keyboard.width - 16px, max(290px, 246px * Theme.text-scale));
             height: min(keyboard.height - self.y - 8px,
                 116px * Theme.text-scale + min(saved.length, 6) * 28px * Theme.text-scale + 35px * Theme.text-scale + (session-message != "" ? 22px * Theme.text-scale : 0px));
@@ -2010,6 +2059,19 @@ export component WorkspaceShell inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+        if more-menu: WorkspaceMenu {
+            x: keyboard.width - self.width - 14px; y: more-button.absolute-position.y - header-height + more-button.height + 4px;
+            width: max(248px, 214px * Theme.text-scale); height: more-list.preferred-height;
+            more-list := VerticalLayout {
+                padding: 6px; spacing: 1px;
+                MenuButton { text: "All commands"; accessible-name: "Commands, Control K"; tip: ""; art-size: 20px; art: CommandArt.of("terminal"); glyph: FileIcon.path("terminal"); min-height: 32px; init => { self.focus-button(); } clicked => { show-commands(0); } }
+                MenuButton { text: @tr("Velocity" => "Workspaces"); tip: "Saved workspaces and pane layouts"; art-size: 20px; art: CommandArt.of("workspaces"); glyph: "M 8 1.8 L 14.5 5.2 L 8 8.6 L 1.5 5.2 Z M 1.5 8.2 L 8 11.6 L 14.5 8.2"; min-height: 32px; clicked => { show-workspaces(); } }
+                Rectangle { height: 7px; Rectangle { height: 1px; background: Theme.divider; } }
+                MenuButton { text: "Customize toolbar"; art-size: 20px; art: CommandArt.of("options"); glyph: FileIcon.path("options"); min-height: 32px; clicked => { close-menus(); BarDesk.customize(); } }
+                if !detached: MenuButton { text: "Settings"; tip: ""; art-size: 20px; art: PlaceArt.of("settings"); glyph: FileIcon.path("settings"); min-height: 32px; clicked => { close-menus(); open-settings(); } }
+                if !detached: MenuButton { text: "Compact search bar"; tip: "Shrink to a small search bar"; art-size: 20px; art: CommandArt.of("compact"); glyph: "M 6 2 V 6 H 2 M 10 2 V 6 H 14 M 14 10 H 10 V 14 M 2 10 H 6 V 14"; min-height: 32px; clicked => { close-menus(); shrink(); } }
             }
         }
         if sort-menu: WorkspaceMenu {
