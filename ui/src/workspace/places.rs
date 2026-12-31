@@ -194,9 +194,8 @@ pub(super) fn list() -> Vec<Place> {
         "library",
         Destination::Shell("shell:Libraries".into()),
     );
-    let gallery = "::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}";
     if let Ok(_apartment) = Apartment::enter() {
-        let wide: Vec<_> = gallery.encode_utf16().chain(Some(0)).collect();
+        let wide: Vec<_> = GALLERY.encode_utf16().chain(Some(0)).collect();
         if unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
             .is_ok()
         {
@@ -204,7 +203,7 @@ pub(super) fn list() -> Vec<Place> {
                 &mut places,
                 "Gallery",
                 "gallery",
-                Destination::Shell(format!("shell:{gallery}").into()),
+                Destination::Shell(format!("shell:{GALLERY}").into()),
             );
         }
     }
@@ -311,6 +310,15 @@ fn devices(request: &ReadRequest) -> windows::core::Result<Vec<Entry>> {
     enumerate(request, &computer, true, false)
 }
 
+/// What Windows calls its page with the pictures of all chosen folders.
+const GALLERY: &str = "::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}";
+
+impl super::model::Location {
+    pub fn is_gallery(&self) -> bool {
+        matches!(self, Self::Namespace { address, .. } if address.strip_prefix("shell:").unwrap_or(address).eq_ignore_ascii_case(GALLERY))
+    }
+}
+
 pub(super) fn namespace(request: &ReadRequest, address: &str) -> io::Result<Listing> {
     let _apartment = Apartment::enter().map_err(io::Error::other)?;
     let target = address.strip_prefix("shell:").unwrap_or(address);
@@ -367,7 +375,14 @@ fn enumerate(
             entries.push(if drives {
                 volume(path, label, false)
             } else {
-                entry(path, label, folder, None, None, false)
+                // Gallery is sorted by date. Elsewhere this could wait for a computer that is away.
+                let data = request.view.location.is_gallery().then(|| std::fs::metadata(&path).ok()).flatten();
+                let modified = data.as_ref().and_then(|data| data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_secs());
+                let mut found = entry(path, label, folder, data.as_ref().filter(|_| !folder).map(|data| data.len()), modified, false);
+                if let Some(data) = &data {
+                    found.set_created(data);
+                }
+                found
             });
         } else if let Some(target) = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
             .ok()

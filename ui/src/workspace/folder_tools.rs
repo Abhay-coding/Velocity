@@ -3,7 +3,7 @@ use std::{cell::RefCell, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use super::{model::{Category, ViewSettings}, Browser};
+use super::{model::{Category, Location, ViewSettings}, Browser};
 use crate::{FolderTools, WorkspaceWindow};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -48,9 +48,14 @@ struct Preferences {
     views: Vec<Rule>,
 }
 
+/// So many places keep a view of their own. The ones that were changed longest ago leave first.
+const MOST_VIEWS: usize = 1_000;
+
 struct Store {
     file: Option<PathBuf>,
     data: Mutex<Result<Preferences, String>>,
+    /// Views that were just changed, with a number for each change. They leave once they are in the file.
+    recent: Mutex<(u64, Vec<(u64, Rule)>)>,
     io: Mutex<()>,
 }
 
@@ -61,12 +66,12 @@ thread_local! {
 
 pub(crate) fn configure(file: Option<PathBuf>) {
     let data = read_preferences(file.as_deref());
-    STORE.set(Some(Arc::new(Store { file, data: Mutex::new(data), io: Mutex::new(()) })));
+    STORE.set(Some(Arc::new(Store { file, data: Mutex::new(data), recent: Mutex::default(), io: Mutex::new(()) })));
 }
 
 fn store() -> Arc<Store> {
     STORE.with_borrow_mut(|slot| slot.get_or_insert_with(|| Arc::new(Store {
-        file: None, data: Mutex::new(Ok(Preferences::default())), io: Mutex::new(()),
+        file: None, data: Mutex::new(Ok(Preferences::default())), recent: Mutex::default(), io: Mutex::new(()),
     })).clone())
 }
 
@@ -80,6 +85,25 @@ fn selected_preset(prefs: &Preferences, name: &str) -> Result<usize, String> {
         .ok_or_else(|| "This saved filter is no longer available. Choose another filter.".into())
 }
 
+impl Preferences {
+    /// Gives a folder this view. One that also counts for its subfolders goes on doing so.
+    fn keep_view(&mut self, mut rule: Rule) {
+        let folder = key(&rule.folder);
+        self.views.retain(|old| {
+            let same = key(&old.folder) == folder;
+            rule.descendants |= same && old.descendants;
+            !same
+        });
+        self.views.push(rule);
+        let mut extra = self.views.len().saturating_sub(MOST_VIEWS);
+        self.views.retain(|rule| {
+            let leaves = extra > 0 && !rule.descendants;
+            extra -= usize::from(leaves);
+            !leaves
+        });
+    }
+}
+
 impl Store {
     fn change(&self, edit: impl FnOnce(&mut Preferences) -> Result<(), String>) -> Result<(), String> {
         let _io = self.io.lock().unwrap();
@@ -87,11 +111,14 @@ impl Store {
             Some(file) => read_preferences(Some(file))?,
             None => self.data.lock().unwrap().clone()?,
         };
+        let recent = self.recent.lock().unwrap().1.clone();
+        recent.iter().for_each(|(_, rule)| next.keep_view(rule.clone()));
         edit(&mut next)?;
         if let Some(file) = &self.file {
             crate::folder_setup::save(file, &next).map_err(|error| error.to_string())?;
         }
         *self.data.lock().unwrap() = Ok(next);
+        self.recent.lock().unwrap().1.retain(|(number, _)| recent.iter().all(|(written, _)| written != number));
         Ok(())
     }
 }
@@ -105,18 +132,65 @@ fn key(folder: &Path) -> String {
     folder.to_string_lossy().to_lowercase()
 }
 
-pub(super) fn view(folder: &Path) -> Option<(ViewSettings, bool)> {
+/// What the views of a place are kept under. All archives share one, and so do all searches of the whole PC.
+fn place(location: &Location) -> Option<PathBuf> {
+    // No folder has a name like these.
+    let named = |name: &str| Some(PathBuf::from(format!("place:{name}")));
+    match location {
+        Location::Folder { path } => Some(path.clone()),
+        Location::Home => None,
+        Location::Indexed => named("search"),
+        Location::Computer => named("computer"),
+        Location::Archive { .. } => named("archive"),
+        Location::Tag { id, .. } => named(&format!("tag:{id}")),
+        Location::Namespace { address, .. } => named(address),
+        Location::Phone { path } => named(&path.to_string_lossy()),
+    }
+}
+
+/// The view that somebody gave this place, or a folder around it together with its subfolders.
+pub(super) fn view(location: &Location) -> Option<(ViewSettings, bool)> {
+    let folder = place(location)?;
+    let around: Vec<_> = folder.ancestors().map(key).collect();
     STORE.with_borrow(|store| {
-        let data = store.as_ref()?.data.lock().unwrap();
-        let views = &data.as_ref().ok()?.views;
-        for (depth, parent) in folder.ancestors().enumerate() {
-            let parent = key(parent);
-            if let Some(rule) = views.iter().find(|rule| (depth == 0 || rule.descendants) && key(&rule.folder) == parent) {
-                return Some((rule.layout.clone(), rule.descending));
-            }
+        let store = store.as_ref()?;
+        let shown = |rule: &Rule| (rule.layout.clone(), rule.descending);
+        if let Some((_, rule)) = store.recent.lock().unwrap().1.iter().find(|(_, rule)| key(&rule.folder) == around[0]) {
+            return Some(shown(rule));
         }
-        None
+        let data = store.data.lock().unwrap();
+        let depth = |rule: &Rule| {
+            let folder = key(&rule.folder);
+            around.iter().position(|name| *name == folder).filter(|depth| *depth == 0 || rule.descendants)
+        };
+        data.as_ref().ok()?.views.iter().filter_map(|rule| Some((depth(rule)?, rule))).min_by_key(|(depth, _)| *depth).map(|(_, rule)| shown(rule))
     })
+}
+
+/// Keeps the view of this place from now on. The file follows a moment later.
+pub(super) fn remember(location: &Location, layout: &ViewSettings, descending: bool) {
+    let Some(folder) = place(location) else { return };
+    let store = store();
+    let layout = ViewSettings { category: Category::All, ..layout.clone() };
+    {
+        let (number, recent) = &mut *store.recent.lock().unwrap();
+        *number += 1;
+        let name = key(&folder);
+        recent.retain(|(_, rule)| key(&rule.folder) != name);
+        recent.push((*number, Rule { folder, descendants: false, layout, descending }));
+    }
+    let write = {
+        let store = store.clone();
+        move || if let Err(error) = store.change(|_| Ok(())) {
+            tracing::warn!(%error, "The view of a folder is only kept until Velocity closes");
+        }
+    };
+    match store.file.clone() {
+        Some(file) => if let Err(error) = crate::settings_write::later(file, move |_| write()) {
+            tracing::warn!(%error, "The view of a folder cannot be saved");
+        },
+        None => write(),
+    }
 }
 
 const UNITS: [(&str, u64); 4] = [("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("B", 1)];
@@ -278,6 +352,7 @@ impl Browser {
             }
         });
         let (weak, browser) = (ui.as_weak(), self.clone());
+        super::lines::wire(ui);
         ui.global::<crate::FileDesk>().on_photo_month(|starts, row| month_at(starts.iter(), row));
         desk.on_day(|ago| {
             let today = chrono::Local::now().date_naive();
@@ -424,10 +499,71 @@ fn the_nearest_folder_rule_wins_without_leaking_to_siblings() {
         prefs.views.push(Rule { folder: child.clone(), descendants: false, layout: ViewSettings::default(), descending: false });
         Ok(())
     }).unwrap();
-    assert_eq!(view(&child).map(|(_, reverse)| reverse), Some(false));
-    assert_eq!(view(&deep).map(|(_, reverse)| reverse), Some(true));
+    let view = |folder: &Path| view(&Location::folder(folder.to_path_buf())).map(|(_, reverse)| reverse);
+    assert_eq!(view(&child), Some(false));
+    assert_eq!(view(&deep), Some(true));
     assert!(view(Path::new(r"C:\pictures-extra")).is_none());
     STORE.set(None);
+}
+
+#[test]
+fn every_place_remembers_its_own_view() {
+    use super::model::ViewMode;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("views.toml");
+    configure(Some(file.clone()));
+    let look = |mode| ViewSettings { mode, category: Category::Images, ..ViewSettings::default() };
+    let folder = |name: &str| Location::folder(Path::new(r"C:\Made up").join(name));
+    let gallery = Location::Namespace { name: "Gallery".into(), address: "shell:::{gallery}".into() };
+    let phone = Location::Phone { path: r"Phone\DCIM".into() };
+    let archive = |name: &str| Location::Archive { path: name.into(), inside: String::new() };
+    let places = [
+        (folder("Pictures"), ViewMode::Grid), (folder("Downloads"), ViewMode::Details), (gallery.clone(), ViewMode::Thumbnails),
+        (phone, ViewMode::Photos), (Location::Computer, ViewMode::Compact), (Location::Indexed, ViewMode::Grid), (archive("one.zip"), ViewMode::Columns),
+    ];
+    for (place, mode) in &places {
+        remember(place, &look(*mode), true);
+    }
+    remember(&Location::Home, &look(ViewMode::Grid), true);
+    let check = || {
+        for (place, mode) in &places {
+            let (layout, descending) = view(place).unwrap();
+            assert_eq!((layout.mode, layout.category, descending), (*mode, Category::All, true), "{place:?}");
+        }
+        assert_eq!(view(&archive("two.7z")).unwrap().0.mode, ViewMode::Columns);
+        assert!(view(&folder(r"Pictures\2026")).is_none() && view(&Location::Home).is_none());
+    };
+    check();
+    crate::settings_write::flush();
+    configure(Some(file.clone()));
+    check();
+
+    // A view for the subfolders too keeps counting for them when it changes.
+    change(|prefs| { prefs.keep_view(Rule { folder: r"C:\Made up\Pictures".into(), descendants: true, layout: look(ViewMode::Grid), descending: false }); Ok(()) }).unwrap();
+    remember(&folder("PICTURES"), &look(ViewMode::Photos), false);
+    crate::settings_write::flush();
+    assert_eq!(view(&folder(r"Pictures\2026")).unwrap().0.mode, ViewMode::Photos);
+
+    // A damaged file stays as it is, and the views still work until the end.
+    std::fs::write(&file, b"[views").unwrap();
+    remember(&folder("Downloads"), &look(ViewMode::Photos), false);
+    crate::settings_write::flush();
+    assert_eq!(std::fs::read(&file).unwrap(), b"[views");
+    assert_eq!(view(&folder("Downloads")).unwrap().0.mode, ViewMode::Photos);
+    STORE.set(None);
+}
+
+#[test]
+fn the_oldest_views_make_room_for_new_ones() {
+    let mut preferences = Preferences::default();
+    let rule = |name: String, descendants| Rule { folder: name.into(), descendants, layout: ViewSettings::default(), descending: false };
+    preferences.keep_view(rule("tree".into(), true));
+    for index in 0..MOST_VIEWS + 5 {
+        preferences.keep_view(rule(format!("folder {index}"), false));
+    }
+    let has = |name: &str| preferences.views.iter().any(|rule| rule.folder == Path::new(name));
+    assert_eq!(preferences.views.len(), MOST_VIEWS);
+    assert!(has("tree") && !has("folder 5") && has("folder 6") && has("folder 1004"));
 }
 
 #[test]

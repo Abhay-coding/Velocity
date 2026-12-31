@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashSet, ops::Range, path::PathBuf, rc::Rc
 
 use slint::{ComponentHandle, Model};
 
-use super::{model::Entry, status_text, Browser, Location, Pane, WorkspaceWindow};
+use super::{lines::Lines, model::Entry, status_text, Browser, Location, Pane, WorkspaceWindow};
 use crate::{commands::Marks, BoxDesk, BoxReach};
 
 /// What a box covers: whole lines in details, cells in a grid.
@@ -11,47 +11,40 @@ use crate::{commands::Marks, BoxDesk, BoxReach};
 struct Reach {
     lines: Range<usize>,
     cells: Range<usize>,
-    columns: usize,
+    /// Where the rows are.
+    layout: Rc<Lines>,
 }
 
 impl Reach {
-    fn new(entries: &[Entry], at: &BoxReach) -> Self {
-        let (line, columns) = (at.line.max(1.), at.columns.max(1) as usize);
-        if columns == 1 && at.cell <= 0. {
-            let top = |index: usize| index as f32 * line + entries[index].row.date_sections as f32 * at.heading;
-            return Self {
-                lines: bisect(entries.len(), |index| top(index) + line <= at.top)..bisect(entries.len(), |index| top(index) < at.bottom),
-                cells: 0..1,
-                columns,
-            };
-        }
+    fn new(layout: &Rc<Lines>, at: &BoxReach) -> Self {
+        let (height, tiled) = (at.line.max(1.), at.cell > 0.);
         // Around every tile there are a few pixels that belong to nothing.
-        let part = |from: f32, to: f32, size: f32, last: usize, space: f32| {
-            let first = ((from + space) / size).floor().max(0.) as usize;
-            let end = ((to - space) / size).ceil().max(0.) as usize;
-            first.min(last)..end.min(last)
+        let space = if tiled { 5. } else { 0. };
+        let top = |line: usize| layout.top(line, height, at.heading);
+        let lines = bisect(layout.count(), |line| top(line) + height - space <= at.top)..bisect(layout.count(), |line| top(line) + space < at.bottom);
+        let cells = if tiled {
+            let columns = at.columns.max(1) as usize;
+            let first = ((at.left + 1.) / at.cell).floor().max(0.) as usize;
+            let end = ((at.right - 5.) / at.cell).ceil().max(0.) as usize;
+            first.min(columns)..end.min(columns)
+        } else {
+            0..1
         };
-        Self {
-            lines: part(at.top, at.bottom, line, entries.len().div_ceil(columns), 5.),
-            cells: part(at.left - 2., at.right - 2., at.cell.max(1.), columns, 3.),
-            columns,
-        }
+        Self { lines, cells, layout: layout.clone() }
     }
 
     fn holds(&self, index: usize) -> bool {
-        self.lines.contains(&(index / self.columns.max(1))) && self.cells.contains(&(index % self.columns.max(1)))
+        let (line, cell) = self.layout.place(index);
+        self.lines.contains(&line) && self.cells.contains(&cell)
     }
 
-    fn span(&self, count: usize) -> Range<usize> {
-        if self.lines.is_empty() || self.cells.is_empty() {
-            return 0..0;
-        }
-        self.lines.start * self.columns..(self.lines.end * self.columns).min(count)
+    fn span(&self) -> Range<usize> {
+        if self.cells.is_empty() { 0..0 } else { self.layout.rows(&self.lines) }
     }
 }
 
 /// How many of the first items pass, when all that pass come first.
-fn bisect(count: usize, passes: impl Fn(usize) -> bool) -> usize {
+pub(super) fn bisect(count: usize, passes: impl Fn(usize) -> bool) -> usize {
     let (mut low, mut high) = (0, count);
     while low < high {
         let middle = (low + high) / 2;
@@ -69,6 +62,8 @@ struct Drawing {
     cursor: Option<PathBuf>,
     toggle: bool,
     add: bool,
+    layout: Rc<Lines>,
+    columns: i32,
     reach: Reach,
     count: usize,
     bytes: u64,
@@ -89,6 +84,8 @@ impl Drawing {
             cursor,
             toggle,
             add,
+            layout: Rc::default(),
+            columns: 0,
             reach: Reach::default(),
             count: 0,
             bytes: 0,
@@ -119,13 +116,17 @@ impl Drawing {
 
     /// Selects what the box covers now. Returns the rows that changed.
     fn stretch(&mut self, pane: &mut Pane, at: &BoxReach) -> Vec<usize> {
-        let reach = Reach::new(&pane.entries, at);
         let count = pane.entries.len();
         let fresh = self.listing != (pane.key(0).generation, count);
+        if fresh || self.columns != at.columns {
+            self.columns = at.columns;
+            self.layout = Rc::new(Lines::new(pane.starts(), count, at.columns.max(1) as usize));
+        }
+        let reach = Reach::new(&self.layout, at);
         if reach == self.reach && !fresh {
             return vec![];
         }
-        let (old, new) = (self.reach.span(count), reach.span(count));
+        let (old, new) = (self.reach.span(), reach.span());
         let looked = if fresh {
             0..count
         } else if old.is_empty() || new.is_empty() {
@@ -175,7 +176,7 @@ impl Drawing {
             *selected = self.cursor;
             return;
         }
-        let covered: Vec<_> = self.reach.span(pane.entries.len()).filter(|&index| self.reach.holds(index)).collect();
+        let covered: Vec<_> = self.reach.span().filter(|&index| self.reach.holds(index)).collect();
         let ends = covered.first().zip(covered.last()).map(|(&first, &last)| if down { (first, last) } else { (last, first) });
         let chosen = |pane: &Pane, index: usize| pane.view().marks.contains(&pane.entries[index].path);
         let cursor = ends.map(|(_, end)| end).filter(|&end| chosen(pane, end)).map(|end| pane.entries[end].path.clone());
@@ -333,7 +334,7 @@ mod tests {
         assert_eq!(chosen(&pane), [5, 6, 7, 9]);
 
         for (index, entry) in pane.entries.iter_mut().enumerate() {
-            entry.row.date_sections = if index < 3 { 1 } else { 2 };
+            entry.row.date_group = if index == 0 { "Today" } else if index == 3 { "Yesterday" } else { "" }.into();
         }
         let mut drawing = Drawing::new(&mut pane, 0, false, false);
         // Rows 0 to 2 end at 90, the heading ends at 120.
@@ -341,6 +342,15 @@ mod tests {
         assert!(chosen(&pane).is_empty());
         drawing.stretch(&mut pane, &BoxReach { heading: 30., ..details(89., 121.) });
         assert_eq!(chosen(&pane), [2, 3]);
+        // Tiles begin a new line under each heading: 0 to 2 end at 130, 3 to 6 end at 260.
+        let mut drawing = Drawing::new(&mut pane, 0, false, false);
+        let tiles = |left, top, right, bottom| BoxReach { heading: 30., ..tiles(left, top, right, bottom) };
+        drawing.stretch(&mut pane, &tiles(120., 40., 250., 200.));
+        assert_eq!(chosen(&pane), [1, 2, 4, 5]);
+        drawing.stretch(&mut pane, &tiles(120., 132., 250., 158.));
+        assert!(chosen(&pane).is_empty());
+        drawing.stretch(&mut pane, &tiles(320., 40., 390., 200.));
+        assert_eq!(chosen(&pane), [6]);
     }
 
     #[test]

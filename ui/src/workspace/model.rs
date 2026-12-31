@@ -288,8 +288,6 @@ pub(super) struct PaneSnapshot {
     pub descending: bool,
     #[serde(default)]
     pub layout: ViewSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_folder_layout: Option<(ViewSettings, bool)>,
     /// The other tabs of this pane, and where the shown one stands among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<PaneSnapshot>,
@@ -357,7 +355,6 @@ pub(super) struct Pane {
     current: usize,
     pub descending: bool,
     pub layout: ViewSettings,
-    base_folder_layout: Option<(ViewSettings, bool)>,
     pub entries: Vec<Entry>,
     pub siblings: Vec<Entry>,
     pub partial: bool,
@@ -367,8 +364,6 @@ pub(super) struct Pane {
     pub archive: Option<Summary>,
     pub room: Option<Room>,
     pub lock: Option<Lock>,
-    /// The order of the folders around the open archive.
-    outside: Option<(SortBy, bool)>,
     anchor: Option<PathBuf>,
     // Set when a file operation left new items here. True starts renaming the first one.
     pub arrival: Option<bool>,
@@ -391,7 +386,6 @@ impl Pane {
             current: snapshot.current,
             descending: snapshot.descending,
             layout: snapshot.layout,
-            base_folder_layout: snapshot.base_folder_layout,
             entries: vec![],
             siblings: vec![],
             partial: false,
@@ -400,7 +394,6 @@ impl Pane {
             archive: None,
             room: None,
             lock: None,
-            outside: None,
             anchor: None,
             arrival: None,
             outdated: false,
@@ -435,7 +428,6 @@ impl Pane {
             current: self.current,
             descending: self.descending,
             layout: self.layout.clone(),
-            base_folder_layout: self.base_folder_layout.clone(),
             behind: self.behind.iter().map(Pane::snapshot).collect(),
             place: self.place,
         }
@@ -459,7 +451,6 @@ impl Pane {
             current: self.current - first,
             descending: self.descending,
             layout: self.layout.clone(),
-            base_folder_layout: self.base_folder_layout.clone(),
             behind: self.behind.iter().map(Pane::brief).collect(),
             place: self.place,
         }
@@ -566,24 +557,24 @@ impl Pane {
         true
     }
 
+    /// Every place has a view of its own, so this follows each change of place.
     pub fn apply_folder_view(&mut self) {
-        if let Some((mut layout, descending)) = self.view().location.path().and_then(super::folder_tools::view) {
-            if let Some((sort, descending)) = self.outside.take() {
-                (self.layout.sort, self.descending) = (sort, descending);
-            }
-            self.base_folder_layout.get_or_insert_with(|| (self.layout.clone(), self.descending));
-            layout.category = self.layout.category;
-            self.layout = layout;
-            self.descending = descending;
-        } else if let Some((mut layout, descending)) = self.base_folder_layout.take() {
-            layout.category = self.layout.category;
-            self.layout = layout;
-            self.descending = descending;
-        }
+        let category = self.layout.category;
+        (self.layout, self.descending) = view_of(&self.view().location);
+        self.layout.category = category;
+    }
+
+    pub fn remember_view(&self) {
+        super::folder_tools::remember(&self.view().location, &self.layout, self.descending);
     }
 
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The rows that have a date heading above them.
+    pub fn starts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.entries.iter().enumerate().filter(|(_, entry)| !entry.row.date_group.is_empty()).map(|(index, _)| index)
     }
 
     pub fn scroll(&self) -> f32 {
@@ -860,21 +851,8 @@ impl Pane {
             self.archive = None;
         }
         self.lock = None;
-        if self.view().location.archive().is_some() {
-            if self.outside.is_none() {
-                self.outside = Some((self.layout.sort, self.descending));
-                // Dates in an archive are often old or missing.
-                if self.layout.sort.is_date() {
-                    (self.layout.sort, self.descending) = (SortBy::Name, false);
-                }
-            }
-        } else {
-            if let Some((sort, descending)) = self.outside.take() {
-                (self.layout.sort, self.descending) = (sort, descending);
-            }
-            if matches!(self.layout.sort, SortBy::Packed | SortBy::Saved) {
-                self.layout.sort = SortBy::Size;
-            }
+        if self.view().location.archive().is_none() && matches!(self.layout.sort, SortBy::Packed | SortBy::Saved) {
+            self.layout.sort = SortBy::Size;
         }
         self.problem.clear();
         self.partial = false;
@@ -1011,14 +989,19 @@ impl Tab {
     }
 }
 
+/// The view this place was given, or else the usual one.
+fn view_of(location: &Location) -> (ViewSettings, bool) {
+    super::folder_tools::view(location).unwrap_or_else(|| {
+        // Dates in an archive are often old or missing, so names say more.
+        let (sort, descending) = if location.archive().is_some() { (SortBy::Name, false) } else { (SortBy::Modified, true) };
+        let mode = if location.is_gallery() { ViewMode::Grid } else { ViewMode::Details };
+        (ViewSettings { mode, sort, ..ViewSettings::default() }, descending)
+    })
+}
+
 impl TabSnapshot {
     pub fn at(location: Location) -> Self {
-        // Names say more than dates in an archive.
-        let (sort, descending) = if location.archive().is_some() { (SortBy::Name, false) } else { (SortBy::Modified, true) };
-        let default = (ViewSettings { sort, ..ViewSettings::default() }, descending);
-        let saved = location.path().and_then(super::folder_tools::view);
-        let base_folder_layout = saved.as_ref().map(|_| default.clone());
-        let (mut layout, descending) = saved.unwrap_or(default);
+        let (mut layout, descending) = view_of(&location);
         layout.category = Category::All;
         Self {
             panes: vec![PaneSnapshot {
@@ -1026,7 +1009,6 @@ impl TabSnapshot {
                 current: 0,
                 descending,
                 layout,
-                base_folder_layout,
                 behind: vec![],
                 place: 0,
             }],
@@ -2376,7 +2358,6 @@ pub(super) fn list_progressive(request: &ReadRequest, publish: impl Fn(Vec<Entry
                 previous = label;
                 previous.as_str().into()
             };
-            entry.row.date_sections = 0;
         }
     }
     let siblings = if request.layout.mode == ViewMode::Columns {
@@ -2512,7 +2493,6 @@ pub(super) fn entry(
         kind: kind.into(),
         group: "".into(),
         date_group: "".into(),
-        date_sections: 0,
         marked: false,
         dim: false,
         used: 0.,
@@ -2609,7 +2589,6 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
     if layout.sort.is_date() && !layout.grouped && entries.iter().any(|entry| date(entry).is_some()) {
         let today = chrono::Local::now().date_naive();
         let mut last = "";
-        let mut sections = 0;
         for item in entries.iter_mut() {
             let label = date(item)
                 .and_then(|time| chrono::DateTime::from_timestamp(i64::try_from(time).ok()?, 0))
@@ -2624,11 +2603,9 @@ pub(super) fn sort(entries: &mut [Entry], descending: bool, layout: &ViewSetting
                 None => "Date unavailable",
             };
             item.row.date_group = if label == last { "".into() } else {
-                sections += 1;
                 last = label;
                 label.into()
             };
-            item.row.date_sections = sections;
         }
     }
     if layout.grouped {

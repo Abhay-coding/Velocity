@@ -47,6 +47,7 @@ mod favorites;
 pub(crate) mod folder_tools;
 mod here;
 mod home;
+mod lines;
 mod file_commands;
 mod found;
 mod handed;
@@ -838,6 +839,7 @@ impl Browser {
                     pane.layout.sort = SortBy::Name;
                     pane.descending = false;
                 }
+                pane.remember_view();
                 true
             });
         });
@@ -856,6 +858,7 @@ impl Browser {
                     let slot = tab.active;
                     let size = value.clamp(*model::TILE_RANGE.start() as i32, *model::TILE_RANGE.end() as i32);
                     tab.active_mut().layout.tile = size as u32;
+                    tab.active().remember_view();
                     paint_pane(&ui, tab.active(), slot, false);
                 }
                 return;
@@ -886,6 +889,10 @@ impl Browser {
                         pane.set_scroll(0.);
                     }
                     _ => return false,
+                }
+                // Showing only pictures for a moment says nothing about the view of the folder.
+                if setting != 9 {
+                    pane.remember_view();
                 }
                 true
             });
@@ -1076,8 +1083,11 @@ impl Browser {
         end: usize,
         token: Arc<AtomicBool>,
     ) {
-        if token.load(Ordering::Acquire) || first >= end {
+        if token.load(Ordering::Acquire) {
             return;
+        }
+        if first >= end {
+            return self.thumbnails.stop(slot);
         }
         let pane_ui = pane_model(ui, slot);
         let state = self.state.lock().unwrap();
@@ -1101,15 +1111,13 @@ impl Browser {
             // Lists only show the icons of apps and shortcuts.
             (18. * scale).round() as u32
         };
-        let limit = first.saturating_add((end - first).saturating_mul(2)).min(pane.entries.len());
-        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge, first..limit);
-        // The next screen follows the visible one, so slow scrolling finds its pictures ready.
-        let files = pane
-            .entries
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(limit.saturating_sub(first))
+        // The next screen follows the visible one, and then half of the one before, so scrolling finds its pictures ready.
+        let (end, screen) = (end.min(pane.entries.len()), end - first);
+        let limit = end.saturating_add(screen).min(pane.entries.len());
+        let before = first.saturating_sub(screen / 2);
+        let ready = self.thumbnails.ready(slot, &pane_ui.revision, edge, before..limit);
+        let files = (first..limit).chain((before..first.min(limit)).rev())
+            .map(|index| (index, &pane.entries[index]))
             .filter(|(index, entry)| {
                 !ready.contains(index) && if entry.row.folder {
                     !entry.shell && decorations::has_icon(&entry.path)
@@ -1121,7 +1129,7 @@ impl Browser {
             .map(|(index, entry)| (index, entry.path.clone()))
             .collect();
         let wanted = thumbnails::Wanted { slot, revision: pane_ui.revision, files, edge, visible: (first, end) };
-        self.thumbnails.load(ui, wanted, token, &self.services.runtime);
+        self.thumbnails.load(ui, wanted, &self.services.runtime);
     }
 
     fn wire_commands(&self, ui: &WorkspaceWindow) {
@@ -1887,11 +1895,9 @@ fn paint_pane(ui: &WorkspaceWindow, pane: &Pane, slot: usize, rows_changed: bool
                 (!entry.row.date_group.is_empty() && pane.layout.mode == ViewMode::Photos).then(|| entry.row.date_group.clone())
             }).collect::<Vec<_>>()))
         } else { previous.photo_months },
-        photo_starts: if rows_changed {
-            ModelRc::new(VecModel::from(pane.entries.iter().enumerate().filter_map(|(index, entry)| {
-                (!entry.row.date_group.is_empty() && pane.layout.mode == ViewMode::Photos).then_some(index as i32)
-            }).collect::<Vec<_>>()))
-        } else { previous.photo_starts },
+        starts: if rows_changed {
+            ModelRc::new(VecModel::from(pane.starts().map(|row| row as i32).collect::<Vec<_>>()))
+        } else { previous.starts },
         siblings: if rows_changed {
             ModelRc::new(VecModel::from(
                 pane.siblings

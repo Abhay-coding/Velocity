@@ -18,6 +18,7 @@ import { SettingsDesk } from "settings.slint";
 import { SwipeArea, SwipeArrow } from "swipe.slint";
 import { FolderTools } from "folder-tools.slint";
 import { BoxDesk, EmptySpace, SelectionBox } from "box-select.slint";
+import { LineList, ListLine, ListLines } from "lines.slint";
 import { FileTools, SwitchLine, Tile } from "file-tools.slint";
 import { Segments } from "rows.slint";
 import { HomeDesk, HomePage, PlaceArt } from "home.slint";
@@ -25,13 +26,14 @@ import { DockGuides, PaneArea, PaneLine, PaneStrip, PaneTab, TabChip, TabDesk, T
 
 // Two tabs beside each other are one tab, and pair has both names.
 export struct WorkspaceTab { id: int, name: string, address: string, pair: string }
-export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, created: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, date-sections: int, category: string, tags: int, tag-names: string, folder-color: int }
+export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, created: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, category: string, tags: int, tag-names: string, folder-color: int }
 export struct WorkspacePlace { picture: image, section: int, reordered: bool, name: string, glyph: string, address: string, color: int, decoration: int }
 export struct WorkspaceCrumb { name: string, address: string }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, created: bool, size: bool, kind: bool, tile: int, folder-sizes: bool, category: int }
 export struct WorkspacePane {
     photo-months: [string],
-    photo-starts: [int],
+    // The rows that have a date heading above them.
+    starts: [int],
     advanced-filter: bool,
     searching: bool, place: string,
     location: string, title: string, scope: string, query: string, status: string, hidden: int, problem: string,
@@ -172,15 +174,11 @@ component PanePanel inherits Rectangle {
         interval: 40ms;
         running: FileDesk.dropping && FileDesk.drop-slot == slot && (FileDesk.drop-kind == 1 || FileDesk.drop-kind == 2) && drop-step != 0px;
         triggered => {
-            if tiled { tiles.content-y = clamp(tiles.content-y - drop-step, min(0px, tiles.visible-height - tiles.content-height), 0px); }
-            else { entries.content-y = clamp(entries.content-y - drop-step, min(0px, entries.visible-height - entries.content-height), 0px); }
+            if tiled { tiles.move-by(drop-step); } else { entries.move-by(drop-step); }
         }
     }
     in property <string> position-label;
-    property <length> section-height: pane.view.mode == 0 ? 29px * Theme.text-scale : 0px;
-    function row-top(index: int) -> length {
-        return index * row-height + (index < 0 || index >= pane.rows.length ? 0 : pane.rows[index].date-sections) * section-height;
-    }
+    property <length> section-height: round((tiled ? 34px : 29px) * Theme.text-scale / 1phx) * 1phx;
     // Whole screen pixels, so every row and icon looks equally sharp.
     property <length> row-height: round((pane.view.mode == 2 ? 24px : (pane.computer ? 44px : pane.indexed || pane.bin || pane.title != "" || pane.recursive || pane.view.grouped ? 39px : 36px)) * Theme.text-scale / 1phx) * 1phx;
     property <bool> tiled: pane.view.mode == 1 || pictures;
@@ -195,20 +193,17 @@ component PanePanel inherits Rectangle {
     callback swap();
     callback unsplit();
     // Ctrl with the wheel changes the size, as in File Explorer.
-    function wheel(event: PointerScrollEvent) -> EventResult {
+    function wheel(event: PointerScrollEvent) -> bool {
         FileDesk.peek-folder(slot, -1, pane.revision, false);
-        if !event.modifiers.control || !pictures || event.delta-y == 0px { return reject; }
+        if !event.modifiers.control || !pictures || event.delta-y == 0px { return false; }
         resize-tiles(pane.view.tile + (event.delta-y > 0px ? 24 : -24));
-        return accept;
+        return true;
     }
-    property <int> tile-rows: ceil(pane.rows.length / max(1, tile-columns));
-    property <int> thumb-start: max(0, floor(-tiles.content-y / tile-height)) * tile-columns;
-    property <int> thumb-end: min(pane.rows.length, ceil((-tiles.content-y + tiles.visible-height) / tile-height) * tile-columns);
+    property <int> thumb-start: tiles.first-row;
+    property <int> thumb-end: tiles.end-row;
     property <string> thumb-revision: pane.revision;
-    // Date headings make this start a little early, which does no harm.
-    property <length> headings: pane.rows.length == 0 ? 0px : pane.rows[pane.rows.length - 1].date-sections * section-height;
-    property <int> list-start: max(0, floor((-entries.content-y - headings) / row-height));
-    property <int> list-end: min(pane.rows.length, ceil((-entries.content-y + entries.visible-height) / row-height));
+    property <int> list-start: entries.first-row;
+    property <int> list-end: entries.end-row;
     property <bool> grid-shown: grid-container.visible;
     property <bool> list-shown: root.shown && !tiled;
     changed list-start => { if list-shown { request-visible-thumbs(); } }
@@ -303,8 +298,9 @@ component PanePanel inherits Rectangle {
     in property <bool> foldable;
     public pure function strip-spot(px: length, py: length) -> int { return strip.spot(px, py); }
     public function reveal(index: int) {
-        let top = tiled ? floor(index / tile-columns) * tile-height : row-top(index);
-        let size = tiled ? tile-height : row-height;
+        // With the heading above it.
+        let top = tiled ? tiles.top-of(index) : entries.top-of(index);
+        let size = tiled ? tiles.place-of(index) - top + tile-height : entries.place-of(index) - top + row-height;
         let now = list-scroll() * 1px;
         let target = top < now ? top : top + size > now + viewport.height ? top + size - viewport.height : now;
         if target != now {
@@ -337,7 +333,7 @@ component PanePanel inherits Rectangle {
         if !boxing { return; }
         BoxDesk.reached({
             top: min(from-y, to-y), bottom: max(from-y, to-y), left: min(from-x, to-x), right: max(from-x, to-x),
-            line: tiled ? tile-height : row-height, heading: tiled ? 0px : section-height,
+            line: tiled ? tile-height : row-height, heading: section-height,
             columns: tiled ? tile-columns : 1, cell: tiled ? (tiles.visible-width - 4px) / tile-columns : 0px, down: to-y >= from-y
         });
     }
@@ -348,11 +344,11 @@ component PanePanel inherits Rectangle {
         running: boxing && beyond != 0px;
         triggered => {
             let step = beyond * (0.2 + abs(beyond / 1px) / 160);
-            if tiled { tiles.content-y = clamp(tiles.content-y - step, min(0px, tiles.visible-height - tiles.content-height), 0px); }
-            else { entries.content-y = clamp(entries.content-y - step, min(0px, entries.visible-height - entries.content-height), 0px); }
+            if tiled { tiles.move-by(step); } else { entries.move-by(step); }
         }
     }
-    property <int> page-rows: max(1, floor(viewport.height / (tiled ? tile-height : row-height)) - 1) * (tiled ? tile-columns : 1);
+    property <int> page-lines: max(1, floor(viewport.height / (tiled ? tile-height : row-height)) - 1);
+    function line-from(row: int, by: int) -> int { return tiled ? tiles.step(row, by) : entries.step(row, by); }
 
     background: Theme.panel; border-radius: 14px; clip: true;
     border-width: 1px;
@@ -475,12 +471,12 @@ component PanePanel inherits Rectangle {
             property <string> listing: pane.revision;
             changed listing => { asked-month = -1; }
             property <length> asked-at;
-            property <int> top-row: thumb-start + tile-columns - 1;
-            property <int> month: asked-month >= 0 && asked-month <= last && abs(tiles.content-y - asked-at) < 2px ? asked-month : FileDesk.photo-month(pane.photo-starts, top-row);
+            property <int> top-row: thumb-start;
+            property <int> month: asked-month >= 0 && asked-month <= last && abs(tiles.content-y - asked-at) < 2px ? asked-month : FileDesk.photo-month(pane.starts, top-row);
             function show(index: int) {
                 let at = clamp(index, 0, last);
                 pending-scroll = -1px;
-                tiles.content-y = -clamp(floor(pane.photo-starts[at] / tile-columns) * tile-height, 0px, max(0px, tiles.content-height - tiles.visible-height));
+                tiles.content-y = -clamp(tiles.top-of(pane.starts[at]), 0px, max(0px, tiles.content-height - tiles.visible-height));
                 asked-at = tiles.content-y; asked-month = at;
             }
             HorizontalLayout {
@@ -580,22 +576,21 @@ component PanePanel inherits Rectangle {
                 if (event.text == Key.F10 && event.modifiers.shift) || event.text == Key.Menu {
                     file-menu(pane.selected, viewport.absolute-position.x + min(viewport.width / 2, 220px),
                         viewport.absolute-position.y + (tiled ? viewport.height / 2 :
-                        clamp(row-top(pane.selected) + row-height + entries.content-y, 0px, viewport.height)));
+                        clamp(entries.place-of(pane.selected) + row-height + entries.content-y, 0px, viewport.height)));
                     return accept;
                 }
                 // Alt with an arrow travels between folders.
                 if !event.modifiers.alt && !event.modifiers.meta {
                     let range = event.modifiers.shift;
                     let keep = event.modifiers.control;
-                    let line = tiled ? tile-columns : 1;
-                    if event.text == Key.DownArrow { move-selection(pane.selected < 0 ? 0 : pane.selected + line, range, keep); return accept; }
-                    if event.text == Key.UpArrow { move-selection(pane.selected - line, range, keep); return accept; }
+                    if event.text == Key.DownArrow { move-selection(line-from(pane.selected, 1), range, keep); return accept; }
+                    if event.text == Key.UpArrow { move-selection(line-from(pane.selected, -1), range, keep); return accept; }
                     if tiled && event.text == Key.RightArrow { move-selection(pane.selected + 1, range, keep); return accept; }
                     if tiled && event.text == Key.LeftArrow { move-selection(pane.selected - 1, range, keep); return accept; }
                     if event.text == Key.Home { move-selection(0, range, keep); return accept; }
                     if event.text == Key.End { move-selection(pane.rows.length - 1, range, keep); return accept; }
-                    if event.text == Key.PageDown { move-selection(pane.selected + page-rows, range, keep); return accept; }
-                    if event.text == Key.PageUp { move-selection(pane.selected - page-rows, range, keep); return accept; }
+                    if event.text == Key.PageDown { move-selection(line-from(pane.selected, page-lines), range, keep); return accept; }
+                    if event.text == Key.PageUp { move-selection(line-from(pane.selected, -page-lines), range, keep); return accept; }
                     if event.text == Key.Backspace && !range && !keep { back(); return accept; }
                 }
                 if pictures && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
@@ -633,13 +628,23 @@ component PanePanel inherits Rectangle {
                 }
             }
             if viewport.columns-open: Rectangle { x: viewport.column-width; y: 0px; width: 1px; height: parent.height; background: Theme.line; }
-        entries := ListView {
-            visible: !tiled;
+        entries := LineList {
+            visible: !tiled; live: list-shown;
             x: viewport.column-width; y: 0px; width: parent.width - self.x; height: parent.height;
-            horizontal-scrollbar-policy: always-off;
-            for item[index] in pane.rows: Rectangle {
+            starts: pane.starts; rows: pane.rows.length; line-height: row-height; heading-height: section-height;
+            turned(event) => { return wheel(event); }
+            over => { FileDesk.drop-at(2, slot, -1); }
+            draw(x, y, toggle, add) => { box-start(x, y, toggle, add); }
+            tapped => { activate(); pick(-1, false, false); keys.focus(); }
+            menu(x, y) => { file-menu(-1, x, y); }
+            for place in entries.slots: Rectangle {
+                // Set only when it changes, so the other lines need no new layout.
+                property <int> wanted: entries.line-in(place);
+                property <int> index: wanted;
+                changed wanted => { index = wanted; }
+                property <WorkspaceRow> item: pane.rows[index];
                 property <length> heading-height: item.date-group != "" ? section-height : 0px;
-                height: row-height + heading-height;
+                x: 0px; y: entries.top(index); width: entries.visible-width; height: row-height + heading-height;
                 if heading-height > 0px: Text {
                     x: 15px; y: 0px; height: heading-height; width: parent.width - 30px;
                     text: item.date-group; color: Theme.high-contrast ? Theme.ink : Theme.muted; font-size: 12px * Theme.text-scale;
@@ -658,7 +663,7 @@ component PanePanel inherits Rectangle {
                         x: 6px; width: parent.width - 12px; y: chosen && above ? 0px : 1px; height: parent.height - self.y - (chosen && below ? 0px : 1px);
                         border-top-left-radius: chosen && above ? 0px : 8px; border-top-right-radius: self.border-top-left-radius;
                         border-bottom-left-radius: chosen && below ? 0px : 8px; border-bottom-right-radius: self.border-bottom-left-radius;
-                        background: row.pressed ? Theme.pressed : chosen ? Theme.selection : row.has-hover ? Theme.hover : transparent;
+                        background: row.pressed ? Theme.pressed : chosen ? Theme.selection : row.has-hover && row.hovered == index ? Theme.hover : transparent;
                     }
                     accessible-role: list-item;
                     accessible-label: item.name + (item.folder ? ", Folder" : "") + (pane.archive.shown && item.size != "" ? ", " + item.size + (item.packed != "" ? ", " + item.packed + " packed" : "") : "") + (item.parent != "" ? ", " + item.parent : "") + (item.tag-names != "" ? ", tagged " + item.tag-names : "");
@@ -731,8 +736,13 @@ component PanePanel inherits Rectangle {
                     row := TouchArea {
                         // Beside the name of an item that is not selected there is empty space, as in File Explorer.
                         property <bool> beside: self.pressed-x > 56px + label.preferred-width && index != pane.selected && !item.marked;
+                        // The pointer stays with the row it was on, not with the one that is drawn here next.
+                        property <int> hovered: -1;
+                        changed has-hover => { hovered = index; }
                         mouse-cursor: pointer;
+                        scroll-event(event) => { return entries.roll(event); }
                         pointer-event(event) => {
+                            hovered = index;
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl-click = event.modifiers.control; shift-click = event.modifiers.shift; dragged = false; }
                             if event.kind == PointerEventKind.move { FileDesk.drop-at(1, slot, index); }
                             if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(index, row.absolute-position.x + row.mouse-x, row.absolute-position.y + row.mouse-y); }
@@ -761,38 +771,49 @@ component PanePanel inherits Rectangle {
             grid-container := Rectangle {
                 visible: root.shown && tiled;
                 x: 0px; y: 0px; width: parent.width; height: parent.height; clip: true;
-                tiles := ListView {
+                tiles := LineList {
+                    live: grid-shown;
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    horizontal-scrollbar-policy: always-off; accessible-label: "File grid";
-                    for line in tile-rows: Rectangle {
-                        height: tile-height;
-                        EmptySpace {
-                            scroll-event(event) => { return wheel(event); }
-                            over => { FileDesk.drop-at(2, slot, -1); }
-                            draw(x, y, toggle, add) => { box-start(x, y, toggle, add); }
-                            tapped => { activate(); pick(-1, false, false); keys.focus(); }
-                            menu(x, y) => { file-menu(-1, x, y); }
+                    starts: pane.starts; rows: pane.rows.length; columns: tile-columns; line-height: tile-height; heading-height: section-height;
+                    accessible-label: "File grid";
+                    turned(event) => { return wheel(event); }
+                    over => { FileDesk.drop-at(2, slot, -1); }
+                    draw(x, y, toggle, add) => { box-start(x, y, toggle, add); }
+                    tapped => { activate(); pick(-1, false, false); keys.focus(); }
+                    menu(x, y) => { file-menu(-1, x, y); }
+                    for place in tiles.slots: Rectangle {
+                        property <int> wanted: tiles.line-in(place);
+                        property <int> line: wanted;
+                        changed wanted => { line = wanted; }
+                        property <ListLine> cells: ListLines.line(pane.starts, pane.rows.length, tile-columns, line);
+                        x: 0px; y: tiles.top(line); width: tiles.visible-width; height: tile-height + (cells.heading ? section-height : 0px);
+                        if cells.heading: Text {
+                            x: 13px; y: 3px; width: parent.width - 26px; height: section-height - 3px;
+                            text: pane.rows[cells.first].date-group; color: Theme.high-contrast ? Theme.ink : Theme.muted;
+                            font-size: 13px * Theme.text-scale; font-weight: 600; vertical-alignment: center; overflow: elide;
                         }
                         HorizontalLayout {
+                            y: parent.height - tile-height; height: tile-height;
                             padding: 5px; spacing: 6px;
                             for column in tile-columns: Rectangle {
                                 horizontal-stretch: 1; min-width: 0px;
-                                property <int> row-index: line * tile-columns + column;
-                                property <bool> exists: row-index < pane.rows.length;
+                                property <int> row-index: cells.first + column;
+                                property <bool> exists: column < cells.cells;
                                 property <WorkspaceRow> item: exists ? pane.rows[row-index] : { name: "", folder: false, marked: false, kind: "", size: "", modified: "", parent: "", group: "", category: "" };
                                 property <image> empty-image;
-                                property <image> thumbnail: row-index < pane.thumbnails.length ? pane.thumbnails[row-index] : empty-image;
+                                property <image> thumbnail: exists && row-index < pane.thumbnails.length ? pane.thumbnails[row-index] : empty-image;
                                 property <float> thumbnail-opacity: thumbnail.width > 0 ? (item.dim ? 0.5 : 1) : 0;
                                 animate thumbnail-opacity { duration: Theme.thumbnail-fade; easing: ease-out; }
                                 property <bool> can-peek: exists && item.folder && pane.location != "" && !pane.phone.shown
                                     && !pane.archive.shown && !pane.bin && !pane.computer && !pane.loading && tile-width >= 80px;
-                                property <bool> peek-hover: can-peek && grid-shown && tile-hit.has-hover && !tile-hit.pressed
+                                property <bool> hovered: tile-hit.has-hover && tile-hit.at == row-index;
+                                property <bool> peek-hover: can-peek && grid-shown && hovered && !tile-hit.pressed
                                     && !FileDesk.dropping && !boxing && !Theme.reduce-motion && Theme.hover-folder-peeks;
                                 changed peek-hover => {
                                     FileDesk.peek-folder(slot, row-index, pane.revision, peek-hover);
                                 }
                                 property <bool> chosen: exists && (row-index == pane.selected || item.marked);
-                                background: !exists ? transparent : chosen ? Theme.selection : tile-hit.has-hover ? Theme.hover : transparent;
+                                background: !exists ? transparent : chosen ? Theme.selection : hovered ? Theme.hover : transparent;
                                 border-radius: 12px; clip: true;
                                 border-width: 1px; border-color: chosen && !Theme.high-contrast && row-index == pane.selected ? Theme.accent.with-alpha(keys.has-focus ? 0.75 : 0.35) : transparent;
                                 if exists: VerticalLayout {
@@ -854,8 +875,11 @@ component PanePanel inherits Rectangle {
                                     border-radius: 12px; border-width: 2px; border-color: Theme.accent; background: Theme.accent.with-alpha(0.12);
                                 }
                                 tile-hit := TouchArea {
-                                    scroll-event(event) => { return wheel(event); }
+                                    property <int> at: -1;
+                                    changed has-hover => { at = row-index; }
+                                    scroll-event(event) => { return tiles.roll(event); }
                                     pointer-event(event) => {
+                                        at = row-index;
                                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { ctrl = event.modifiers.control; shift = event.modifiers.shift; dragged = false; }
                                         if event.kind == PointerEventKind.move { if exists { FileDesk.drop-tile(slot, row-index, tile-hit.absolute-position.x, tile-hit.absolute-position.y, tile-hit.width, tile-hit.height); } else { FileDesk.drop-at(2, slot, -1); } }
                                         if event.kind == PointerEventKind.up && event.button == PointerEventButton.right { file-menu(exists ? row-index : -1, tile-hit.absolute-position.x + tile-hit.mouse-x, tile-hit.absolute-position.y + tile-hit.mouse-y); }
@@ -916,8 +940,8 @@ component PanePanel inherits Rectangle {
             // The empty space below the last item belongs to the folder itself.
             blank := EmptySpace {
                 property <length> used: pane.rows.length == 0 ? 0px : tiled ?
-                    tile-rows * tile-height + tiles.content-y : row-top(pane.rows.length - 1) + row-height + entries.content-y;
-                scroll-event(event) => { return wheel(event); }
+                    tiles.extent + tiles.content-y : entries.extent + entries.content-y;
+                scroll-event(event) => { return tiled ? tiles.roll(event) : entries.roll(event); }
                 x: tiled ? 0px : viewport.column-width; width: parent.width - self.x;
                 y: max(0px, used); height: max(0px, parent.height - self.y);
                 over => { FileDesk.drop-at(2, slot, -1); }

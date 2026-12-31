@@ -1,0 +1,123 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { EmptySpace } from "box-select.slint";
+
+// A line of a list or a grid. headings counts the ones up to this line, with its own.
+export struct ListLine { first: int, cells: int, heading: bool, headings: int }
+
+// The first argument is the rows that begin a section, then follow the number of rows and of columns.
+export global ListLines {
+    pure callback count([int], int, int) -> int;
+    pure callback line([int], int, int, int) -> ListLine;
+    pure callback line-of([int], int, int, int) -> int;
+    // Then the place, the height of a line and the height of a heading.
+    pure callback line-at([int], int, int, float, float, float) -> int;
+    // Then a row, and how many lines to go down from it.
+    pure callback step([int], int, int, int, int) -> int;
+}
+
+// A list that knows the place of every line. Only the lines in view exist, and they are used again for the ones
+// that come into view, so nothing is built while it scrolls. The caller draws "slots" of them with line-in and top.
+export component LineList inherits ScrollView {
+    in property <bool> live;
+    in property <[int]> starts;
+    in property <int> rows;
+    in property <int> columns: 1;
+    in property <length> line-height;
+    in property <length> heading-height;
+
+    callback draw <=> ground.draw;
+    callback tapped <=> ground.tapped;
+    callback menu <=> ground.menu;
+    callback over <=> ground.over;
+    // Tells whether the wheel was meant for something else, such as another size of the tiles.
+    callback turned(PointerScrollEvent) -> bool;
+
+    out property <int> lines: ListLines.count(starts, rows, columns);
+    out property <length> extent: lines * line-height + (lines == 0 ? 0 : ListLines.line(starts, rows, columns, lines - 1).headings) * heading-height;
+    content-width: self.visible-width;
+    content-height: max(extent, self.visible-height);
+    horizontal-scrollbar-policy: always-off;
+    accessible-role: list; accessible-orientation: vertical;
+
+    property <int> upper: ListLines.line-at(starts, rows, columns, -self.content-y / 1px, line-height / 1px, heading-height / 1px);
+    property <int> lower: ListLines.line-at(starts, rows, columns, (self.visible-height - self.content-y) / 1px, line-height / 1px, heading-height / 1px);
+    // The rows in view.
+    out property <int> first-row: ListLines.line(starts, rows, columns, upper).first;
+    property <ListLine> lowest: ListLines.line(starts, rows, columns, lower);
+    out property <int> end-row: lowest.first + lowest.cells;
+    // In steps, so that a window that changes its size does not make all lines anew each time.
+    out property <int> slots: live ? min(lines, ceil((ceil(self.visible-height / line-height) + 2) / 4) * 4) : 0;
+    property <int> base: clamp(upper, 0, max(0, lines - slots));
+
+    // The line that a slot shows. It stays the same until the line has left the view.
+    public pure function line-in(slot: int) -> int {
+        return base + mod(slot - mod(base, max(1, slots)) + slots, max(1, slots));
+    }
+    // The upper edge of a line, where its heading begins.
+    public pure function top(line: int) -> length {
+        let at = ListLines.line(starts, rows, columns, line);
+        return line * line-height + (at.heading ? at.headings - 1 : at.headings) * heading-height;
+    }
+    public pure function top-of(row: int) -> length { return top(ListLines.line-of(starts, rows, columns, row)); }
+    // Where the tiles or the text of a row begin.
+    public pure function place-of(row: int) -> length {
+        let line = ListLines.line-of(starts, rows, columns, row);
+        return line * line-height + ListLines.line(starts, rows, columns, line).headings * heading-height;
+    }
+    public pure function step(row: int, by: int) -> int { return ListLines.step(starts, rows, columns, row, by); }
+
+    property <length> end: min(0px, self.visible-height - self.content-height);
+    public function move-by(distance: length) { self.content-y = clamp(self.content-y - distance, end, 0px); }
+
+    // The wheel pulls the list like a spring that never swings over. Its speed carries over to the next notch.
+    property <bool> gliding;
+    property <length> goal;
+    property <length> left-at;
+    property <float> speed;
+    property <float> pull;
+    property <duration> last;
+    property <duration> frame: gliding ? animation-tick() : 0ms;
+    changed frame => { if gliding { glide(); } }
+    function glide() {
+        let time = clamp((frame - last) / 1s, 0, 0.05);
+        if time == 0 { return; }
+        last = frame;
+        // Something else moved the list, so the wheel lets go of it.
+        if abs(self.content-y - left-at) > 0.5px { gliding = false; speed = 0; return; }
+        goal = clamp(goal, end, 0px);
+        let away = (self.content-y - goal) / 1px;
+        let push = (speed + pull * away) * time;
+        let rest = exp(-pull * time);
+        speed = (speed - pull * push) * rest;
+        let next = (away + push) * rest;
+        if abs(next) < 0.3 && abs(speed) < 12 { self.content-y = goal; gliding = false; speed = 0; }
+        else { self.content-y = goal + next * 1px; }
+        left-at = self.content-y;
+    }
+    // Answers a turn of the wheel. Lines and tiles pass theirs on to this.
+    public function roll(event: PointerScrollEvent) -> EventResult {
+        if turned(event) { return accept; }
+        if event.delta-y == 0px || event.modifiers.control || event.modifiers.shift { return reject; }
+        // A wheel turns by whole notches. Fingers on a touchpad send small steps, and the list stays right under them.
+        let notches = mod(abs(event.delta-y / 1px), 60) < 0.01;
+        let way = event.delta-y * (notches ? 1.7 : 1);
+        if Theme.reduce-motion { gliding = false; self.content-y = clamp(self.content-y + way, end, 0px); return accept; }
+        if !gliding || abs(self.content-y - left-at) > 0.5px {
+            goal = self.content-y; left-at = self.content-y; speed = 0;
+            last = animation-tick();
+        }
+        pull = notches ? 22 : 60;
+        goal = clamp(goal + way, end, 0px);
+        gliding = true;
+        return accept;
+    }
+
+    Rectangle {
+        // Whole screen pixels, so text and pictures move together.
+        y: round(root.content-y / 1phx) * 1phx - root.content-y;
+        width: root.visible-width; height: root.content-height;
+        ground := EmptySpace { width: 100%; height: 100%; scroll-event(event) => { return roll(event); } }
+        @children
+    }
+}

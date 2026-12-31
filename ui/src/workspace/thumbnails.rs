@@ -1,8 +1,8 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Pictures kept for each pane. Scrolling back loads the ones that left again.
-const MOST_BYTES: usize = 48 * 1024 * 1024;
+const MOST_BYTES: usize = 64 * 1024 * 1024;
 
 const WORKERS: usize = 2;
 
@@ -55,10 +55,87 @@ impl Held {
     }
 }
 
+/// The pictures a pane still needs. Scrolling on changes what comes next, and what is under way goes on
+/// as long as it is wanted, so that pictures also arrive while the list moves.
+#[derive(Default)]
+struct Queue {
+    revision: SharedString,
+    edge: u32,
+    visible: (usize, usize),
+    next: VecDeque<(usize, PathBuf)>,
+    running: HashMap<usize, Arc<AtomicBool>>,
+    workers: usize,
+}
+
+impl Queue {
+    /// Returns how many workers have to start.
+    fn want(&mut self, revision: SharedString, edge: u32, visible: (usize, usize), mut files: VecDeque<(usize, PathBuf)>) -> usize {
+        let same = self.revision == revision && self.edge == edge;
+        let wanted: HashSet<_> = files.iter().map(|(row, _)| *row).collect();
+        self.running.retain(|row, stop| {
+            let stays = same && wanted.contains(row);
+            if !stays {
+                stop.store(true, Ordering::Release);
+            }
+            stays
+        });
+        files.retain(|(row, _)| !self.running.contains_key(row));
+        (self.revision, self.edge, self.visible, self.next) = (revision, edge, visible, files);
+        let more = WORKERS.saturating_sub(self.workers).min(self.next.len());
+        self.workers += more;
+        more
+    }
+
+    /// The next picture. Without one this worker is done.
+    fn take(&mut self) -> Option<Job> {
+        let Some((row, path)) = self.next.pop_front() else {
+            self.workers -= 1;
+            return None;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.insert(row, stop.clone());
+        Some(Job { row, path, stop, revision: self.revision.clone(), edge: self.edge })
+    }
+
+    fn done(&mut self, job: &Job) {
+        if self.running.get(&job.row).is_some_and(|stop| Arc::ptr_eq(stop, &job.stop)) {
+            self.running.remove(&job.row);
+        }
+    }
+}
+
+struct Job {
+    row: usize,
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    revision: SharedString,
+    edge: u32,
+}
+
+type Queues = Arc<[Mutex<Queue>; super::model::MAX_PANES]>;
+
+/// A damaged picture that ends its worker must not count as one that still works.
+struct Worker {
+    queues: Queues,
+    slot: usize,
+    ended: bool,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if !self.ended {
+            if let Ok(mut queue) = self.queues[self.slot].lock() {
+                queue.workers -= 1;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Thumbnails {
     jobs: Arc<Mutex<[Option<Arc<AtomicBool>>; super::model::MAX_PANES]>>,
     held: Arc<Mutex<[Held; super::model::MAX_PANES]>>,
+    queues: Queues,
     slots: Arc<Semaphore>,
     limit: u64,
 }
@@ -66,7 +143,8 @@ pub(super) struct Thumbnails {
 pub(super) struct Wanted {
     pub slot: usize,
     pub revision: SharedString,
-    pub files: Vec<(usize, PathBuf)>,
+    /// The most wanted ones come first.
+    pub files: VecDeque<(usize, PathBuf)>,
     /// Longest side in screen pixels.
     pub edge: u32,
     pub visible: (usize, usize),
@@ -86,6 +164,7 @@ impl Thumbnails {
         Self {
             jobs: Arc::default(),
             held: Arc::default(),
+            queues: Arc::default(),
             slots: Arc::new(Semaphore::new(3)),
             limit: limit_mb * 1024 * 1024,
         }
@@ -109,46 +188,56 @@ impl Thumbnails {
         wanted.filter(|row| held.rows.get(row).is_some_and(|(_, made)| *made >= edge)).collect()
     }
 
-    pub fn load(&self, ui: &WorkspaceWindow, wanted: Wanted, token: Arc<AtomicBool>, runtime: &Handle) {
+    /// Nothing of this pane is in view any more.
+    pub fn stop(&self, slot: usize) {
+        self.queues[slot].lock().unwrap().want("".into(), 0, (0, 0), VecDeque::new());
+    }
+
+    pub fn load(&self, ui: &WorkspaceWindow, wanted: Wanted, runtime: &Handle) {
         let Wanted { slot, revision, files, edge, visible } = wanted;
-        if files.is_empty() {
-            return;
-        }
-        let (files, next) = (Arc::new(files), Arc::new(AtomicUsize::new(0)));
-        for _ in 0..WORKERS.min(files.len()) {
+        let workers = self.queues[slot].lock().unwrap().want(revision, edge, visible, files);
+        for _ in 0..workers {
             let (weak, slots, limit, held) = (ui.as_weak(), self.slots.clone(), self.limit, self.held.clone());
-            let (files, next, revision, token) = (files.clone(), next.clone(), revision.clone(), token.clone());
+            let worker = Worker { queues: self.queues.clone(), slot, ended: false };
             runtime.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let Ok(permit) = slots.acquire_owned().await else {
                     return;
                 };
                 tokio::task::spawn_blocking(move || {
+                    // As a whole, because the closure would otherwise change a copy of its flag.
+                    let mut worker = worker;
                     let _permit = permit;
-                    while let Some((index, path)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if token.load(Ordering::Acquire) {
+                    loop {
+                        let next = worker.queues[slot].lock().unwrap().take();
+                        let Some(job) = next else {
+                            worker.ended = true;
                             return;
-                        }
+                        };
+                        let (path, edge, stop) = (&job.path, job.edge, &job.stop);
                         #[cfg(feature = "desktop-acceptance")]
                         if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
                             REQUESTS.lock().unwrap().push(path.clone());
                         }
-                        let (index, image) = (*index, if crate::phones::is_phone(path) {
-                            crate::phones::thumbnail(path, &token).and_then(|picture| crate::preview::small_picture(&picture, edge))
+                        let image = if crate::phones::is_phone(path) {
+                            crate::phones::thumbnail(path, stop).and_then(|picture| crate::preview::small_picture(&picture, edge))
+                        } else if path.is_dir() {
+                            super::decorations::picture(path, limit, edge, stop)
                         } else {
-                            if path.is_dir() {
-                                super::decorations::picture(path, limit, edge, &token)
-                            } else {
-                                picture(path, limit, edge, &token)
-                            }
-                        });
+                            picture(path, limit, edge, stop)
+                        };
                         let image = image.map(|image| {
                             SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
                         });
-                        let (revision, token, held) = (revision.clone(), token.clone(), held.clone());
+                        let (queues, held) = (worker.queues.clone(), held.clone());
                         let _ = weak.upgrade_in_event_loop(move |ui| {
-                            if !token.load(Ordering::Acquire) {
-                                show(&ui, slot, &revision, (index, image, edge), visible, &held);
+                            let visible = {
+                                let mut queue = queues[slot].lock().unwrap();
+                                queue.done(&job);
+                                queue.visible
+                            };
+                            if !job.stop.load(Ordering::Acquire) {
+                                show(&ui, slot, &job.revision, (job.row, image, job.edge), visible, &held);
                             }
                         });
                     }
@@ -199,6 +288,29 @@ pub(crate) static REQUESTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_go_on_loading_while_the_list_moves() {
+        let files = |rows: std::ops::Range<usize>| rows.map(|row| (row, PathBuf::from(row.to_string()))).collect::<VecDeque<_>>();
+        let mut queue = Queue::default();
+        assert_eq!(queue.want("one".into(), 160, (0, 4), files(0..8)), WORKERS);
+        let (first, second) = (queue.take().unwrap(), queue.take().unwrap());
+        // The list moves on by one row. What is still in view goes on, and is not asked for twice.
+        assert_eq!(queue.want("one".into(), 160, (1, 5), files(1..9)), 0);
+        assert!(first.stop.load(Ordering::Acquire) && !second.stop.load(Ordering::Acquire));
+        assert_eq!(queue.next.iter().map(|(row, _)| *row).collect::<Vec<_>>(), (2..9).collect::<Vec<_>>());
+        queue.done(&second);
+        assert!(queue.running.is_empty());
+        // Another folder starts anew, and both workers go on with it until nothing is left.
+        let third = queue.take().unwrap();
+        assert_eq!(queue.want("two".into(), 160, (0, 1), files(2..3)), 0);
+        assert!(third.stop.load(Ordering::Acquire));
+        let again = queue.take().unwrap();
+        queue.done(&third);
+        assert_eq!((again.row, queue.running.len()), (2, 1));
+        assert!(queue.take().is_none() && queue.take().is_none());
+        assert_eq!((queue.workers, queue.want("two".into(), 160, (0, 1), files(3..4))), (0, 1));
+    }
 
     #[test]
     fn pictures_far_from_the_visible_rows_leave_first() {

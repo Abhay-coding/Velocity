@@ -331,7 +331,29 @@ async fn verify_scroll_frames(ui: &Weak<WorkspaceWindow>) -> VelocityResult<()> 
     while FRAMES.lock().unwrap().as_ref().is_some_and(|frames| frames.len() < steps) && started.elapsed() < Duration::from_secs(20) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    report_frames("as fast as it draws")
+    report_frames("as fast as it draws")?;
+    for (mode, view) in [(1, "tiles"), (0, "details")] {
+        on_ui(ui, move |ui| {
+            ui.invoke_change_view(0, mode);
+            ui.invoke_restore_scroll(0.);
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        *FRAMES.lock().unwrap() = Some(vec![]);
+        // Down and up again with a quickly turned wheel.
+        for notch in 0..40 {
+            on_ui(ui, move |ui| {
+                let size = ui.window().size().to_logical(ui.window().scale_factor());
+                let position = slint::LogicalPosition::new(size.width * 0.6, size.height * 0.6);
+                let delta_y = if notch < 20 { -60. } else { 60. };
+                ui.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0., delta_y });
+            })
+            .await?;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        report_frames(&format!("{view} with the wheel"))?;
+    }
+    on_ui(ui, |ui| ui.invoke_change_view(0, 1)).await
 }
 
 fn report_frames(pace: &str) -> VelocityResult<()> {

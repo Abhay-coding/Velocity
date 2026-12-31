@@ -31,6 +31,7 @@ export { PaneArea, PaneLine, PaneTab, TabDesk } from "tabs.slint";
 export { CascadePanel, CascadeRow, FileDesk, TransferRow } from "files.slint";
 import { BoxCatcher, BoxDesk } from "box-select.slint";
 export { BoxDesk, BoxReach } from "box-select.slint";
+export { ListLine, ListLines } from "lines.slint";
 import { BarDesk, BarSheet } from "toolbar.slint";
 export { BarDesk, BarItem } from "toolbar.slint";
 import { CommandArt } from "command-art.slint";
@@ -254,6 +255,48 @@ export component ConfigRecovery inherits VelocityWindow {
             if Theme.text-scale < 1.5: Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
         }
         if Theme.text-scale >= 1.5: Button { text: "Search a folder for now"; enabled: !choosing-folder; clicked => { temporary-search(); } }
+    }
+}
+
+// Opens when another Velocity is already on this PC.
+export component UpdateWindow inherits VelocityWindow {
+    title: "Velocity";
+    preferred-width: 520px; min-width: 460px;
+    min-height: page.min-height; preferred-height: page.preferred-height;
+    in property <string> heading;
+    in property <string> message;
+    in property <string> place;
+    in property <string> note;
+    in property <string> problem;
+    in property <string> accept-text;
+    in property <string> separate-text;
+    in property <string> cancel-text;
+    in property <bool> busy;
+    callback accept();
+    callback separate();
+    forward-focus: accept-button;
+
+    page := VerticalLayout {
+        padding: 28px; spacing: 18px;
+        HorizontalLayout {
+            spacing: 18px;
+            VerticalLayout { alignment: start; VelocityMark { width: 46px; height: 46px; } }
+            VerticalLayout {
+                spacing: 8px; horizontal-stretch: 1;
+                Text { text: heading; color: Theme.ink; font-size: 21px * Theme.text-scale; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                Text { text: message; color: Theme.ink; font-size: 14px * Theme.text-scale; wrap: word-wrap; }
+                Text { text: place; color: Theme.muted; font-size: 12px * Theme.text-scale; wrap: char-wrap; }
+            }
+        }
+        if note != "": Text { text: note; color: Theme.muted; font-size: 13px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite; }
+        if problem != "": Text { text: problem; color: Theme.danger; font-size: 13px * Theme.text-scale; wrap: word-wrap; accessible-live-region: polite; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: cancel-text; quiet: true; clicked => { root.hide(); } }
+            if !busy: Button { text: separate-text; clicked => { separate(); } }
+            accept-button := Button { text: accept-text; primary: true; enabled: !busy; clicked => { accept(); } }
+        }
     }
 }
 

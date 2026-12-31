@@ -80,14 +80,19 @@ pub(crate) fn save<T: Serialize + Send + 'static>(
     value: T,
     report: impl FnOnce(Option<String>) + Send + 'static,
 ) -> io::Result<()> {
+    later(path, move |path| {
+        let error = crate::folder_setup::save(path, &value).err().map(|error| error.to_string());
+        report(error);
+    })
+}
+
+/// Runs `write` a moment from now, unless a newer one for the same file comes first.
+pub(crate) fn later(path: PathBuf, write: impl FnOnce(&std::path::Path) + Send + 'static) -> io::Result<()> {
     WRITER.with_borrow_mut(|slot| {
         if slot.is_none() {
             *slot = Some(Writer::start()?);
         }
-        let request = Request::Save(path, Box::new(move |path| {
-            let error = crate::folder_setup::save(path, &value).err().map(|error| error.to_string());
-            report(error);
-        }));
+        let request = Request::Save(path, Box::new(write));
         slot.as_ref().unwrap().send.send(request).map_err(|_| io::ErrorKind::BrokenPipe.into())
     })
 }

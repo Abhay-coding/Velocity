@@ -74,9 +74,9 @@ A phone sends one file at a time. Thumbnails and previews go between the files o
 
 ## Views
 
-**View** offers the sizes File Explorer has, with the same keys. Each pane remembers its own view.
+**View** offers the sizes File Explorer has, with the same keys. Every folder keeps the view you gave it, so your pictures can stay in **Medium icons** while Downloads stays in **Details**. Sorting, the size of the icons and the columns belong to it. A folder you have not changed yet shows details with the newest files first, and Gallery shows medium icons. Lists sorted by date have headings such as **Today** and **Last 7 days** in every view.
 
-In a local folder, press **Ctrl+F** and open **More filters** to filter by filename, kind, size, or modified date. Pick a ready-made size or date, or write your own, such as `500 KB` or `2026-08-31`. Turn on **Include subfolders** to browse matching items together. Name the filter and choose **Save filter** to use it again in another folder. Use **Remember the current view** to save the layout for the current folder or apply it to its subfolders.
+In a local folder, press **Ctrl+F** and open **More filters** to filter by filename, kind, size, or modified date. Pick a ready-made size or date, or write your own, such as `500 KB` or `2026-08-31`. Turn on **Include subfolders** to browse matching items together. Name the filter and choose **Save filter** to use it again in another folder. Under **Remember the current view**, choose **This folder and subfolders** to give all folders inside the same view, or **Forget** to go back to the usual one.
 
 In **Photos**, use the date bar, the arrows or the month menu to jump between groups by modified date. To customize a local folder, right-click it and use **Choose folder icon…**. Icon images are read from their saved local file paths.
 

@@ -320,6 +320,9 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     desk.until("cut", |ui| ui.get_action_notice().contains("ready to move"));
     assert!(from.join("alpha.txt").exists());
     desk.open(&to);
+    // This folder has its own order.
+    desk.ui.invoke_change_view(1, 0);
+    desk.until("sorted by name too", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0);
     desk.press(&[Key::Control], "v");
     desk.idle();
     assert_eq!(desk.names(), ["alpha.txt", "beta.txt"]);
@@ -844,8 +847,13 @@ fn typed_letters_stay_in_their_folder(desk: &Desk, browser: &Browser, root: &Pat
     ui.invoke_begin_browsing();
     desk.until("the first folder", shows(&first));
     let home = ui.get_active_tab();
-    ui.invoke_change_view(1, 0);
-    desk.until("sorted by name", shows(&first));
+    // Each folder keeps its own order.
+    for folder in [&second, &first] {
+        ui.invoke_enter_address(folder.to_string_lossy().as_ref().into());
+        desk.until("the next folder", shows(folder));
+        ui.invoke_change_view(1, 0);
+        desk.until("sorted by name", shows(folder));
+    }
 
     // Another folder in the same tab, and the way back.
     rest();
@@ -1599,6 +1607,250 @@ pub(super) fn in_own_process(name: &str) -> bool {
     let told = String::from_utf8_lossy(&run.stdout);
     assert!(run.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&run.stderr));
     true
+}
+
+/// A window of its own that shows `folder`, with its settings kept in `settings`.
+/// The clock stands still while it holds a time.
+fn own_desk(folder: &Path, settings: &Path) -> (Desk, Browser, tokio::runtime::Runtime, Rc<std::cell::Cell<Option<Duration>>>) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let tasks = Arc::default();
+    let headless = Headless { window: window.clone(), started: Instant::now(), tasks: Arc::clone(&tasks) };
+    let clock = Rc::<std::cell::Cell<Option<Duration>>>::default();
+    slint::platform::set_platform(Box::new(Apart(headless, Default::default(), clock.clone()))).unwrap();
+    super::folder_tools::configure(Some(settings.to_path_buf()));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ui = WorkspaceWindow::new().unwrap();
+    let native = Arc::new(velocity_native::FolderProvider::new(vec![], &[]).unwrap());
+    let browser = Browser::new(&ui, runtime.handle().clone(), native, None, Commands::new(None), (false, 4));
+    browser.wire_commands(&ui);
+    window.set_size(PhysicalSize::new(1200, 760));
+    ui.show().unwrap();
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    ui.global::<crate::Theme>().set_accelerated(true);
+    assert!(browser.open_tab(&ui, folder.to_path_buf(), true));
+    ui.invoke_begin_browsing();
+    (Desk { ui, window, tasks }, browser, runtime, clock)
+}
+
+#[test]
+fn each_folder_keeps_its_own_view() {
+    if alone("each_folder_keeps_its_own_view") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("views.toml");
+    let (pictures, downloads) = (root.path().join("Pictures"), root.path().join("Downloads"));
+    let album = pictures.join("Album");
+    fs::create_dir_all(&album).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    let (desk, browser, _runtime, _) = own_desk(&pictures, &settings);
+    let shows = |what: &str, mode: i32, sort: i32| {
+        desk.until(what, |ui| {
+            let pane = ui.get_first();
+            !pane.loading && (pane.view.mode, pane.view.sort) == (mode, sort)
+        });
+    };
+    desk.open(&pictures);
+    shows("the usual view", 0, 1);
+    desk.ui.invoke_change_view(0, 1);
+    shows("medium icons", 1, 1);
+
+    // Another folder has nothing to do with it, and neither has a folder inside.
+    desk.open(&downloads);
+    shows("the usual view elsewhere", 0, 1);
+    desk.ui.invoke_change_view(1, 0);
+    shows("names first", 0, 0);
+    desk.open(&album);
+    shows("the usual view inside", 0, 1);
+    desk.open(&pictures);
+    shows("medium icons again", 1, 1);
+    desk.ui.invoke_change_view(6, 200);
+    desk.open(&downloads);
+    shows("names first again", 0, 0);
+    assert!(browser.open_tab(&desk.ui, pictures.clone(), true));
+    shows("medium icons in a new tab", 1, 1);
+    assert_eq!(desk.ui.get_first().view.tile, 200);
+
+    // Places that are no folders keep theirs too.
+    desk.ui.invoke_enter_address("This PC".into());
+    desk.until("the drives", |ui| ui.get_first().computer && !ui.get_first().loading);
+    desk.ui.invoke_change_view(0, 4);
+    shows("large drives", 4, 1);
+    desk.open(&downloads);
+    shows("names first after the drives", 0, 0);
+    desk.ui.invoke_enter_address("This PC".into());
+    shows("large drives again", 4, 1);
+
+    // All of it is there after the next start.
+    crate::settings_write::flush();
+    super::folder_tools::configure(Some(settings));
+    assert!(browser.open_tab(&desk.ui, downloads.clone(), true));
+    shows("names first after a start", 0, 0);
+    desk.open(&pictures);
+    shows("medium icons after a start", 1, 1);
+}
+
+/// Files that were changed so many days ago.
+fn dated(folder: &Path, days: &[u64]) {
+    fs::create_dir_all(folder).unwrap();
+    for (index, days) in days.iter().enumerate() {
+        let path = folder.join(format!("file {index:03}.txt"));
+        fs::write(&path, "made up").unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60) - Duration::from_millis(index as u64);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    }
+}
+
+#[test]
+fn date_headings_stand_between_the_tiles() {
+    if alone("date_headings_stand_between_the_tiles") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Pictures");
+    // One today, three in the last week, two in the last month and many before.
+    let days: Vec<_> = [0, 4, 4, 4, 20, 20].into_iter().chain([90; 60]).collect();
+    dated(&folder, &days);
+    let (desk, _browser, _runtime, _) = own_desk(&folder, &root.path().join("views.toml"));
+    desk.open(&folder);
+    let headings = || desk.ui.get_first().rows.iter().enumerate().filter(|(_, row)| !row.date_group.is_empty()).map(|(index, row)| (index, row.date_group.to_string())).collect::<Vec<_>>();
+    let wanted = [(0, "Today"), (1, "Last 7 days"), (4, "Last 30 days"), (6, "Older")].map(|(index, name)| (index, name.to_owned()));
+    let place = || desk.ui.get_first().selected;
+    let left = PointerEventButton::Left;
+    for mode in [1, 4, 5] {
+        desk.ui.invoke_change_view(0, mode);
+        if mode == 5 {
+            // Photos shows pictures only, and there are none.
+            desk.until("no photos", |ui| !ui.get_first().loading && ui.get_first().rows.row_count() == 0);
+            continue;
+        }
+        desk.until("the tiles", |ui| !ui.get_first().loading && ui.get_first().view.mode == mode);
+        assert_eq!(headings(), wanted);
+        picture(&desk, &format!("50-dates-{mode}"));
+        // Every heading begins a new line, so the arrows go from section to section.
+        desk.ui.invoke_focus_list();
+        desk.press(&[], Key::Home);
+        for row in [1, 4, 6] {
+            desk.press(&[], Key::DownArrow);
+            assert_eq!(place(), row, "mode {mode}");
+        }
+        for row in [4, 1, 0] {
+            desk.press(&[], Key::UpArrow);
+            assert_eq!(place(), row, "mode {mode}");
+        }
+        desk.press(&[], Key::RightArrow);
+        assert_eq!(place(), 1);
+        // The only file of today is found, and beside it there is nothing.
+        let first = (200..400).step_by(4).find(|&y| {
+            desk.click(&[], 0., left);
+            desk.ui.invoke_pick_row(-1, false, false);
+            let position = LogicalPosition::new(330., y as f32);
+            desk.window.dispatch_event(WindowEvent::PointerMoved { position });
+            desk.window.dispatch_event(WindowEvent::PointerPressed { position, button: left });
+            desk.window.dispatch_event(WindowEvent::PointerReleased { position, button: left });
+            desk.turn();
+            place() == 0
+        });
+        let first = first.expect("The first tile was not found") as f32;
+        desk.click(&[], first, left);
+        assert_eq!(place(), -1, "Beside the only tile of a section there is empty space");
+        // End and Home reach the ends.
+        desk.press(&[], Key::End);
+        assert_eq!(place(), 65);
+        assert!(desk.ui.invoke_list_scroll() > 100.);
+        picture(&desk, &format!("51-dates-end-{mode}"));
+        desk.press(&[], Key::Home);
+        assert_eq!((place(), desk.ui.invoke_list_scroll()), (0, 0.));
+    }
+}
+
+#[test]
+fn a_long_list_scrolls_evenly_and_keeps_its_length() {
+    if alone("a_long_list_scrolls_evenly_and_keeps_its_length") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Many");
+    let days: Vec<_> = (0..400).map(|index| index / 10).collect();
+    dated(&folder, &days);
+    let began = Instant::now();
+    let (desk, _browser, _runtime, clock) = own_desk(&folder, &root.path().join("views.toml"));
+    desk.open(&folder);
+    let place = || desk.ui.invoke_list_scroll();
+    let end = || {
+        desk.ui.invoke_focus_list();
+        desk.press(&[], Key::End);
+        for _ in 0..3 {
+            desk.turn();
+        }
+        let last = place();
+        desk.press(&[], Key::Home);
+        desk.turn();
+        assert_eq!(place(), 0.);
+        last
+    };
+    // Today, yesterday, two spans of days and older: five headings make the list longer by their own height only.
+    let dated = end();
+    desk.ui.invoke_change_view(1, 0);
+    desk.until("names first", |ui| !ui.get_first().loading && ui.get_first().view.sort == 0);
+    let plain = end();
+    let more = dated - plain;
+    assert!((more - 5. * 29.).abs() < 1.5, "{dated} {plain}");
+    desk.ui.invoke_change_view(1, 1);
+    desk.until("newest first", |ui| !ui.get_first().loading && ui.get_first().view.sort == 1);
+    desk.ui.invoke_restore_scroll(0.);
+    desk.until("the start of the list", |_| place() == 0.);
+
+    // From now on every frame takes 16 ms.
+    let mut now = began.elapsed() + Duration::from_secs(1);
+    let mut frame = || {
+        now += Duration::from_millis(16);
+        clock.set(Some(now));
+        desk.turn();
+        place()
+    };
+    let turn = |up: bool, part: f32| {
+        let position = LogicalPosition::new(700., 400.);
+        desk.window.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0., delta_y: if up { 60. } else { -60. } * part });
+    };
+    frame();
+    // One notch: it starts softly, never goes back and ends after about three rows.
+    turn(false, 1.);
+    let steps: Vec<_> = (0..40).map(|_| frame()).collect();
+    let moves = |from: f32, steps: &[f32]| steps.iter().scan(from, |last, place| Some(place - std::mem::replace(last, *place))).collect::<Vec<_>>();
+    let one = moves(0., &steps);
+    assert!(one.iter().all(|step| *step >= 0.), "{one:?}");
+    assert!((95. ..110.).contains(&steps[39]), "{steps:?}");
+    assert!(one[0] < one[1] && one.iter().all(|step| *step < 25.), "{one:?}");
+    // Notches that follow each other melt into one movement, without a jolt between two frames.
+    let mut last = steps[39];
+    let mut all = vec![];
+    for _ in 0..12 {
+        turn(false, 1.);
+        all.extend((0..4).map(|_| frame()));
+    }
+    let many = moves(last, &all);
+    assert!(many.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 14.), "{many:?}");
+    // Fingers move the list by exactly what they went.
+    last = (0..60).map(|_| frame()).last().unwrap();
+    for _ in 0..20 {
+        turn(true, 0.13);
+        frame();
+    }
+    let after = (0..30).map(|_| frame()).last().unwrap();
+    assert!((last - after - 20. * 0.13 * 60.).abs() < 1.5, "{last} {after}");
+    // The ends hold, and a key takes over at once.
+    for _ in 0..60 {
+        turn(true, 1.);
+        frame();
+    }
+    assert_eq!((0..60).map(|_| frame()).last().unwrap(), 0.);
+    turn(false, 1.);
+    frame();
+    desk.press(&[], Key::End);
+    let there = place();
+    assert_eq!((0..20).map(|_| frame()).last().unwrap(), there);
+    assert!((there - dated).abs() < 1.5);
 }
 
 #[test]
