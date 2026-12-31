@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="The Velocity film, one continuous shot. A laptop opens in the dark, Alt and Space light up and Velocity appears: every file on your PC, two keys away. Typing budgt, with a letter missing, still finds the budget files. The camera flies over 1,000,000 points of light, one for each file, searched in 7 ms. Space looks inside a PDF, a photo and a spreadsheet. A file is copied between two folders side by side. A ZIP opens like a folder. The theme changes from dark to light, and the laptop closes."></a>
+  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="The Velocity film, one continuous shot. A laptop opens in the dark, Alt and Space light up and Velocity appears: every file on your PC, two keys away. Typing budgt, with a letter missing, still finds the budget files. The camera flies over 1,000,000 points of light, one for each file, searched in 7 ms. Space looks inside a PDF, a photo and a spreadsheet. Three tabs are dragged onto the files and the window splits four ways. A drawer rises and collects photos and documents from two folders. A document is crumpled into a paper ball and thrown into a bin. The theme changes from dark to light, and the laptop closes."></a><br>
+  <sub><a href="docs/media/velocity-demo.mp4">Watch it with sound</a></sub>
 </p>
 
 <p align="center">
@@ -24,23 +25,28 @@
   <a href="#all-features">All features</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="#questions">Questions</a> ·
-  <a href="docs/usage.md">User guide</a>
+  <a href="docs/usage.md">User guide</a> ·
+  <a href="README.es.md">Español</a>
 </p>
 
 ## Why Velocity
 
 - **You don't need the exact name.** Type `sunset photos from last week` or half a word, even with a typo.
+- **You don't need the right folder.** Search the open folder or the whole PC from the same box.
 - **You see a file before you open it.** Photos, PDFs, slides, spreadsheets, code, music and video.
 - **It feels familiar.** Folders, tabs, right-click and the keys you know from File Explorer.
 - **It stays private.** Your files, file names and searches never leave your PC.
 
+> [!TIP]
+> **New in 0.12.0:** a search box in every folder, tabs you can dock four ways, an overview in every new tab, a drawer that collects files, folders that open while you drag, and a short tour. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.12.0)
+
 ## Get started
 
-1. **[Download Velocity](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe)** and put it in a folder of its own. Settings are saved beside it.
+1. **[Download Velocity](https://github.com/Abhay-coding/Velocity/releases/latest/download/Velocity-Windows-x64.exe)** and put it in a folder of its own. Settings are saved beside it. Later versions update it: open the new download and choose **Update**.
 2. **Open it.** Velocity lists the file names on the built-in drives by itself. You don't choose a folder, and the list stays on your PC.
 3. **Type.** Then press <kbd>↓</kbd> to select, <kbd>Space</kbd> to look and <kbd>Enter</kbd> to open.
 
-From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app. After you quit it, press the <kbd>Windows</kbd> key and type `Velocity` to open it again.
+A short tour with made-up files shows the rest. From then on, <kbd>Alt</kbd> + <kbd>Space</kbd> brings Velocity up from any app. After you quit it, press the <kbd>Windows</kbd> key and type `Velocity` to open it again.
 
 > [!NOTE]
 > The app is not signed yet, so Windows may show a warning about an unknown publisher. You can compare the file with the SHA-256 on the [release page](https://github.com/Abhay-coding/Velocity/releases/latest).
@@ -66,64 +72,75 @@ Write what you remember. Velocity turns it into filters that you can remove with
 
 It can also look **inside** documents, PDFs, slides, spreadsheets and archives once you turn that on, and find files by **meaning**: “car repair” also finds “the automobile was fixed”. [Everything search understands](docs/intelligent-search.md)
 
+### Search from any folder
+
+[![A search for launch inside the Aurora folder, with the switch between This folder and Everywhere above the results](docs/screenshots/search-folder.webp)](docs/screenshots/search-folder.webp)
+
+Press <kbd>Ctrl</kbd> + <kbd>E</kbd> and type. The results take the place of the files, and <kbd>Esc</kbd> brings the folder back. **This folder** looks through everything inside it, and **Everywhere** looks through your whole PC.
+
 ### See it before you open it
 
 [![A PDF shown beside a list of files, with page and zoom buttons](docs/screenshots/preview.webp)](docs/screenshots/preview.webp)
 
 Read PDFs, flip through slides, check a spreadsheet, zoom into a photo or play a video, right beside the list. Press <kbd>Space</kbd> for a large floating view. You don't need Microsoft Office for it. [About previews](docs/usage.md#previews)
 
-### Every photo at a glance
+### Drag a tab, split the window
 
-[![A folder of photos shown as large thumbnails](docs/screenshots/thumbnails.webp)](docs/screenshots/thumbnails.webp)
+[![Three folders in one window. A fourth tab is being dragged in, with buttons for the sides and a lime tint on the space it will get](docs/screenshots/split-panes.webp)](docs/screenshots/split-panes.webp)
 
-Show pictures as large thumbnails, or switch to details, small icons, columns or tiles. Folders, documents, music and archives have their own colorful icons, so you can tell them apart without reading.
+Drop a tab onto the files and it docks where the tint shows, up to four folders at once. Drag it out again, reorder it, or give it a window of its own. [Tabs and panes](docs/usage.md#browse-folders-in-the-workspace)
 
-### Browse an Android phone over USB
+### Collect files in a drawer
 
-[![The camera folder of an Android phone with six chosen photos and the progress of the copy](docs/screenshots/phone.webp)](docs/screenshots/phone.webp)
+[![The Shelf open below a folder like a drawer, with three photos, three documents and a folder standing in it](docs/screenshots/shelf.webp)](docs/screenshots/shelf.webp)
 
-Connect an Android phone with a USB cable to browse its folders and copy photos to your PC. You can also use a compatible KDE Connect installation to send local files to a paired device or hand off browsing to KDE Connect. [Phones in detail](docs/file-management.md#phones) · [Paired devices](docs/usage.md#web-bookmarks-and-paired-devices)
+Start dragging and the **Shelf** rises from the bottom of the window. Drop files in from as many folders as you like, then copy or move them all at once. Folders also open while you hold files over them, so you can drop something several levels deep. [How copying works](docs/file-management.md#copy-move-and-delete)
 
-### Web collections and temporary search
-
-Open **Web bookmarks** from Places to keep links in local collections, switch between list and cards, or move your collection to another PC with TOML import and export. **Temporary Search** in the command palette opens a folder in a separate session with an in-memory index, bookmarks, and workspace history. [Workspace guide](docs/usage.md) · [Guía en español](README.es.md)
-
-### Open ZIP, 7z and RAR like folders
-
-[![The files inside a ZIP archive, listed like a normal folder](docs/screenshots/archive.webp)](docs/screenshots/archive.webp)
-
-Look inside, preview a file and take out only what you need. Making an archive is just as easy, with a password or in parts if you want.
-
-<details>
-<summary><strong>See the Compress window</strong></summary>
-<br>
-
-[![The Compress window with a name, the formats ZIP, 7z and tar.zst, three compression levels, a password and parts](docs/screenshots/compress.webp)](docs/screenshots/compress.webp)
-
-</details>
-
-[Formats, passwords and measured results](docs/archive-capabilities.md)
-
-### Work in two folders at once
-
-[![Two folders open side by side](docs/screenshots/split-panes.webp)](docs/screenshots/split-panes.webp)
-
-Put two folders next to each other and drag files across. Keep more folders open in tabs. Copies can be paused, continued and undone, and nothing is replaced until you say so. [How copying, tags and renaming work](docs/file-management.md)
-
-### Dark, light, or like Windows
+### Start where you left off
 
 | Dark | Light |
 | --- | --- |
-| [![The home page in the dark theme](docs/screenshots/home.webp)](docs/screenshots/home.webp) | [![The home page in the light theme](docs/screenshots/home-light.webp)](docs/screenshots/home-light.webp) |
+| [![The overview in the dark theme, with pinned folders, drives, recent files and tags](docs/screenshots/home.webp)](docs/screenshots/home.webp) | [![The same overview in the light theme](docs/screenshots/home-light.webp)](docs/screenshots/home-light.webp) |
 
-Velocity can follow the theme and accent color of Windows. High contrast, larger text and reduced motion work too, and on Windows 11 you can turn on glass. Every choice is in **Settings**, also the buttons above your files, the keys and the two-finger swipe that goes back.
+Every new tab opens an overview of your pins, folders, drives and tags. Velocity can follow the theme and accent color of Windows. High contrast, larger text and reduced motion work too, and on Windows 11 you can turn on glass.
+
+### And the rest of the day
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/thumbnails.webp"><img src="docs/screenshots/thumbnails.webp" alt="A folder of photos shown as large thumbnails"></a><br>
+      <strong>Every photo at a glance.</strong> Large thumbnails, icons, tiles or columns, and a date bar that jumps from month to month.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/archive.webp"><img src="docs/screenshots/archive.webp" alt="The files inside a ZIP archive, listed like a normal folder"></a><br>
+      <strong>ZIP, 7z and RAR open like folders.</strong> Look inside, preview a file and take out only what you need. <a href="docs/archive-capabilities.md">Formats and results</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/phone.webp"><img src="docs/screenshots/phone.webp" alt="The camera folder of an Android phone with six chosen photos"></a><br>
+      <strong>Your Android phone over USB.</strong> Browse its folders and copy photos to your PC. <a href="docs/file-management.md#phones">Phones in detail</a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/compress.webp"><img src="docs/screenshots/compress.webp" alt="The Compress window with a name, the formats ZIP, 7z and tar.zst, three compression levels, a password and parts"></a><br>
+      <strong>Pack it your way.</strong> ZIP, 7z or tar.zst, with a password or in parts if you want.
+    </td>
+  </tr>
+</table>
+
+### Or just dunk it
+
+[![Recycle Shot. A document crumpled into a paper ball is pulled back in front of a bin, and a dotted line shows where it will fly](docs/screenshots/recycle-shot.webp)](docs/screenshots/recycle-shot.webp)
+
+Turn on **Recycle Shot** in Settings, pull the file back and let go. It lands in the Recycle Bin, and <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings it back. A miss deletes nothing. [How to aim](docs/usage.md#recycle-shot)
 
 <sub>The film and the pictures show Velocity's own interface with made-up files.</sub>
 
 ## The numbers
 
 <p align="center">
-  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0 files uploaded. 0.2 seconds to show a 24 megapixel photo. 0.8 seconds to list the first 48 files on a phone. 10 seconds to pack 330 MB as 7z, where 7-Zip took 39. 49 MB for the whole app.">
+  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0.2 seconds to show a 24 megapixel photo. 10 seconds to pack 330 MB as 7z. 0 files uploaded. 0.8 seconds to list the first files on a phone. 60 MB for the whole app, in one file.">
 </p>
 
 A blink of an eye takes a few hundred milliseconds. These are real measurements, in plain words:
@@ -132,7 +149,7 @@ A blink of an eye takes a few hundred milliseconds. These are real measurements,
 | --- | --- | --- |
 | Search 1,000,000 files and folders | **7 ms** for one common word, 2 ms for two words | Results keep up with your typing |
 | Start Velocity with 622,515 files | **0.24 s** until you can search, 1.2 s the very first time | Ready when you are |
-| Open the window | **0.4 s**, using 174 MB of memory | It can stay open all day |
+| Open the window | **0.4 s** | It is there when you click |
 | Show a PDF with 14 pages | **0.4 s**, then 3 ms when you come back to it | You can flip through files |
 | Show a photo with 24 megapixels | **0.2 s**, then 1 ms | The same for large photos |
 | List a phone folder with 1,158 files | First files after **0.8 s**, all after 12 s, next time 0.1 s | You can start choosing at once |
@@ -144,7 +161,7 @@ A blink of an eye takes a few hundred milliseconds. These are real measurements,
 <summary><strong>How this was measured, and where Velocity is slower</strong></summary>
 <br>
 
-All tests ran in December 2026 on one Windows 11 PC with an SSD, a 20-thread processor and 16 GB of memory. Your PC will give other numbers. The files were already in the Windows file cache, so the first start after a reboot takes longer. The search times are the middle value of repeated searches in a loaded index, without the short pause after your last key. The phone was a Samsung Galaxy S24+.
+All tests ran in December 2026, most of them with versions before 0.12.0, on one Windows 11 PC with an SSD, a 20-thread processor and 16 GB of memory. Your PC will give other numbers. The files were already in the Windows file cache, so the first start after a reboot takes longer. The search times are the middle value of repeated searches in a loaded index, without the short pause after your last key. The phone was a Samsung Galaxy S24+.
 
 - 7-Zip was faster with one large 7z file: 0.4 s against 0.6 s in Velocity.
 - 7z archives packed with the older PPMd method are much slower in Velocity: 16.8 s against 2.5 s.
@@ -162,12 +179,14 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 
 | | |
 | --- | --- |
+| **Any folder** | <kbd>Ctrl</kbd> + <kbd>E</kbd> searches the open folder or the whole PC, without choosing folders first |
 | **Plain words** | Names, kinds, dates, sizes and places in one sentence, with typing mistakes forgiven |
 | **Text inside files** | PDFs, slides, spreadsheets, documents, books, notes and code. Off until you choose a folder |
 | **By meaning** | Finds the same thing said in other English words. No graphics card and no download needed |
 | **Inside archives** | Shows files such as `photos.zip › beach.jpg` among the results. Off until you choose a folder |
 | **Text in screenshots** | Reads pictures with the text recognition built into Windows |
 | **Unplugged drives** | Remembers the names on a drive, so you can look them up later |
+| **Saved filters** | Name, kind, size and date in one window, kept for the next folder |
 | **Saved searches** | Keeps the words, filters and order. “Last week” always means last week |
 
 </details>
@@ -179,7 +198,8 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | --- | --- |
 | **Preview** | Photos, PDFs, Word, Excel and PowerPoint files, Markdown, code, archives, music and video |
 | **Quick Look** | <kbd>Space</kbd> opens a floating window, and the arrow keys move to the next file |
-| **Views** | Details, large thumbnails, icons in several sizes, tiles and columns |
+| **Views** | Details, large thumbnails, icons in several sizes, tiles and columns, with a date bar for photos |
+| **Folder icons** | Give a folder a color or a picture of its own |
 
 </details>
 
@@ -188,13 +208,14 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 
 | | |
 | --- | --- |
-| **Tabs and two folders** | Side by side, and they come back at the next start |
+| **Tabs and panes** | Up to four folders side by side, and they come back at the next start |
+| **Overview** | Pins, folders, drives, saved workspaces and tags in every new tab |
 | **Safe copies** | Pause, continue, retry and undo. Replaced files go to the Recycle Bin |
-| **Undo a delete** | <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings files back from the Recycle Bin |
+| **Undo** | <kbd>Ctrl</kbd> + <kbd>Z</kbd> also brings back deleted files. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Z</kbd> shows the whole history |
 | **USB drives** | Eject them from the sidebar when nothing uses them |
 | **Rename many files** | See all new names first, then undo them together if you change your mind |
 | **Tags and favorites** | Mark files from different folders and find them in one place |
-| **Shelf** | Collect files from anywhere, then use them together |
+| **Shelf** | A drawer that collects files from several folders, then copies or moves them together |
 | **Identical files** | Finds true copies by comparing their content, and always keeps one |
 | **Folder sizes** | Shows what takes up space |
 | **Properties** | What takes the space, checksums, signatures and who may open a file, in one window |
@@ -212,10 +233,14 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Make archives** | ZIP, 7z or tar.zst, with a password or in parts. Add files to a ZIP you already have |
 | **Smaller files** | [Convert and compress](docs/usage.md#convert-and-compress) photos, PDFs and text, always as a separate copy |
 | **Phones and USB sticks** | Appear in the sidebar when you plug them in |
+| **Paired devices** | [Send files through KDE Connect](docs/usage.md#web-bookmarks-and-paired-devices), if you have it installed |
+| **Web bookmarks** | [Keep links in local collections](docs/usage.md#web-bookmarks-and-paired-devices) and move them to another PC |
+| **Temporary search** | Search one folder in a separate session that keeps its index in memory |
 | **Full Windows menu** | Everything other programs add to a right-click, under **More options** |
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
 | **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
 | **Start menu and desktop icon** | Opens Velocity again after you quit it. It adds itself to the Start menu once, and the desktop icon is off until you turn it on |
+| **Languages** | English, Spanish and French. Some messages stay in their original language |
 | **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |
 
 </details>
@@ -225,6 +250,7 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | Do this | Press |
 | --- | --- |
 | Open Velocity from any app | <kbd>Alt</kbd> + <kbd>Space</kbd> |
+| Search from an open folder | <kbd>Ctrl</kbd> + <kbd>E</kbd> |
 | Look at a file, or open it | <kbd>Space</kbd> / <kbd>Enter</kbd> |
 | Find any command by name | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
 | Copy, cut, paste, undo | <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd> / <kbd>Z</kbd> |
@@ -240,7 +266,9 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | Filter the open folder | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
 | Type a folder address | <kbd>Ctrl</kbd> + <kbd>L</kbd> |
 | Show or hide the preview | <kbd>Alt</kbd> + <kbd>P</kbd> |
-| Go to the other folder of a split tab | <kbd>F6</kbd> |
+| Go to the next pane | <kbd>F6</kbd> |
+| Open the overview | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Home</kbd> |
+| See everything you can undo | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Z</kbd> |
 | Make the sidebar small or wide | <kbd>F9</kbd> |
 | Show hidden items | <kbd>Ctrl</kbd> + <kbd>H</kbd> |
 | Tag the selected files | <kbd>Alt</kbd> + <kbd>T</kbd> |
@@ -265,7 +293,7 @@ No file names, no contents and no searches. Search, previews, text recognition a
 <summary><strong>Does it replace File Explorer?</strong></summary>
 <br>
 
-It runs beside it. Files you copy in one can be pasted in the other, and you can drag between them.
+It runs beside it, and if you say yes, folders and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity. One switch in Settings puts File Explorer back. Files you copy in one can be pasted in the other, and you can drag between them.
 
 </details>
 
