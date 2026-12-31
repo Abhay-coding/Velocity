@@ -13,6 +13,16 @@ Velocity searches files and folders you choose. Press **Alt+Space** to show sear
 
 The installer runs per user. Windows 11 x64 is the clean-guest test target. Installed builds store settings in the user profile, outside the application files replaced by an upgrade.
 
+## Updating
+
+Download the new version and open it from wherever it was saved. When Velocity is already on this PC, a window asks what to do:
+
+- **Update** closes the old Velocity, puts the new version in its place and opens it. Settings, tabs and icons stay. If files are still being copied, the update waits. Version 0.12.0 and older cannot be closed this way: right-click the Velocity icon near the clock and choose **Quit**, and the update goes on.
+- **Keep both** starts the new file as a second Velocity with settings of its own. It does not ask again.
+- **Cancel** changes nothing.
+
+Velocity finds the earlier copy through the Start menu or desktop icon that it made, or in the folder of the new file. If you removed both icons and the copy is in another folder, replace the executable by hand. The same version or an older download never replaces a newer one. Nothing is downloaded by Velocity itself. The downloaded file stays where it is, and you can delete it after the update.
+
 ## Portable ZIP
 
 Build from a clean checkout with PowerShell 7 and the Windows x64 MSVC Rust toolchain.
@@ -21,7 +31,7 @@ Build from a clean checkout with PowerShell 7 and the Windows x64 MSVC Rust tool
 ./tools/package-standalone.ps1
 ```
 
-Extract the ZIP from `target` into a writable folder and run `velocity-ui.exe`. Velocity indexes the built-in drives by itself. Search by filename while it does; more results appear as each drive is ready. Portable settings live beside the executable. To upgrade, close Velocity and replace the executable in that folder.
+Extract the ZIP from `target` into a writable folder and run `velocity-ui.exe`. Velocity indexes the built-in drives by itself. Search by filename while it does; more results appear as each drive is ready. Portable settings live beside the executable. To upgrade, see [Updating](#updating).
 
 ## Local installer pilot
 

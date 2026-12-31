@@ -52,6 +52,7 @@ mod locations;
 mod models;
 mod options;
 mod tour;
+mod update;
 mod phones;
 mod plain_search;
 mod preview;
@@ -570,6 +571,16 @@ fn shell_open(target: &std::ffi::OsStr) -> Result<(), OpenError> {
     }
 }
 
+/// Closes Velocity, unless files are still being copied. Those are shown first.
+fn quit(ui: SearchBar) {
+    if ui.global::<FileDesk>().invoke_may_quit() {
+        let _ = slint::quit_event_loop();
+    } else {
+        tour::close(&ui);
+        show_window(ui);
+    }
+}
+
 fn main() -> VelocityResult<()> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-worker")) {
@@ -610,6 +621,13 @@ fn main() -> VelocityResult<()> {
                 }),
         )
         .init();
+
+    if update::begin().unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not look for another Velocity");
+        false
+    }) {
+        return Ok(());
+    }
 
     // Child processes launched through the shell can inherit our working directory.
     // Keep installed launches outside the directory the updater replaces.
@@ -1764,14 +1782,7 @@ fn main() -> VelocityResult<()> {
     let settings_id = settings.id().clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         if event.id == quit_id {
-            let _ = weak.upgrade_in_event_loop(|ui| {
-                if ui.global::<FileDesk>().invoke_may_quit() {
-                    let _ = slint::quit_event_loop();
-                } else {
-                    tour::close(&ui);
-                    show_window(ui);
-                }
-            });
+            let _ = weak.upgrade_in_event_loop(crate::quit);
         } else if event.id == show_id {
             let _ = weak.upgrade_in_event_loop(show_window);
         } else if event.id == downloads_id {
@@ -1797,6 +1808,9 @@ fn main() -> VelocityResult<()> {
     if !temporary {
         explorer_menu::repair();
         options::repair();
+        if hook.as_deref() == Some(std::ffi::OsStr::new(update::SEPARATE)) {
+            options::set_separate();
+        }
         app_icon::begin(portable);
         default_explorer::repair();
         browser.take_orders(&ui);

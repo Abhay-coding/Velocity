@@ -147,6 +147,31 @@ impl Icon {
     }
 }
 
+/// Where the icons that Velocity made lead.
+pub(crate) fn leads() -> Vec<PathBuf> {
+    let lead = |spot| Icon::at(spot).ok()?.lead().filter(|lead| lead.ours).map(|lead| lead.target);
+    [Spot::Start, Spot::Desktop].into_iter().filter_map(lead).collect()
+}
+
+/// By the name that is written into the program.
+pub(crate) fn is_velocity(exe: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let name: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut());
+        let mut data = vec![0u32; (size as usize).div_ceil(4)];
+        if size == 0 || GetFileVersionInfoW(name.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return false;
+        }
+        let (mut text, mut length) = (std::ptr::null_mut(), 0);
+        // The length counts letters, with the zero at the end.
+        VerQueryValueW(data.as_ptr().cast(), windows_sys::core::w!(r"\StringFileInfo\040904b0\ProductName"), &mut text, &mut length) != 0
+            && !text.is_null()
+            && String::from_utf16_lossy(std::slice::from_raw_parts(text.cast(), length as usize)).trim_end_matches('\0') == "Velocity Search"
+    }
+}
+
 /// Programs that are opened inside a ZIP run from a folder that Windows empties.
 fn passing(exe: &Path, temporary: &Path) -> bool {
     real(exe).starts_with(real(temporary))

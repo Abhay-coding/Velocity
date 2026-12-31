@@ -42,6 +42,8 @@ enum Request {
     Browse(Option<PathBuf>),
     /// A second start. The window comes to the front, unless Windows started that one.
     Window { show: bool },
+    /// A newer version is about to take the place of this one.
+    Quit,
 }
 
 /// What another start asked this one to show.
@@ -51,6 +53,7 @@ pub(crate) enum Show {
     Browse(Option<PathBuf>),
     /// Answered once the window is there.
     Window(tokio::sync::oneshot::Sender<()>),
+    Quit,
 }
 
 fn logon(pid: u32) -> Result<u64> {
@@ -78,9 +81,13 @@ fn logon(pid: u32) -> Result<u64> {
 }
 
 pub(crate) fn endpoint() -> Result<String> {
+    endpoint_of(&std::env::current_exe()?)
+}
+
+fn endpoint_of(exe: &std::path::Path) -> Result<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
-    std::env::current_exe()?.hash(&mut hash);
+    exe.hash(&mut hash);
     Ok(format!(
         r"\\.\pipe\Velocity-{}-{:x}",
         logon(std::process::id())?,
@@ -204,6 +211,7 @@ pub fn dispatch() -> Result<Startup> {
             Request::Browse(folder)
         }
         Some(super::options::BACKGROUND) => return Ok(join(false)),
+        Some(super::update::SEPARATE | super::update::UPDATED) => return Ok(join(true)),
         None if std::env::args_os().len() == 1 => return Ok(join(true)),
         _ => return Ok(Startup::Desktop),
     };
@@ -214,9 +222,19 @@ pub fn dispatch() -> Result<Startup> {
         .block_on(async { timeout(Duration::from_secs(15), send(request)).await? })
 }
 
+/// Asks the Velocity in this file to close. It stays when files are still being copied, and shows them.
+pub(crate) fn ask_to_quit(exe: &std::path::Path) -> Result<()> {
+    let name = endpoint_of(exe)?;
+    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+        timeout(Duration::from_secs(4), async {
+            deliver(ClientOptions::new().open(&name)?, &Request::Quit).await.map(drop)
+        }).await?
+    })
+}
+
 async fn send(request: Request) -> Result<Startup> {
     let name = endpoint()?;
-    let mut pipe = loop {
+    let pipe = loop {
         match ClientOptions::new().open(&name) {
             Ok(pipe) => break pipe,
             Err(e) if e.raw_os_error() == Some(231) => {
@@ -232,15 +250,20 @@ async fn send(request: Request) -> Result<Startup> {
                     Request::Browse(folder) => Ok(Startup::Browse(folder)),
                     Request::Window { .. } => Ok(Startup::Desktop),
                     Request::Search { .. } => anyhow::bail!("Start Velocity with native search before running a query"),
+                    Request::Quit => Ok(Startup::Handled),
                 };
             }
             Err(e) => return Err(e.into()),
         }
     };
+    deliver(pipe, &request).await
+}
+
+async fn deliver(mut pipe: tokio::net::windows::named_pipe::NamedPipeClient, request: &Request) -> Result<Startup> {
     let owner = verify_peer(&pipe, true)?;
     // Windows only lets a program come to the front when the one in front allows it.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(owner) };
-    let data = serde_json::to_vec(&request)?;
+    let data = serde_json::to_vec(request)?;
     ensure!(data.len() <= 65536, "Request too long");
     pipe.write_u32(data.len() as u32).await?;
     pipe.write_all(&data).await?;
@@ -288,6 +311,7 @@ pub fn listen(
                     super::show_window(ui);
                     let _ = shown.send(());
                 }
+                Show::Quit => super::quit(ui),
             }
         }
     })
@@ -351,6 +375,10 @@ async fn handle(
         Request::Browse(folder) => {
             ensure!(folder.as_ref().is_none_or(|folder| folder.is_absolute()), "Expected an absolute folder");
             sender.send(Show::Browse(folder)).await?;
+            Ok(None)
+        }
+        Request::Quit => {
+            sender.send(Show::Quit).await?;
             Ok(None)
         }
         Request::Window { show } => {
@@ -482,5 +510,24 @@ mod tests {
         release();
         assert!(matches!(join(false), Startup::Background));
         release();
+    }
+
+    #[test]
+    fn an_update_asks_the_copy_in_the_other_file_to_quit() {
+        let folder = tempfile::tempdir().unwrap();
+        let exe = folder.path().join("Velocity.exe");
+        assert!(ask_to_quit(&exe).is_err(), "Nobody is there");
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+            let mut pipe = ServerOptions::new().first_pipe_instance(true).create(endpoint_of(&exe).unwrap()).unwrap();
+            let asker = tokio::task::spawn_blocking(move || ask_to_quit(&exe));
+            pipe.connect().await.unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+            let engine = FolderProvider::new(vec![folder.path().to_owned()], &[]).unwrap();
+            let answer = handle(&mut pipe, &engine, 1, &sender).await.map_err(|error| error.to_string());
+            pipe.write_all(&serde_json::to_vec(&answer).unwrap()).await.unwrap();
+            drop(pipe);
+            assert!(matches!(receiver.recv().await, Some(Show::Quit)));
+            asker.await.unwrap().unwrap();
+        });
     }
 }

@@ -188,7 +188,7 @@ pub(crate) fn outdated(old: &Path, new: &Path) -> bool {
 }
 
 /// The version in the file of a program.
-fn version(path: &Path) -> Option<u64> {
+pub(crate) fn version(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();

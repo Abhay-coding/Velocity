@@ -890,3 +890,51 @@ msgstr "Buscar archivos"
 msgctxt "Velocity"
 msgid "Close search"
 msgstr "Cerrar la búsqueda"
+
+msgctxt "Velocity"
+msgid "Update Velocity?"
+msgstr "¿Actualizar Velocity?"
+
+msgctxt "Velocity"
+msgid "Velocity is already on this PC"
+msgstr "Velocity ya está en este PC"
+
+msgctxt "Velocity"
+msgid "Velocity is already on this PC. This newer one takes its place. Your settings, tabs and icons stay."
+msgstr "Velocity ya está en este PC. Esta versión más reciente ocupa su lugar. Tus ajustes, pestañas e iconos se conservan."
+
+msgctxt "Velocity"
+msgid "Version {} is already on this PC. Version {} takes its place. Your settings, tabs and icons stay."
+msgstr "La versión {} ya está en este PC. La versión {} ocupa su lugar. Tus ajustes, pestañas e iconos se conservan."
+
+msgctxt "Velocity"
+msgid "You have this version already, so there is nothing to update."
+msgstr "Ya tienes esta versión, así que no hay nada que actualizar."
+
+msgctxt "Velocity"
+msgid "You have a newer version than this file, so there is nothing to update."
+msgstr "Tienes una versión más reciente que este archivo, así que no hay nada que actualizar."
+
+msgctxt "Velocity"
+msgid "Update"
+msgstr "Actualizar"
+
+msgctxt "Velocity"
+msgid "Open Velocity"
+msgstr "Abrir Velocity"
+
+msgctxt "Velocity"
+msgid "Updating…"
+msgstr "Actualizando…"
+
+msgctxt "Velocity"
+msgid "Velocity is still open. Right-click its icon near the clock and choose Quit. The update then goes on by itself."
+msgstr "Velocity sigue abierto. Haz clic derecho en su icono junto al reloj y elige Quit. La actualización continúa sola."
+
+msgctxt "Velocity"
+msgid "The update did not work, and your Velocity is as it was. {}"
+msgstr "La actualización no funcionó y tu Velocity sigue como estaba. {}"
+
+msgctxt "Velocity"
+msgid "Velocity could not be opened. {}"
+msgstr "No se pudo abrir Velocity. {}"

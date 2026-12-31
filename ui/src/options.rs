@@ -73,11 +73,14 @@ struct Saved {
     toured: bool,
     /// Velocity added itself to the Start menu once. Later only Settings does.
     start_menu: bool,
+    /// Another Velocity is on this PC, and this copy was asked to stay beside it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    separate: bool,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), language: 0, home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), language: 0, home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false, separate: false }
     }
 }
 
@@ -100,6 +103,22 @@ fn read(path: &Path) -> Saved {
 pub(crate) fn saved_look(configured: &str) -> (Look, bool) {
     let saved = folder_setup::settings_path("appearance.toml").map(|path| read(&path)).unwrap_or_default();
     (saved.theme.unwrap_or_else(|| Look::named(configured)), saved.windows_accent)
+}
+
+pub(crate) fn is_separate(settings: &Path) -> bool {
+    read(settings).separate
+}
+
+pub(crate) fn set_separate() {
+    if let Some(desk) = desk().filter(|desk| !desk.saved.borrow().separate) {
+        desk.change(|saved| saved.separate = true);
+    }
+}
+
+/// The language of another copy, for a window that opens in its name.
+pub(crate) fn use_language(settings: &Path) {
+    let language = read(settings).language.min(LANGUAGES.len() - 1);
+    crate::words::choose(language);
 }
 
 struct Desk {
@@ -640,7 +659,7 @@ mod tests {
         // Settings from before the newer switches keep their defaults.
         std::fs::write(&path, "theme = \"dark\"\nwindows_accent = false").unwrap();
         let older = read(&path);
-        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed && !older.toured && !older.start_menu);
+        assert!(older.theme == Some(Look::Dark) && older.swipe && older.ask_before_deleting && older.animations && !older.glass && !older.welcomed && !older.toured && !older.start_menu && !older.separate);
         std::fs::write(&path, "welcomed = true").unwrap();
         let answered = read(&path);
         assert!(answered.welcomed && !answered.toured);
