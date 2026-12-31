@@ -38,7 +38,7 @@
 - **It stays private.** Your files, file names and searches never leave your PC.
 
 > [!TIP]
-> **New in 0.12.0:** a search box in every folder, tabs you can dock four ways, an overview in every new tab, a drawer that collects files, folders that open while you drag, and a short tour. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.12.0)
+> **New in 0.13.0:** every folder keeps its own view, photos stand under **Today**, **Last 7 days** and **Last 30 days**, long folders scroll smoothly, and a newer download updates the Velocity you already have. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.13.0)
 
 ## Get started
 
