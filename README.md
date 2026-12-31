@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="The Velocity film, one continuous shot. A laptop opens in the dark, Alt and Space light up and Velocity appears: every file on your PC, two keys away. Typing budgt, with a letter missing, still finds the budget files. The camera flies over 1,000,000 points of light, one for each file, searched in 7 ms. Space looks inside a PDF, a photo and a spreadsheet. Three tabs are dragged onto the files and the window splits four ways. A drawer rises and collects photos and documents from two folders. A document is crumpled into a paper ball and thrown into a bin. The theme changes from dark to light, and the laptop closes."></a><br>
+  <a href="#get-started"><img src="docs/media/velocity-demo.webp" width="100%" alt="The Velocity film. A storm of photos and documents spins through the dark: where did that file go? The files fly into their places in one window. Photos scroll by under Today, Last 7 days and Last 30 days, and the window turns to show that every folder keeps its own look. Typing sunst, with a letter missing, still finds the sunset photos, and Space opens the first one large. The view flies into the sun and out to a window that splits four ways. Photos drop into a drawer, and a document lands in a bin as a paper ball. Everything spins together and becomes the Velocity logo."></a><br>
   <sub><a href="docs/media/velocity-demo.mp4">Watch it with sound</a></sub>
 </p>
 
@@ -34,11 +34,12 @@
 - **You don't need the exact name.** Type `sunset photos from last week` or half a word, even with a typo.
 - **You don't need the right folder.** Search the open folder or the whole PC from the same box.
 - **You see a file before you open it.** Photos, PDFs, slides, spreadsheets, code, music and video.
+- **Every folder looks the way you left it.** Photos as large pictures, downloads as a list with dates and sizes.
 - **It feels familiar.** Folders, tabs, right-click and the keys you know from File Explorer.
 - **It stays private.** Your files, file names and searches never leave your PC.
 
 > [!TIP]
-> **New in 0.13.0:** every folder keeps its own view, photos stand under **Today**, **Last 7 days** and **Last 30 days**, long folders scroll smoothly, and a newer download updates the Velocity you already have. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.13.0)
+> **New in 0.13.0:** every folder keeps its own view, photos stand under **Today**, **Last 7 days** and **Last 30 days**, long folders scroll smoothly, and a newer download updates the Velocity you already have. The first window fills the screen. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.13.0)
 
 ## Get started
 
@@ -51,7 +52,7 @@ A short tour with made-up files shows the rest. From then on, <kbd>Alt</kbd> + <
 > [!NOTE]
 > The app is not signed yet, so Windows may show a warning about an unknown publisher. You can compare the file with the SHA-256 on the [release page](https://github.com/Abhay-coding/Velocity/releases/latest).
 >
-> **Updating?** Quit Velocity from the icon near the clock, then replace the old file with the new one in the same folder. Your settings stay.
+> **Updating?** Open the new download and choose **Update**. Velocity replaces the old file and opens again, with your settings. If your version is 0.12.0 or older, also quit it from the icon near the clock.
 
 ## What you can do
 
@@ -84,6 +85,16 @@ Press <kbd>Ctrl</kbd> + <kbd>E</kbd> and type. The results take the place of the
 
 Read PDFs, flip through slides, check a spreadsheet, zoom into a photo or play a video, right beside the list. Press <kbd>Space</kbd> for a large floating view. You don't need Microsoft Office for it. [About previews](docs/usage.md#previews)
 
+### Give every folder its own look
+
+[![A folder of photos in large pictures, divided by the headings Today and Last 7 days](docs/screenshots/thumbnails.webp)](docs/screenshots/thumbnails.webp)
+
+| Downloads as a detailed list | A project as icons |
+| --- | --- |
+| [![The Downloads folder in the Details view with date, type and size](docs/screenshots/view-details.webp)](docs/screenshots/view-details.webp) | [![A project folder shown as icons](docs/screenshots/view-icons.webp)](docs/screenshots/view-icons.webp) |
+
+Choose a view once and Velocity remembers it for that folder only. Sort by date and the files stand under **Today**, **Last 7 days** and **Last 30 days** in every view. A date bar jumps from month to month, and long folders scroll smoothly. [All views](docs/usage.md#browse-folders-in-the-workspace)
+
 ### Drag a tab, split the window
 
 [![Three folders in one window. A fourth tab is being dragged in, with buttons for the sides and a lime tint on the space it will get](docs/screenshots/split-panes.webp)](docs/screenshots/split-panes.webp)
@@ -109,8 +120,8 @@ Every new tab opens an overview of your pins, folders, drives and tags. Velocity
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/screenshots/thumbnails.webp"><img src="docs/screenshots/thumbnails.webp" alt="A folder of photos shown as large thumbnails"></a><br>
-      <strong>Every photo at a glance.</strong> Large thumbnails, icons, tiles or columns, and a date bar that jumps from month to month.
+      <a href="docs/screenshots/quick-look.webp"><img src="docs/screenshots/quick-look.webp" alt="Quick Look with a sunset photo, buttons to zoom and turn it, and Open"></a><br>
+      <strong>One key for a closer look.</strong> <kbd>Space</kbd> opens a file in a floating window. The arrow keys show the next one.
     </td>
     <td width="50%" valign="top">
       <a href="docs/screenshots/archive.webp"><img src="docs/screenshots/archive.webp" alt="The files inside a ZIP archive, listed like a normal folder"></a><br>
@@ -198,7 +209,8 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | --- | --- |
 | **Preview** | Photos, PDFs, Word, Excel and PowerPoint files, Markdown, code, archives, music and video |
 | **Quick Look** | <kbd>Space</kbd> opens a floating window, and the arrow keys move to the next file |
-| **Views** | Details, large thumbnails, icons in several sizes, tiles and columns, with a date bar for photos |
+| **Views** | Pictures and icons in three sizes, List, Details and Columns. Every folder remembers its own |
+| **By date** | Headings such as **Today** and **Last 7 days** in every view, and a date bar for photos |
 | **Folder icons** | Give a folder a color or a picture of its own |
 
 </details>
@@ -240,6 +252,8 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
 | **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
 | **Start menu and desktop icon** | Opens Velocity again after you quit it. It adds itself to the Start menu once, and the desktop icon is off until you turn it on |
+| **Updates** | Open a newer download and choose **Update**. Your settings and tabs stay |
+| **Tour** | Six short pages with examples to try, at the first start or later from Settings |
 | **Languages** | English, Spanish and French. Some messages stay in their original language |
 | **Start with Windows** | Waits near the clock, so the first search is ready. Off until you turn it on |
 
@@ -294,6 +308,14 @@ No file names, no contents and no searches. Search, previews, text recognition a
 <br>
 
 It runs beside it, and if you say yes, folders and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity. One switch in Settings puts File Explorer back. Files you copy in one can be pasted in the other, and you can drag between them.
+
+</details>
+
+<details>
+<summary><strong>How do I update it?</strong></summary>
+<br>
+
+Download the new version, open it and choose **Update**. It replaces the old file and keeps your settings, tabs and icons. Velocity never downloads an update by itself. [More about updating](docs/download.md#updating)
 
 </details>
 
