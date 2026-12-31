@@ -328,6 +328,10 @@ mod tests {
 
     #[test]
     fn a_folder_looks_on_home_as_it_does_in_the_sidebar() {
+        // Other tests move the saved folder colors to folders of their own.
+        if crate::workspace::explorer_habits::in_own_process("workspace::home::tests::a_folder_looks_on_home_as_it_does_in_the_sidebar") {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let (folder, icon) = (root.path().join("Trips"), root.path().join("sample.png"));
         std::fs::create_dir(&folder).unwrap();

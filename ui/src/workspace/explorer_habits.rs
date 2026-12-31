@@ -1585,12 +1585,17 @@ impl Platform for Apart {
 
 /// Slint gives the event loop to one test of a process, so each of these gets a process of its own.
 fn alone(test: &str) -> bool {
+    in_own_process(&format!("workspace::explorer_habits::{test}"))
+}
+
+/// Runs the test with this full name again in a process of its own, away from the settings that other tests change.
+/// True once it passed there, false in that process.
+pub(super) fn in_own_process(name: &str) -> bool {
     const ALONE: &str = "VELOCITY_TEST_ALONE";
     if std::env::var_os(ALONE).is_some() {
         return false;
     }
-    let name = format!("workspace::explorer_habits::{test}");
-    let run = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env(ALONE, "1").output().unwrap();
+    let run = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).env(ALONE, "1").output().unwrap();
     let told = String::from_utf8_lossy(&run.stdout);
     assert!(run.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&run.stderr));
     true
