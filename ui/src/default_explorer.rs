@@ -349,10 +349,14 @@ pub(crate) fn wire(ui: &SearchBar) {
     });
 }
 
-/// The tour and the question come once, on a start that shows the window.
-pub(crate) fn welcome(ui: &SearchBar) {
+pub(crate) fn first_start() -> First {
     let can_ask = Door::here().is_ok_and(|door| door.state() != State::On);
-    match tour::first_start(options::toured(), options::welcomed(), can_ask) {
+    tour::first_start(options::toured(), options::welcomed(), can_ask)
+}
+
+/// The tour and the question come once, on a start that shows the window.
+pub(crate) fn welcome(ui: &SearchBar, first: First) {
+    match first {
         First::Tour { asks } => tour::show(ui, asks),
         First::Question => ui.global::<WelcomeDesk>().set_open(true),
         First::Nothing => {}

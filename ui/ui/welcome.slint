@@ -133,7 +133,8 @@ export component WelcomeSheet inherits Rectangle {
     TouchArea { scroll-event => { return accept; } }
     keys := FocusScope {
         key-pressed(event) => {
-            if event.text == Key.Escape { if WelcomeDesk.held { WelcomeDesk.held = false; } else { leave(); } }
+            // An Esc that is still held from the tour is no answer.
+            if event.text == Key.Escape && !event.repeat { if WelcomeDesk.held { WelcomeDesk.held = false; } else { leave(); } }
             if event.text == Key.DownArrow { scroll.content-y = max(min(0px, scroll.height - scroll.content-height), scroll.content-y - 40px); }
             if event.text == Key.UpArrow { scroll.content-y = min(0px, scroll.content-y + 40px); }
             return accept;

@@ -60,8 +60,7 @@ export global TourDesk {
 
     callback turn-to(int);
     callback done();
-    // True for Esc, which leaves everything. False for Skip and Done.
-    callback leave(bool);
+    callback leave();
     // Home has a line about the tour. True opens it, false closes the line.
     in property <bool> offered;
     callback offer(bool);

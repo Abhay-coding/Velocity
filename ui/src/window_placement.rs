@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     },
     UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetWindowRect, SetWindowPos, SWP_NOACTIVATE,
+        GetCursorPos, GetForegroundWindow, GetWindowRect, IsZoomed, SetWindowPos, SWP_NOACTIVATE,
         SWP_NOZORDER,
     },
 };
@@ -59,6 +59,10 @@ pub fn position(window: &slint::Window, foreground: usize, preference: SearchPla
     } else {
         previous
     };
+    // A maximized window reaches a little past its screen on purpose.
+    if monitor == previous && unsafe { IsZoomed(hwnd) } != 0 {
+        return;
+    }
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()

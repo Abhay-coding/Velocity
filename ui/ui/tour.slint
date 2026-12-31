@@ -99,7 +99,7 @@ export component TourSheet inherits Rectangle {
     changed opening => { if !opening && page > 1 { next.focus-button(); } }
     init => { if opening { keys.focus(); } else if page > 1 { next.focus-button(); } }
 
-    function leave(all: bool) { TourDesk.leave(all); closed(); }
+    function leave() { TourDesk.leave(); closed(); }
 
     background: Theme.scrim;
     TouchArea { scroll-event => { return accept; } clicked => { if TourDesk.opening { TourDesk.opening = false; } } }
@@ -110,7 +110,7 @@ export component TourSheet inherits Rectangle {
         key-pressed(event) => {
             if TourDesk.opening { TourDesk.opening = false; return accept; }
             if event.text == Key.Escape {
-                if TourDesk.held != "" { TourDesk.held = ""; } else { leave(true); }
+                if TourDesk.held != "" { TourDesk.held = ""; } else { leave(); }
                 return accept;
             }
             if TourDesk.page == 4 && TourDesk.undoes(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift) { TourDesk.undo(); return accept; }
@@ -138,7 +138,7 @@ export component TourSheet inherits Rectangle {
 
             skip := Button {
                 x: parent.width - self.width - 14px; y: (card.head - self.height) / 2 + 3px; width: self.min-width; height: self.min-height;
-                text: "Skip"; tip: ""; quiet: true; compact: true; clicked => { leave(false); }
+                text: "Skip"; tip: ""; quiet: true; compact: true; clicked => { leave(); }
             }
             VelocityMark { x: card.wide ? 24px : 14px; y: (card.head - self.height) / 2 + 3px; width: 22px; height: 22px; }
             HorizontalLayout {
@@ -218,7 +218,7 @@ export component TourSheet inherits Rectangle {
                 x: card.wide ? 28px : 16px; y: parent.height - self.height - (card.wide ? 22px : 10px);
                 width: max(92px * card.scale, self.min-width); height: card.foot;
                 text: page == 5 ? "Done" : "Next"; tip: ""; primary: true;
-                clicked => { if TourDesk.page == 5 { leave(false); } else { TourDesk.turn-to(TourDesk.page + 1); } }
+                clicked => { if TourDesk.page == 5 { leave(); } else { TourDesk.turn-to(TourDesk.page + 1); } }
             }
         }
         after := FocusScope { width: 0px; height: 0px; changed has-focus => { if self.has-focus { skip.focus-button(); } } }

@@ -697,6 +697,17 @@ fn the_first_start_decides_once() {
 }
 
 #[test]
+fn only_the_very_first_window_fills_the_screen() {
+    for (first, fills) in [(First::Tour { asks: true }, true), (First::Tour { asks: false }, true), (First::Question, false), (First::Nothing, false)] {
+        alone(move || {
+            let room = Room::calm(1180, 760);
+            make_room(&room.ui, &first);
+            assert_eq!(room.ui.window().is_maximized(), fills, "{first:?}");
+        });
+    }
+}
+
+#[test]
 fn leaving_the_tour_leads_to_the_right_place() {
     // On the first page Enter is Next, so Skip is pressed with the pointer. On the last page Enter is Done.
     for (way, asks) in [("skip", true), ("done", true), ("escape", true), ("skip", false), ("done", false), ("escape", false)] {
@@ -721,9 +732,12 @@ fn leaving_the_tour_leads_to_the_right_place() {
             _ => room.press(&[], Key::Escape),
         }
         assert!(!room.desk().get_open(), "{way} {asks}");
-        assert_eq!(question.get_open(), asks && way != "escape", "{way} {asks}");
-        assert_eq!(options::welcomed(), asks && way == "escape", "{way} {asks}");
+        assert_eq!(question.get_open(), asks, "{way} {asks}");
+        assert!(!options::welcomed(), "{way} {asks}: leaving the tour is no answer");
         if question.get_open() {
+            room.window.dispatch_event(WindowEvent::KeyPressRepeated { text: Key::Escape.into() });
+            room.turn();
+            assert!(question.get_open(), "An Escape that is still held is no answer");
             room.press(&[], "x");
             assert_eq!(room.ui.get_query_text(), "", "The question has the keyboard");
             room.press(&[], Key::Escape);
@@ -819,7 +833,7 @@ fn after_the_tour_the_card_folds_down() {
     room.press(&[], Key::RightArrow);
     room.rest(Duration::from_millis(700));
     let tour = covered();
-    room.desk().invoke_leave(false);
+    room.desk().invoke_leave();
     room.draw();
     let first = covered();
     room.rest(Duration::from_millis(900));

@@ -50,13 +50,13 @@ These choices are stored in `appearance.toml` beside the executable. Starting Ve
 
 ## Take the tour
 
-The first time Velocity starts without a folder or an archive to open, a short tour shows what it can do: finding files, looking into them, cleaning up, archives, two folders side by side, and more. Each of its six pages has an example to try. The files in it are only examples, so nothing on your PC changes. **Skip** or <kbd>Esc</kbd> ends it at any time. The left and right arrow keys turn the pages, except while you type on the first one.
+The first time Velocity starts without a folder or an archive to open, its window fills the screen and a short tour shows what it can do: finding files, looking into them, cleaning up, archives, two folders side by side, and more. Each of its six pages has an example to try. The files in it are only examples, so nothing on your PC changes. **Skip** or <kbd>Esc</kbd> ends it at any time. The left and right arrow keys turn the pages, except while you type on the first one.
 
 Open it again with **Settings → Windows → Tour**, or press <kbd>Ctrl</kbd> + <kbd>K</kbd> and choose **Show the tour**. If you used Velocity before the tour existed, Home shows **See what Velocity can do** beside its heading until you open the tour or hide it. A very small window leaves it out.
 
 ## Make Velocity your file explorer
 
-After the tour on the first start, Velocity asks whether folders should open here. **Yes, use Velocity** opens folders and drives from the desktop and from other apps in Velocity, and <kbd>Windows</kbd> + <kbd>E</kbd> too. **Not now** changes nothing, and the question does not come back. Leaving the tour of the first start with <kbd>Esc</kbd> counts as **Not now**. Dragging the folder in the picture is only a preview.
+After the tour on the first start, Velocity asks whether folders should open here. **Yes, use Velocity** opens folders and drives from the desktop and from other apps in Velocity, and <kbd>Windows</kbd> + <kbd>E</kbd> too. **Not now** changes nothing, and the question does not come back. It also comes when you skip the tour. Dragging the folder in the picture is only a preview.
 
 Change it at any time with **Settings → Windows → Open folders in Velocity**. Turning it off puts back what was there before. It applies to your Windows account only, and File Explorer stays on the PC. A folder that is already open in a tab comes to the front instead of opening twice. The windows for choosing or saving a file inside other apps stay those of Windows.
 

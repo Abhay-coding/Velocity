@@ -1833,6 +1833,11 @@ fn main() -> VelocityResult<()> {
         _ => None,
     };
     let background = matches!(startup, integration::Startup::Background);
+    let first = (!temporary && !background && !opened_folder && opened_archive.is_none() && asked.is_none())
+        .then(default_explorer::first_start);
+    if let Some(first) = &first {
+        tour::make_room(&ui, first);
+    }
     if !background {
         ui.show()?;
         ui.global::<FileDesk>().invoke_window_shown();
@@ -1854,8 +1859,8 @@ fn main() -> VelocityResult<()> {
     if !background {
         window_placement::position(ui.window(), window_placement::foreground_window(), SearchPlacement::LastPosition);
     }
-    if !temporary && !background && !opened_folder && opened_archive.is_none() && asked.is_none() {
-        default_explorer::welcome(&ui);
+    if let Some(first) = first {
+        default_explorer::welcome(&ui, first);
     }
     if let Some(archive) = opened_archive {
         archives::open(archive, None);

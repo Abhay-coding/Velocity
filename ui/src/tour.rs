@@ -188,21 +188,16 @@ fn weigh(desk: &TourDesk) {
 pub(crate) fn wire(ui: &SearchBar) {
     let desk = ui.global::<TourDesk>();
     let weak = ui.as_weak();
-    desk.on_leave(move |all| {
+    desk.on_leave(move || {
         let Some(ui) = weak.upgrade() else { return };
         let desk = ui.global::<TourDesk>();
         desk.set_open(false);
         if !desk.get_asks() {
             return;
         }
-        if all {
-            // Escape is a "Not now" for the question too.
-            options::set_welcomed();
-        } else {
-            let question = ui.global::<WelcomeDesk>();
-            question.set_from_tour(true);
-            question.set_open(true);
-        }
+        let question = ui.global::<WelcomeDesk>();
+        question.set_from_tour(true);
+        question.set_open(true);
     });
     let weak = ui.as_weak();
     desk.on_offer(move |yes| {
@@ -333,6 +328,13 @@ pub(crate) fn first_start(toured: bool, welcomed: bool, can_ask: bool) -> First 
         // Velocity was closed in the middle of the tour.
         (true, false, true) => First::Question,
         (true, false, false) => First::Nothing,
+    }
+}
+
+/// The very first window fills the screen. Call before it is shown.
+pub(crate) fn make_room(ui: &SearchBar, first: &First) {
+    if matches!(first, First::Tour { .. }) {
+        ui.window().set_maximized(true);
     }
 }
 
