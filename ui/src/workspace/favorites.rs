@@ -136,16 +136,19 @@ impl Browser {
     }
 
     pub(super) fn change_folder_icon(&self, ui: &WorkspaceWindow, path: PathBuf, reset: bool) {
-        let icon = if reset { None } else {
-            match crate::folder_setup::choose_existing_file(ui.window(), windows::core::w!("Choose a folder icon image")) {
-                Ok(Some(path)) => Some(path),
-                Ok(None) => return,
-                Err(error) => {
-                    ui.set_action_notice(error.to_string().into());
-                    return;
-                }
-            }
-        };
+        if reset {
+            self.save_folder_icon(ui, path, None);
+        } else {
+            let browser = self.clone();
+            crate::folder_setup::pick(ui, "Choose a folder icon image", false, move |ui, result| match result {
+                Ok(Some(icon)) => browser.save_folder_icon(ui, path, Some(icon)),
+                Ok(None) => {}
+                Err(error) => ui.set_action_notice(error.into()),
+            });
+        }
+    }
+
+    fn save_folder_icon(&self, ui: &WorkspaceWindow, path: PathBuf, icon: Option<PathBuf>) {
         let (weak, browser) = (ui.as_weak(), self.clone());
         let task = self.services.runtime.spawn_blocking(move || super::decorations::set_icon(&path, icon));
         let _ = slint::spawn_local(async move {

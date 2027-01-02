@@ -21,6 +21,7 @@ export global SettingsDesk {
     in property <bool> hover-folder-peeks: true;
     in property <bool> cascade-folders: true;
     in property <bool> recycle-shot;
+    in property <bool> choose-files;
     in property <int> language;
     in property <[int]> sidebar-sections: [0, 1, 2, 3, 4];
     callback choose-language(int);
@@ -436,9 +437,15 @@ export component SettingsSheet inherits Sheet {
                         SwitchRow {
                             icon: FileIcon.path("open"); title: "Open folders in Velocity"; alert: false;
                             note: SettingsDesk.folders ? (!SettingsDesk.folder-key ? "Folders and drives open here. Windows+E could not be taken over and may still open File Explorer" :
-                                !SettingsDesk.starts ? "Folders and drives open here. Windows+E does too while Velocity runs, so let it start with Windows" : "Folders, drives and Windows+E open here instead of in File Explorer") :
+                                !SettingsDesk.starts ? "Folders and drives open here. Windows+E does too while Velocity runs, so let it start with Windows" : "Folders, drives and Windows+E open here. Velocity also uses its own file picker") :
                                 SettingsDesk.folders-broken ? "Windows kept only a part of this. Turn it on to repair it" : SettingsDesk.folders-elsewhere != "" ? "Now used: " + SettingsDesk.folders-elsewhere : "Makes Velocity your default file explorer and starts it with Windows, for Windows+E. Turn it off to go back";
                             on: SettingsDesk.folders; turn(on) => { SettingsDesk.open-folders-here(on); }
+                        }
+                        SwitchRow {
+                            icon: FileIcon.path("select"); title: "Choose files in Velocity";
+                            note: !SettingsDesk.choose-files ? "When another app asks for a file, Velocity opens instead of the Windows dialog" :
+                                SettingsDesk.starts ? "Add file, Upload and Save As in other apps open Velocity" : "Works while Velocity runs, so let it start with Windows";
+                            on: SettingsDesk.choose-files; turn(on) => { SettingsDesk.turn("choose-files", on); }
                         }
                         SwitchRow {
                             icon: "M 8 1.5 V 8 M 4.2 3.8 A 6 6 0 1 0 11.8 3.8"; title: "Start with Windows"; note: "Velocity waits near the clock, so the first search is instant";

@@ -476,19 +476,23 @@ impl Browser {
         }
         // Chosen files go straight into the chosen folder.
         let shape = if here.chosen.is_empty() { Shape::Smart } else { Shape::Here };
-        match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to extract")) {
-            Ok(Some(folder)) => self.enqueue(ui, here.request(Kind::Extract(shape), Some(folder))),
+        let (browser, here) = (self.clone(), here.clone());
+        crate::folder_setup::pick(ui, "Choose where to extract", true, move |ui, result| match result {
+            Ok(Some(folder)) => browser.enqueue(ui, here.request(Kind::Extract(shape), Some(folder))),
             Ok(None) => {}
-            Err(error) => ui.set_action_notice(error.to_string().into()),
-        }
+            Err(error) => ui.set_action_notice(error.into()),
+        });
     }
 
     fn choose_to_add(&self, ui: &WorkspaceWindow) {
-        match crate::folder_setup::choose_existing_file(ui.window(), windows::core::w!("Choose a file to add")) {
-            Ok(Some(path)) => self.add_to_archive(ui, vec![path], None),
+        let Some(here) = self.archive_here() else { return };
+        let folder = here.folder();
+        let browser = self.clone();
+        crate::folder_setup::pick(ui, "Choose a file to add", false, move |ui, result| match result {
+            Ok(Some(path)) => browser.add_into(ui, here, folder, vec![path], None),
             Ok(None) => {}
-            Err(error) => ui.set_action_notice(error.to_string().into()),
-        }
+            Err(error) => ui.set_action_notice(error.into()),
+        });
     }
 
     /// Puts files from this PC into the open folder of the archive.

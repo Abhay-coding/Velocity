@@ -160,14 +160,18 @@ impl Desk {
         let desk = Rc::downgrade(self);
         dialog.on_choose_place(move || {
             let Some(desk) = desk.upgrade() else { return };
-            match crate::folder_setup::choose_titled(desk.ui.window(), windows::core::w!("Choose where to save the archive")) {
-                Ok(Some(folder)) => {
-                    desk.ui.global::<PackDialog>().set_place(folder.display().to_string().into());
-                    desk.packing.borrow_mut().1 = folder;
+            let pending = Rc::downgrade(&desk);
+            crate::folder_setup::pick(&desk.ui, "Choose where to save the archive", true, move |ui, result| {
+                let Some(desk) = pending.upgrade() else { return };
+                match result {
+                    Ok(Some(folder)) => {
+                        ui.global::<PackDialog>().set_place(folder.display().to_string().into());
+                        desk.packing.borrow_mut().1 = folder;
+                    }
+                    Ok(None) => {}
+                    Err(error) => ui.global::<PackDialog>().set_problem(error.into()),
                 }
-                Ok(None) => {}
-                Err(error) => desk.ui.global::<PackDialog>().set_problem(error.to_string().into()),
-            }
+            });
         });
         let desk = Rc::downgrade(self);
         dialog.on_create(move || {

@@ -234,10 +234,8 @@ pub(super) fn wire(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
                 }
             }
             1 => {
-                match crate::folder_setup::choose_titled(
-                    ui.window(),
-                    windows::core::w!("Choose a storage folder"),
-                ) {
+                let state = state.clone();
+                crate::folder_setup::pick(&ui, "Choose a storage folder", true, move |ui, result| match result {
                     Ok(Some(scope)) => {
                         set_scope(&ui, &mut state.borrow_mut().storage, Some(scope));
                         if ui.get_tab() == 1 {
@@ -245,8 +243,8 @@ pub(super) fn wire(ui: &CleanupWindow, desk: &Rc<RefCell<Desk>>) {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => ui.set_storage_note(error.to_string().into()),
-                }
+                    Err(error) => ui.set_storage_note(error.into()),
+                });
             }
             2 => scan(&ui, &state),
             3 => state.borrow().storage.stop(),

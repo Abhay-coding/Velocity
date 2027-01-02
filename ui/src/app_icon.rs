@@ -155,6 +155,15 @@ pub(crate) fn leads() -> Vec<PathBuf> {
 
 /// By the name that is written into the program.
 pub(crate) fn is_velocity(exe: &Path) -> bool {
+    told(exe, "ProductName").is_some_and(|name| name == "Velocity Search")
+}
+
+/// What a program calls itself, such as "Google Chrome".
+pub(crate) fn described(exe: &Path) -> Option<String> {
+    told(exe, "FileDescription").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+fn told(exe: &Path, what: &str) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     let name: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
@@ -162,13 +171,23 @@ pub(crate) fn is_velocity(exe: &Path) -> bool {
         let size = GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut());
         let mut data = vec![0u32; (size as usize).div_ceil(4)];
         if size == 0 || GetFileVersionInfoW(name.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
-            return false;
+            return None;
         }
-        let (mut text, mut length) = (std::ptr::null_mut(), 0);
-        // The length counts letters, with the zero at the end.
-        VerQueryValueW(data.as_ptr().cast(), windows_sys::core::w!(r"\StringFileInfo\040904b0\ProductName"), &mut text, &mut length) != 0
-            && !text.is_null()
-            && String::from_utf16_lossy(std::slice::from_raw_parts(text.cast(), length as usize)).trim_end_matches('\0') == "Velocity Search"
+        let ask = |place: &str| {
+            let place: Vec<u16> = place.encode_utf16().chain([0]).collect();
+            let (mut found, mut length) = (std::ptr::null_mut(), 0);
+            (VerQueryValueW(data.as_ptr().cast(), place.as_ptr(), &mut found, &mut length) != 0 && !found.is_null()).then_some((found, length as usize))
+        };
+        let read = |language: &str| {
+            // The length counts letters, with the zero at the end.
+            let (text, length) = ask(&format!(r"\StringFileInfo\{language}\{what}"))?;
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(text.cast(), length)).trim_end_matches('\0').to_owned())
+        };
+        read("040904b0").or_else(|| {
+            let (first, _) = ask(r"\VarFileInfo\Translation").filter(|(_, bytes)| *bytes >= 4)?;
+            let [language, letters] = first.cast::<[u16; 2]>().read_unaligned();
+            read(&format!("{language:04x}{letters:04x}"))
+        })
     }
 }
 

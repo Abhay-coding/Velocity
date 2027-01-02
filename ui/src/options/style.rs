@@ -299,14 +299,20 @@ pub(super) fn wire(ui: &SearchBar) {
             next.fill = sheet.get_style_fill();
         }
         if action == 3 {
-            match crate::folder_setup::choose_existing_file(
-                ui.window(),
-                windows::core::w!("Choose a background picture"),
-            ) {
-                Ok(Some(path)) => next.wallpaper = Some(path),
-                Ok(None) => return,
-                Err(error) => return sheet.set_style_status(error.to_string().into()),
-            }
+            crate::folder_setup::pick(&ui, "Choose a background picture", false, move |ui, result| {
+                let Some(desk) = super::desk() else { return };
+                let sheet = ui.global::<SettingsDesk>();
+                match result {
+                    Ok(Some(path)) => next.wallpaper = Some(path),
+                    Ok(None) => return,
+                    Err(error) => return sheet.set_style_status(error.into()),
+                }
+                sheet.set_style_status("".into());
+                desk.style.draft.replace(Some(next));
+                desk.paint(None);
+                desk.load_wallpaper();
+            });
+            return;
         } else if action == 4 {
             next.wallpaper = None;
         }

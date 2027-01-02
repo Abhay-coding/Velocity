@@ -9,6 +9,8 @@ use crate::{folder_key::Catcher, explorer_menu::registry::{self, Key}, options, 
 
 /// Followed by the folder. Without one, This PC opens.
 pub(crate) const BROWSE: &str = "--browse";
+pub(crate) const REVEAL: &str = "--reveal";
+const FILE_VERB: &str = "Velocity.Reveal";
 /// The entry in the menus of Windows, and the place where Velocity remembers what was there.
 const VERB: &str = "Velocity.Folders";
 const PLACES: [&str; 2] = ["Directory", "Drive"];
@@ -89,6 +91,14 @@ impl Door {
         Ok(())
     }
 
+    fn install_reveal(&self, exe: &str) -> Result<()> {
+        let entry = self.classes.at("*").at("shell").at(FILE_VERB);
+        entry.set("", "Show in folder with Velocity")?;
+        entry.set("Icon", &format!("\"{exe}\",0"))?;
+        entry.set("MultiSelectModel", "Single")?;
+        entry.at("command").set("", &format!("\"{exe}\" {REVEAL} \"%1\""))
+    }
+
     fn write(&self) -> Result<()> {
         let exe = self.exe.to_str().context("Windows cannot start Velocity from this folder name")?;
         let home = self.home();
@@ -118,7 +128,8 @@ impl Door {
         }
         // Empty, or Windows would still ask File Explorer.
         window.set(DELEGATE, "")?;
-        window.set("", &window_command(exe))
+        window.set("", &window_command(exe))?;
+        self.install_reveal(exe)
     }
 
     /// Puts back what was there. A program that took over since then keeps its place.
@@ -157,6 +168,11 @@ impl Door {
         for key in [window, class.at(r"shell\opennewwindow"), class.at("shell"), class, self.classes.at("CLSID")] {
             key.delete_empty();
         }
+        let files = self.classes.at("*");
+        let shell = files.at("shell");
+        shell.at(FILE_VERB).delete()?;
+        shell.delete_empty();
+        files.delete_empty();
         home.delete()?;
         registry::announce();
         Ok(())
@@ -166,8 +182,16 @@ impl Door {
     /// hands over too, or an update in another folder would leave Windows with the old one.
     fn repair(&self, newest: bool) -> Result<()> {
         let Some(owner) = self.owner() else { return Ok(()) };
-        if !owner.is_file() || (newest && self.velocity() && (outdated(&owner, &self.exe) || (same(&owner, &self.exe) && !self.whole()))) {
+        if !self.velocity() {
+            return Ok(());
+        }
+        if !owner.is_file() || (newest && (outdated(&owner, &self.exe) || (same(&owner, &self.exe) && !self.whole()))) {
             return self.enable();
+        }
+        // Upgrade an already opted-in portable copy without rewriting the saved defaults.
+        if newest && self.state() == State::On && self.classes.at("*").at("shell").at(FILE_VERB).at("command").text("").is_none() {
+            self.install_reveal(self.exe.to_str().context("Invalid executable path")?)?;
+            registry::announce();
         }
         Ok(())
     }
@@ -214,7 +238,21 @@ pub(crate) fn browser() -> Option<PathBuf> {
     if cfg!(feature = "desktop-acceptance") {
         return None;
     }
-    Door::here().ok().filter(Door::velocity).map(|door| door.exe)
+    Door::here().ok().filter(|door| door.state() == State::On).map(|door| door.exe)
+}
+
+/// Follow the same opt-in state displayed in Settings for Velocity-owned prompts.
+pub(crate) fn picker_enabled() -> bool {
+    browser().is_some()
+}
+
+/// Read the registered copy's setting from a separate acceptance process.
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) fn registered_picker() -> bool {
+    let Ok(mut door) = Door::here() else { return false };
+    let Some(owner) = door.owner().filter(|path| path.is_file()) else { return false };
+    door.exe = owner;
+    door.state() == State::On
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -224,6 +262,11 @@ fn same(a: &Path, b: &Path) -> bool {
 /// Windows writes the root of a drive as "C:\", where the last quote belongs to the name.
 pub(crate) fn asked_folder(argument: &std::ffi::OsStr) -> PathBuf {
     let text = argument.to_string_lossy();
+    // A file manager may pass Z: for a mapped root. Never resolve it against
+    // the process's last working directory on that drive.
+    if matches!(text.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic()) {
+        return PathBuf::from(format!(r"{text}\"));
+    }
     match text.strip_suffix('"') {
         Some(drive) => PathBuf::from(format!(r"{}\", drive.trim_end_matches('\\'))),
         None => PathBuf::from(argument),
@@ -272,6 +315,7 @@ pub(crate) fn answer_key(open: impl Fn() + 'static) {
 }
 
 pub(crate) fn stop() {
+    crate::file_requests::listen(false);
     ANSWER.take();
 }
 
@@ -405,6 +449,28 @@ mod tests {
         door.disable().unwrap();
         assert_eq!(room.0.dump(), before);
         door.disable().unwrap();
+        assert_eq!(room.0.dump(), before);
+    }
+
+    #[test]
+    fn reveal_menu_follows_opt_in_and_upgrades_without_changing_file_defaults() {
+        let room = Room::new("reveal");
+        let door = room.door("Velocity portable.exe");
+        let files = door.classes.at("*").at("shell");
+        files.set("", "open").unwrap();
+        let before = room.0.dump();
+        let verb = files.at(FILE_VERB);
+        door.repair(true).unwrap();
+        assert_eq!(room.0.dump(), before);
+        door.enable().unwrap();
+        let enabled = room.0.dump();
+        assert_eq!(files.text("").unwrap(), "open");
+        assert_eq!(verb.at("command").text("").unwrap(), format!("\"{}\" --reveal \"%1\"", door.exe.display()));
+        verb.delete().unwrap();
+        door.repair(true).unwrap();
+        assert_eq!(room.0.dump(), enabled);
+        door.disable().unwrap();
+        door.repair(true).unwrap();
         assert_eq!(room.0.dump(), before);
     }
 

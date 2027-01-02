@@ -9,6 +9,7 @@ import { FileCommand, FileIcon } from "file-menu.slint";
 import { ArchiveBar, ArchiveLock, ArchiveView, BinBar, DragStack, DropHint, DropSpot, FileDesk, FolderPeek, PhoneBar, PhoneView, Question, TransferPanel, TransferStrip } from "files.slint";
 import { CascadePopup } from "cascade.slint";
 import { Drawer } from "drawer.slint";
+import { PickDesk, RequestBar } from "file-request.slint";
 import { PackDialog } from "pack.slint";
 import { Dots, PlaceDesk } from "tags.slint";
 import { BarDesk } from "toolbar.slint";
@@ -1460,6 +1461,7 @@ export component WorkspaceShell inherits Rectangle {
             }
             if event.modifiers.control && event.text == Key.Tab { cycle-tab(event.modifiers.shift); return accept; }
             if event.text == Key.Escape && confirm-recycle { confirm-recycle = false; focus-list(); return accept; }
+            if event.text == Key.Escape && PickDesk.active && !transfer-panel && !editing-address { PickDesk.cancel(); return accept; }
             if event.text == Key.Escape && !detached && !transfer-panel && !editing-address { return-to-search(); return accept; }
             return reject;
         }
@@ -1952,6 +1954,7 @@ export component WorkspaceShell inherits Rectangle {
                 can-add: self.destination && current.selected >= 0;
                 leave => { focus-list(); }
             }
+            if PickDesk.active: RequestBar { chosen: PickDesk.chosen; open => { PickDesk.accept(); } }
             HorizontalLayout {
                 spacing: 4px;
                 Rectangle { width: 4px; }

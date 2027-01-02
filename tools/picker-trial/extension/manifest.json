@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Velocity workspace trial",
+  "version": "0.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtQDTMJ+Eb2drUkeYAINFJx2L0CJgc3r1RgC5AJb1WHhV+6AlB51HZbOHHViIQdVfgycnbZOYlLJdYFqH39cGZ98LiZTKwV4TLuITgyCTQ1IV5urhMjlIXdQFCYdco8TgTCCxOzDyIj+szOLqIc4T7BOCzto7dgaD8uKZTKU8AEuZ6vmpum8h0Efo2e8KH+UX+y9E7PthQDl9l7s1L0+yNKWpwIThTw9NsIHlZV81jUxzM98SUBwjF6c/NEdzWev6dab21oRkR5zzeHIvG2rNqXGxumF3LZ68+FuIBz4ScS5AC55AKJWFsfu08Vlte2Nx0cETumE0MUGc3hHByErdXwIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "optional_host_permissions": ["https://*/*"],
+  "action": {"default_title": "Allow Velocity trial on this site"},
+  "background": {"service_worker": "worker.js"}
+}

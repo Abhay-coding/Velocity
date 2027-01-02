@@ -595,19 +595,23 @@ pub(crate) fn wire(ui: &SearchBar, index: Option<Arc<ContentIndex>>) {
         // The folder window must not open inside this click.
         slint::Timer::single_shot(Duration::ZERO, move || {
             let Some(ui) = weak.upgrade() else { return };
-            let mut next = index.settings();
-            match command {
-                0 => match folder_setup::choose_titled(ui.window(), windows::core::w!("Choose a folder to look inside")) {
+            if command == 0 {
+                folder_setup::pick(&ui, "Choose a folder to look inside", true, move |ui, result| match result {
                     Ok(Some(folder)) => {
+                        let mut next = index.settings();
                         next.folders.push(folder);
                         next.enabled = true;
+                        ui.set_filter_error(index.change(next).err().unwrap_or_default().into());
+                        show(ui, &index);
+                        ui.invoke_refresh_search();
                     }
-                    Ok(None) => return,
-                    Err(error) => {
-                        ui.set_filter_error(format!("Could not open the folder picker: {error}").into());
-                        return;
-                    }
-                },
+                    Ok(None) => {}
+                    Err(error) => ui.set_filter_error(format!("Could not open the folder picker: {error}").into()),
+                });
+                return;
+            }
+            let mut next = index.settings();
+            match command {
                 1 if (row as usize) < next.folders.len() => {
                     next.folders.remove(row as usize);
                     next.enabled = !next.folders.is_empty();

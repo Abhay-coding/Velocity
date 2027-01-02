@@ -17,6 +17,7 @@ pub(super) async fn verify(
     let path = source.join("résumé-evidence.txt");
     fs::write(&path, b"Workspace transfer evidence")?;
     on_ui(search, |ui| ui.invoke_show_browsing_workspace()).await?;
+    verify_picker(workspace, &source, &path).await?;
     let address = source.to_string_lossy().into_owned();
     on_ui(workspace, move |ui| {
         if !ui.get_split() {
@@ -92,6 +93,54 @@ pub(super) async fn verify(
     println!("Workspace copied a Unicode filename to the other pane, then undid and redid it");
     verify_extract(workspace, &source, &dest).await?;
     verify_document(search, &root).await?;
+    Ok(())
+}
+
+async fn verify_picker(workspace: &Weak<WorkspaceWindow>, folder: &Path, file: &Path) -> VelocityResult<()> {
+    use slint::ComponentHandle;
+    let path = file.to_owned();
+    let (send, received) = tokio::sync::oneshot::channel();
+    on_ui(workspace, move |ui| {
+        crate::file_picker::open(ui.window(), "Choose a fixture file", false, Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+        crate::file_picker::fixture_go(&path);
+    }).await?;
+    let receive = async |received: tokio::sync::oneshot::Receiver<Result<Option<std::path::PathBuf>, String>>| {
+        tokio::time::timeout(std::time::Duration::from_secs(6), received).await
+            .map_err(|_| failure("The Velocity picker timed out"))?
+            .map_err(|_| failure("The Velocity picker closed without answering"))?
+            .map_err(|error| failure(&error))
+    };
+    if receive(received).await?.as_deref() != Some(file) {
+        return Err(failure("The Velocity picker returned a different file"));
+    }
+    let path = folder.to_owned();
+    let (send, received) = tokio::sync::oneshot::channel();
+    on_ui(workspace, move |ui| {
+        crate::file_picker::open(ui.window(), "Choose a fixture folder", true, Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+        crate::file_picker::fixture_go(&path);
+    }).await?;
+    let path = folder.to_owned();
+    super::command_palette::wait(workspace, "Velocity folder picker listing", move |_| {
+        crate::file_picker::fixture_choose_folder(&path)
+    }).await?;
+    if receive(received).await?.as_deref() != Some(folder) {
+        return Err(failure("The Velocity picker returned a different folder"));
+    }
+    let (send, received) = tokio::sync::oneshot::channel();
+    on_ui(workspace, move |ui| {
+        crate::file_picker::open(ui.window(), "Cancel the picker", false, Box::new(move |result| {
+            let _ = send.send(result);
+        }));
+        crate::file_picker::fixture_cancel();
+    }).await?;
+    if receive(received).await?.is_some() {
+        return Err(failure("Cancel unexpectedly selected an item"));
+    }
+    println!("Velocity picker returned the requested Unicode file and folder, and Cancel returned no selection");
     Ok(())
 }
 

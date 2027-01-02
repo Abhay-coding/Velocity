@@ -44,6 +44,8 @@ export { BatchDialog, CopyFinder, RenameRow, CopyRow } from "batch.slint";
 import { SettingsDesk, SettingsSheet } from "settings.slint";
 import { WelcomeDesk, WelcomeSheet } from "welcome.slint";
 export { SettingsDesk } from "settings.slint";
+import { PickDesk, RequestBar } from "file-request.slint";
+export { PickDesk }
 export { WelcomeDesk } from "welcome.slint";
 import { TourSheet } from "tour.slint";
 import { TourDesk } from "tour-parts.slint";
@@ -2649,7 +2651,10 @@ export component SearchBar inherits VelocityWindow {
                 if native-backend && folders-open: Button { text: index-paused ? "Resume all" : "Pause all"; quiet: true; enabled: !pause-command-pending; clicked => { pause-requested(); input.focus-input(); } }
                 if native-backend && folders-open: Button { text: index-needs-retry ? "Retry index" : "Reindex all"; quiet: true; enabled: !index-paused && !index-scanning && !index-command-pending; clicked => { retry-requested(); input.focus-input(); } }
             }
-
+            if PickDesk.active && !root.browsing: RequestBar {
+                chosen: has-selection ? 1 : 0;
+                open => { if PickDesk.kind == 0 { open-path(); } else { root.begin-browsing(); } }
+            }
         }
     }
 

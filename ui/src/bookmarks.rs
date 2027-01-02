@@ -464,49 +464,45 @@ fn wire(ui: &BookmarksWindow, state: Rc<RefCell<Store>>) {
                 result.map(|_| "Collection removed. Its links are in Inbox.")
             }
             9 => {
-                // Drop the mutable borrow before opening a native modal dialog.
                 drop(state);
-                let path = crate::folder_setup::choose_existing_file(
-                    ui.window(),
-                    windows::core::w!("Import Velocity bookmarks"),
-                );
-                let message = match path {
-                    Ok(Some(path)) => read_import(&path)
-                        .and_then(|library| {
-                            let mut count = 0;
-                            let mut store = shared.borrow_mut();
-                            store.change(|next| {
-                                count = next.merge(library)?;
-                                Ok(())
-                            })?;
-                            store.paint(&ui);
-                            Ok(format!("Imported {count} new bookmark(s)."))
-                        })
-                        .unwrap_or_else(|error| error),
-                    Ok(None) => return,
-                    Err(error) => error.to_string(),
-                };
-                ui.set_message(message.into());
+                let shared = shared.clone();
+                crate::folder_setup::pick(&ui, "Import Velocity bookmarks", false, move |ui, path| {
+                    let message = match path {
+                        Ok(Some(path)) => read_import(&path)
+                            .and_then(|library| {
+                                let mut count = 0;
+                                let mut store = shared.borrow_mut();
+                                store.change(|next| {
+                                    count = next.merge(library)?;
+                                    Ok(())
+                                })?;
+                                store.paint(&ui);
+                                Ok(format!("Imported {count} new bookmark(s)."))
+                            })
+                            .unwrap_or_else(|error| error),
+                        Ok(None) => return,
+                        Err(error) => error.to_string(),
+                    };
+                    ui.set_message(message.into());
+                });
                 return;
             }
             10 => {
                 let library = state.library.clone();
                 drop(state);
-                let path = crate::folder_setup::choose_titled(
-                    ui.window(),
-                    windows::core::w!("Export bookmarks to folder"),
-                );
-                let message = match path {
-                    Ok(Some(path)) => library
-                        .and_then(|library| export_library(&path, &library))
-                        .map_or_else(
-                            |error| error,
-                            |_| "Exported a Velocity bookmarks TOML file.".into(),
-                        ),
-                    Ok(None) => return,
-                    Err(error) => error.to_string(),
-                };
-                ui.set_message(message.into());
+                crate::folder_setup::pick(&ui, "Export bookmarks to folder", true, move |ui, path| {
+                    let message = match path {
+                        Ok(Some(path)) => library
+                            .and_then(|library| export_library(&path, &library))
+                            .map_or_else(
+                                |error| error,
+                                |_| "Exported a Velocity bookmarks TOML file.".into(),
+                            ),
+                        Ok(None) => return,
+                        Err(error) => error.to_string(),
+                    };
+                    ui.set_message(message.into());
+                });
                 return;
             }
             _ => return,

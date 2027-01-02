@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use velocity_core::{VelocityError, VelocityResult};
 use velocity_native::AutomaticScope;
 use windows::{
-    core::{w, HRESULT},
+    core::HRESULT,
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
         System::Com::{
@@ -212,26 +212,23 @@ pub fn save(path: &Path, settings: &impl Serialize) -> VelocityResult<()> {
     velocity_core::config::write_settings(path, &content)
 }
 
-pub fn choose(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {
-    choose_titled(window, w!("Choose a folder to search"))
-}
-
-pub fn choose_left_out(window: &slint::Window) -> windows::core::Result<Option<PathBuf>> {
-    choose_titled(window, w!("Choose a folder to leave out of the search"))
-}
-
-pub(crate) fn choose_titled(
-    window: &slint::Window,
-    title: windows::core::PCWSTR,
-) -> windows::core::Result<Option<PathBuf>> {
-    choose_item(window, title, true)
-}
-
-pub(crate) fn choose_existing_file(
-    window: &slint::Window,
-    title: windows::core::PCWSTR,
-) -> windows::core::Result<Option<PathBuf>> {
-    choose_item(window, title, false)
+/// Use the account's folder-opener preference for prompts owned by this process.
+pub(crate) fn pick<W: slint::ComponentHandle + 'static>(
+    owner: &W,
+    title: &str,
+    folder: bool,
+    done: impl FnOnce(&W, Result<Option<PathBuf>, String>) + 'static,
+) {
+    if crate::default_explorer::picker_enabled() {
+        let weak = owner.as_weak();
+        crate::file_picker::open(owner.window(), title, folder, Box::new(move |result| {
+            if let Some(owner) = weak.upgrade() { done(&owner, result); }
+        }));
+    } else {
+        let title = windows::core::HSTRING::from(title);
+        done(owner, choose_item(owner.window(), windows::core::PCWSTR(title.as_ptr()), folder)
+            .map_err(|error| error.to_string()));
+    }
 }
 
 fn choose_item(

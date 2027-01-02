@@ -101,15 +101,19 @@ impl Browser {
         if way == Way::Copy && groups.len() > 1 {
             return say(ui, "Copy files from one archive at a time");
         }
-        let folder = if way == Way::Elsewhere {
-            match crate::folder_setup::choose_titled(slint::ComponentHandle::window(ui), windows::core::w!("Choose where to extract")) {
-                Ok(Some(folder)) => Some(folder),
-                Ok(None) => return,
-                Err(error) => return say(ui, error.to_string()),
-            }
+        if way == Way::Elsewhere {
+            let browser = self.clone();
+            crate::folder_setup::pick(ui, "Choose where to extract", true, move |ui, result| match result {
+                Ok(Some(folder)) => browser.extract_groups(ui, groups, way, Some(folder)),
+                Ok(None) => {}
+                Err(error) => say(ui, error),
+            });
         } else {
-            None
-        };
+            self.extract_groups(ui, groups, way, None);
+        }
+    }
+
+    fn extract_groups(&self, ui: &WorkspaceWindow, groups: BTreeMap<PathBuf, Vec<PathBuf>>, way: Way, folder: Option<PathBuf>) {
         say(ui, "Reading the archive…");
         let task = self.services.runtime.spawn_blocking(move || {
             groups.into_iter().map(|(archive, items)| {
@@ -164,6 +168,10 @@ impl Browser {
         let member = |file: &Path| Some((archives.get(file)?.clone(), index::inside(archives.get(file)?, file)?));
         match action {
             Action::CopyName | Action::CopyPath => return false,
+            Action::CopyPickerPaths => {
+                say(ui, "Extract the files before copying a path for upload.");
+                return true;
+            }
             Action::OpenContaining => {
                 let Some((archive, name)) = cursor.or(files.first().map(PathBuf::as_path)).and_then(member) else { return false };
                 self.open_archive(ui, archive, Some(name));

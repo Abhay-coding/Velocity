@@ -283,20 +283,24 @@ impl Browser {
             }
             if desk.get_busy() { return; }
             if action == 1 {
-                match crate::folder_setup::choose_existing_file(ui.window(), windows::core::w!("Choose kdeconnect-cli.exe")) {
-                    Ok(Some(path)) if path.is_absolute() && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("kdeconnect-cli.exe")) => {
-                        let mut session = state.borrow_mut();
-                        session.program = Some(path);
-                        session.devices.clear();
-                        desk.set_recipients(ModelRc::default());
-                        desk.set_recipient(-1);
-                        desk.set_can_browse(false);
-                        desk.set_message("KDE Connect selected for this session.".into());
+                let state = state.clone();
+                crate::folder_setup::pick(&ui, "Choose kdeconnect-cli.exe", false, move |ui, result| {
+                    let desk = ui.global::<DeviceShareDesk>();
+                    match result {
+                        Ok(Some(path)) if path.is_absolute() && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("kdeconnect-cli.exe")) => {
+                            let mut session = state.borrow_mut();
+                            session.program = Some(path);
+                            session.devices.clear();
+                            desk.set_recipients(ModelRc::default());
+                            desk.set_recipient(-1);
+                            desk.set_can_browse(false);
+                            desk.set_message("KDE Connect selected for this session.".into());
+                        }
+                        Ok(Some(_)) => desk.set_message("Select kdeconnect-cli.exe from your KDE Connect installation.".into()),
+                        Ok(None) => {}
+                        Err(_) => desk.set_message("Could not choose the KDE Connect executable.".into()),
                     }
-                    Ok(Some(_)) => desk.set_message("Select kdeconnect-cli.exe from your KDE Connect installation.".into()),
-                    Ok(None) => {}
-                    Err(_) => desk.set_message("Could not choose the KDE Connect executable.".into()),
-                }
+                });
                 return;
             }
             let browse_mode = desk.get_browsing();

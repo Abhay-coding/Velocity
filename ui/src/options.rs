@@ -58,6 +58,8 @@ struct Saved {
     hover_folder_peeks: bool,
     cascade_folders: bool,
     recycle_shot: bool,
+    /// Apps that ask for a file get Velocity instead of the window of Windows.
+    choose_files: bool,
     style: style::Style,
     sidebar: Sidebar,
     language: usize,
@@ -80,7 +82,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, style: style::Style::default(), sidebar: Sidebar::default(), language: 0, home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false, separate: false }
+        Self { theme: None, windows_accent: false, glass: false, animations: true, hover_folder_peeks: true, cascade_folders: true, recycle_shot: false, choose_files: false, style: style::Style::default(), sidebar: Sidebar::default(), language: 0, home: Home::default(), text_size: 0, swipe: true, ask_before_deleting: true, welcomed: false, toured: false, start_menu: false, separate: false }
     }
 }
 
@@ -253,6 +255,7 @@ impl Desk {
             sheet.set_hover_folder_peeks(saved.hover_folder_peeks);
             sheet.set_cascade_folders(saved.cascade_folders);
             sheet.set_recycle_shot(saved.recycle_shot);
+            sheet.set_choose_files(saved.choose_files);
             sheet.set_text_size(saved.text_size as i32);
             sheet.set_swipe(saved.swipe);
             sheet.set_ask_delete(saved.ask_before_deleting);
@@ -353,6 +356,12 @@ where
 /// Without a question, files still go to the Recycle Bin.
 pub(crate) fn asks_before_deleting() -> bool {
     desk().is_none_or(|desk| desk.saved.borrow().ask_before_deleting)
+}
+
+/// Tests drive the real switch, and must leave the apps on this PC alone.
+pub(crate) fn follow_file_requests() {
+    let on = desk().is_some_and(|desk| desk.saved.borrow().choose_files);
+    crate::file_requests::listen(on && !cfg!(feature = "desktop-acceptance"));
 }
 
 pub(crate) fn recycle_shot_enabled() -> bool {
@@ -481,6 +490,7 @@ pub(crate) fn wire(ui: &SearchBar) {
             "hover-folder-peeks" => saved.hover_folder_peeks = on,
             "cascade-folders" => saved.cascade_folders = on,
             "recycle-shot" => saved.recycle_shot = on,
+            "choose-files" => saved.choose_files = on,
             "sidebar-tags" => saved.sidebar.tags = on,
             "sidebar-dividers" => saved.sidebar.dividers = on,
             "dock-devices" => saved.sidebar.dock_devices = on,
@@ -491,6 +501,7 @@ pub(crate) fn wire(ui: &SearchBar) {
             "ask-delete" => saved.ask_before_deleting = on,
             _ => {}
         });
+        if name == "choose-files" { follow_file_requests(); }
     });
     let weak = ui.as_weak();
     sheet.on_record_shortcut(move |key, control, alt, shift| {

@@ -41,6 +41,10 @@ mod explorer_menu;
 mod file_jobs;
 mod folder_key;
 mod folder_setup;
+mod file_picker;
+mod file_requests;
+#[cfg(feature = "desktop-acceptance")]
+mod workspace_picker;
 mod settings_write;
 mod frame;
 mod glass;
@@ -582,6 +586,9 @@ fn quit(ui: SearchBar) {
 }
 
 fn main() -> VelocityResult<()> {
+    #[cfg(feature = "desktop-acceptance")]
+    if workspace_picker::native_host() { return Ok(()); }
+    if file_requests::guard() { return Ok(()); }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-worker")) {
         return preview::run_worker(args).map_err(|error| VelocityError::Config(error.to_string()));
@@ -590,6 +597,11 @@ fn main() -> VelocityResult<()> {
         windows_menu::run();
     }
     if explorer_menu::dispatch().map_err(|error| VelocityError::Config(error.to_string()))? {
+        return Ok(());
+    }
+    #[cfg(feature = "desktop-acceptance")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--picker-enabled")) {
+        workspace_picker::report_mode();
         return Ok(());
     }
     let startup = integration::dispatch().map_err(|e| VelocityError::Config(e.to_string()))?;
@@ -633,6 +645,10 @@ fn main() -> VelocityResult<()> {
     // Keep installed launches outside the directory the updater replaces.
     let temporary_folder = config_recovery::temporary_folder();
     let temporary = temporary_folder.is_some();
+    #[cfg(feature = "desktop-acceptance")]
+    workspace_picker::init(temporary_folder.as_deref());
+    #[cfg(feature = "desktop-acceptance")]
+    let trial_folder = temporary_folder.clone();
     let portable = if temporary {
         false
     } else {
@@ -995,61 +1011,65 @@ fn main() -> VelocityResult<()> {
             slint::Timer::single_shot(Duration::ZERO, move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let everything = index == SEARCH_DRIVES;
-                let outcome = match index {
-                    SEARCH_DRIVES => Ok(Some(PathBuf::new())),
-                    LEAVE_OUT => folder_setup::choose_left_out(ui.window()),
-                    ..=-1 => folder_setup::choose(ui.window()),
-                    _ => Ok(removed.or_else(|| restored.clone())),
-                };
-                let selected = match outcome {
-                    Ok(selected) => selected,
-                    Err(err) => {
-                        ui.set_setup_message(format!("Could not open the folder picker: {err}").into());
-                        None
-                    }
-                };
-                let Some(folder) = selected else {
-                    ui.set_choosing_folder(false);
-                    ui.invoke_focus_search();
-                    return;
-                };
-                let mut next = saved.borrow().clone();
-                if everything {
-                    drives.iter().for_each(|drive| next.restore(drive));
-                } else if let Some(folder) = restored {
-                    next.restore(&folder);
-                } else {
-                    next.edit(folder, index == ADD_FOLDER);
-                }
-                let plan = next.plan(&configured, &drives);
-                if let Some(previous) = monitor.take() {
-                    previous.abort();
-                }
-                // The provider serializes this change with an in-progress index publication.
-                let task = {
-                    let native = native.clone();
-                    handle.spawn(async move { native.replace_scope(plan.roots, Some(&plan.scope)).await })
-                };
-                let _ = slint::spawn_local(async move {
-                    let result = task.await.map_err(|err| err.to_string()).and_then(|result| result.map_err(|err| err.to_string()));
-                    ui.set_choosing_folder(false);
-                    ui.set_setup_message("".into());
-                    if let Err(err) = result {
-                        ui.set_setup_message(err.into());
-                    } else {
-                        let persisted = settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
-                        *saved.borrow_mut() = next;
-                        if persisted.is_err() {
-                            ui.set_setup_message("The change applies to this session. Velocity could not save the folder settings.".into());
+                let direct = if everything { Some(PathBuf::new()) } else { removed.or_else(|| restored.clone()) };
+                let apply = move |ui: &SearchBar, outcome: Result<Option<PathBuf>, String>| {
+                    let selected = match outcome {
+                        Ok(selected) => selected,
+                        Err(err) => {
+                            ui.set_setup_message(format!("Could not open the folder picker: {err}").into());
+                            None
                         }
-                        ui.set_needs_folder(native.status().roots.is_empty());
-                        ui.invoke_refresh_search();
+                    };
+                    let Some(folder) = selected else {
+                        ui.set_choosing_folder(false);
+                        ui.invoke_focus_search();
+                        return;
+                    };
+                    let mut next = saved.borrow().clone();
+                    if everything {
+                        drives.iter().for_each(|drive| next.restore(drive));
+                    } else if let Some(folder) = restored {
+                        next.restore(&folder);
+                    } else {
+                        next.edit(folder, index == ADD_FOLDER);
                     }
-                    ui.set_coverage(coverage_text(&native.status()).into());
-                    let _runtime = handle.enter();
-                    *monitor.borrow_mut() = Some(native.start_monitor());
-                    ui.invoke_focus_search();
-                });
+                    let plan = next.plan(&configured, &drives);
+                    if let Some(previous) = monitor.take() {
+                        previous.abort();
+                    }
+                    // The provider serializes this change with an in-progress index publication.
+                    let task = {
+                        let native = native.clone();
+                        handle.spawn(async move { native.replace_scope(plan.roots, Some(&plan.scope)).await })
+                    };
+                    let ui = ui.clone_strong();
+                    let _ = slint::spawn_local(async move {
+                        let result = task.await.map_err(|err| err.to_string()).and_then(|result| result.map_err(|err| err.to_string()));
+                        ui.set_choosing_folder(false);
+                        ui.set_setup_message("".into());
+                        if let Err(err) = result {
+                            ui.set_setup_message(err.into());
+                        } else {
+                            let persisted = settings.as_deref().map(|path| folder_setup::save(path, &next)).transpose();
+                            *saved.borrow_mut() = next;
+                            if persisted.is_err() {
+                                ui.set_setup_message("The change applies to this session. Velocity could not save the folder settings.".into());
+                            }
+                            ui.set_needs_folder(native.status().roots.is_empty());
+                            ui.invoke_refresh_search();
+                        }
+                        ui.set_coverage(coverage_text(&native.status()).into());
+                        let _runtime = handle.enter();
+                        *monitor.borrow_mut() = Some(native.start_monitor());
+                        ui.invoke_focus_search();
+                    });
+                };
+                match index {
+                    SEARCH_DRIVES => apply(&ui, Ok(direct)),
+                    LEAVE_OUT => folder_setup::pick(&ui, "Choose a folder to leave out of the search", true, apply),
+                    ..=-1 => folder_setup::pick(&ui, "Choose a folder to search", true, apply),
+                    _ => apply(&ui, Ok(direct)),
+                }
             });
         });
     }
@@ -1632,6 +1652,7 @@ fn main() -> VelocityResult<()> {
             };
             if let (Some(ui), Some((path, directory, archive))) = (weak.upgrade(), result) {
                 if let Some(archive) = archive {
+                    if !parent && !directory && file_requests::refuses() { return; }
                     assist.remember(&ui, &query_help::combine(&ui.get_query_text(), &ui.get_visual_filters()));
                     if parent {
                         folder_browser.found_command(&ui, commands::Action::OpenContaining, &[], Some(&path), &HashMap::from([(path.clone(), archive)]));
@@ -1651,6 +1672,9 @@ fn main() -> VelocityResult<()> {
                     folder_browser.open_tab(&ui, path, ui.get_dark());
                     return;
                 }
+                if !parent && !directory && file_requests::choose(&path) { return; }
+                #[cfg(feature = "desktop-acceptance")]
+                if !parent && !directory && workspace_picker::choose(&ui, &path) { return; }
                 if !parent && !directory && archives::opens(&path) {
                     archives::open(path, None);
                     return;
@@ -1750,6 +1774,8 @@ fn main() -> VelocityResult<()> {
         slint::CloseRequestResponse::HideWindow
     });
 
+    file_requests::wire(&ui, &browser);
+    options::follow_file_requests();
     let menu = Menu::new();
     let show = MenuItem::new("Show search", true, None);
     let quit = MenuItem::new("Quit Velocity Search", true, None);
@@ -1845,7 +1871,7 @@ fn main() -> VelocityResult<()> {
         frame::install(&ui);
     }
     if let Some(engine) = native.as_ref().filter(|_| !temporary) {
-        integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone(), { let browser = browser.clone(); move |ui, folder| browser.browse(ui, folder) });
+        integration::listen(&runtime, engine.clone(), max_results, &ui, external_scope.clone(), { let browser = browser.clone(); move |ui, target| browser.handoff(ui, target) });
         if let integration::Startup::Folder(folder) = startup {
             integration::show_folder(&ui, &external_scope, folder);
         }
@@ -1866,8 +1892,12 @@ fn main() -> VelocityResult<()> {
         archives::open(archive, None);
     }
     if let Some(folder) = asked {
-        browser.browse(&ui, folder);
+        browser.handoff(&ui, folder);
     }
+    #[cfg(feature = "desktop-acceptance")]
+    let _picker = workspace_picker::start(&ui, &browser);
+    #[cfg(feature = "desktop-acceptance")]
+    let _trial = file_requests::trial::start(&ui, trial_folder);
     #[cfg(feature = "desktop-acceptance")]
     let acceptance_job = acceptance
         .map(|run| run.start(&ui, &runtime))
@@ -1916,6 +1946,8 @@ fn configure_shortcut(
     temporary: bool,
     placement: SearchPlacement,
 ) -> VelocityResult<Rc<RefCell<Option<hotkey::Registration>>>> {
+    #[cfg(feature = "desktop-acceptance")]
+    if workspace_picker::active() || file_requests::trial::wanted() { return Ok(Rc::new(RefCell::new(None))); }
     let settings = (!temporary).then(|| folder_setup::settings_path("shortcut.toml")).transpose()?;
     let chosen = match settings.as_deref().map(hotkey::load_saved).transpose() {
         Ok(saved) => saved.flatten().unwrap_or_else(|| configured.to_owned()),

@@ -50,14 +50,15 @@ impl Browser {
         let (this, weak) = (self.clone(), ui.as_weak());
         dialog.on_choose_place(move || {
             let Some(ui) = weak.upgrade() else { return };
-            match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to save the archive")) {
+            let this = this.clone();
+            crate::folder_setup::pick(&ui, "Choose where to save the archive", true, move |ui, result| match result {
                 Ok(Some(folder)) => {
                     ui.global::<PackDialog>().set_place(folder.display().to_string().into());
                     this.dialogs.packing.lock().unwrap().1 = folder;
                 }
                 Ok(None) => {}
-                Err(error) => ui.global::<PackDialog>().set_problem(error.to_string().into()),
-            }
+                Err(error) => ui.global::<PackDialog>().set_problem(error.into()),
+            });
         });
         let (this, weak) = (self.clone(), ui.as_weak());
         dialog.on_create(move || weak.upgrade().is_some_and(|ui| this.start_packing(&ui)));

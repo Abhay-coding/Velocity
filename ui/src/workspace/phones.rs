@@ -216,11 +216,14 @@ impl Browser {
             return ui.set_action_notice("Select files or folders first".into());
         }
         match action {
-            0 => match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to copy the files")) {
-                Ok(Some(folder)) => self.enqueue(ui, here.request(Some(folder))),
-                Ok(None) => {}
-                Err(error) => ui.set_action_notice(error.to_string().into()),
-            },
+            0 => {
+                let browser = self.clone();
+                crate::folder_setup::pick(ui, "Choose where to copy the files", true, move |ui, result| match result {
+                    Ok(Some(folder)) => browser.enqueue(ui, here.request(Some(folder))),
+                    Ok(None) => {}
+                    Err(error) => ui.set_action_notice(error.into()),
+                });
+            }
             _ => self.copy_from_phone(ui, &here),
         }
     }

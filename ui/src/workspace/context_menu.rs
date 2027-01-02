@@ -278,6 +278,11 @@ impl Browser {
         if local && files.iter().all(|file| file.parent().is_some()) {
             rows.insert(9, (Choice::Command(Action::CreateShortcut), "Create shortcut", "shortcut", editable, false));
         }
+        if local && !folder && crate::default_explorer::picker_enabled() {
+            if let Some(index) = rows.iter().position(|row| matches!(row.0, Choice::Command(Action::CopyPath))) {
+                rows.insert(index + 1, (Choice::Command(Action::CopyPickerPaths), "Copy for upload", "link", true, false));
+            }
+        }
         if one && folder {
             rows.push((Choice::FolderIcon(false), "Choose folder icon…", "picture", true, false));
             if super::decorations::icon(&files[0]).is_some() {

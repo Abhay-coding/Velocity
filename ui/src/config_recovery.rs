@@ -16,15 +16,18 @@ pub fn temporary_folder() -> Option<PathBuf> {
 }
 
 pub(crate) fn open_temporary_search(ui: &crate::WorkspaceWindow) {
-    let result = (|| -> anyhow::Result<()> {
-        if let Some(folder) = folder_setup::choose_titled(ui.window(), windows::core::w!("Choose a folder for temporary search"))? {
-            Command::new(std::env::current_exe()?).arg(TEMPORARY_FOLDER).arg(folder).spawn()?;
+    folder_setup::pick(ui, "Choose a folder for temporary search", true, |ui, selection| {
+        let result = selection.and_then(|selected| {
+            if let Some(folder) = selected {
+                std::env::current_exe().and_then(|exe| Command::new(exe).arg(TEMPORARY_FOLDER).arg(folder).spawn())
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            ui.set_action_notice(format!("Could not open a temporary search · {error}").into());
         }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        ui.set_action_notice(format!("Could not open a temporary search · {error}").into());
-    }
+    });
 }
 
 pub fn show(error: VelocityError) -> VelocityResult<()> {
@@ -76,18 +79,19 @@ pub fn show(error: VelocityError) -> VelocityResult<()> {
         let (weak, application) = (weak.clone(), exe.clone());
         slint::Timer::single_shot(Duration::ZERO, move || {
             let Some(ui) = weak.upgrade() else { return };
-            let selected = folder_setup::choose(ui.window());
-            ui.set_choosing_folder(false);
-            match selected {
-                Ok(Some(folder)) => relaunch(
-                    &ui,
-                    Command::new(&application).arg(TEMPORARY_FOLDER).arg(folder),
-                ),
-                Ok(None) => {}
-                Err(err) => {
-                    ui.set_action_error(format!("Could not open the folder picker: {err}").into())
+            folder_setup::pick(&ui, "Choose a folder to search", true, move |ui, selected| {
+                ui.set_choosing_folder(false);
+                match selected {
+                    Ok(Some(folder)) => relaunch(
+                        &ui,
+                        Command::new(&application).arg(TEMPORARY_FOLDER).arg(folder),
+                    ),
+                    Ok(None) => {}
+                    Err(err) => {
+                        ui.set_action_error(format!("Could not open the folder picker: {err}").into())
+                    }
                 }
-            }
+            });
         });
     });
     ui.run()?;

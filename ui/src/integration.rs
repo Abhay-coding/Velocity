@@ -20,12 +20,65 @@ use windows::Win32::{
     },
 };
 
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) enum Handoff {
+    Browse(Option<PathBuf>),
+    Reveal(PathBuf),
+}
+
+impl Handoff {
+    fn parse(reveal: bool, argument: Option<std::ffi::OsString>) -> Result<Self> {
+        let Some(argument) = argument else {
+            ensure!(!reveal, "Usage: --reveal PATH");
+            return Ok(Self::Browse(None));
+        };
+        ensure!(!argument.is_empty(), "Expected a path");
+        let path = super::default_explorer::asked_folder(&argument);
+        ensure!(!path.as_os_str().to_string_lossy().contains('"'), "Invalid path");
+        let path = std::path::absolute(path)?;
+        // Drive and share roots have no containing folder. Open the root itself.
+        if reveal && path.parent().is_some() {
+            Ok(Self::Reveal(path))
+        } else {
+            Ok(Self::Browse(Some(path)))
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Browse(None) => Ok(()),
+            Self::Browse(Some(path)) if path.is_absolute() => Ok(()),
+            Self::Reveal(path) if path.is_absolute() && path.parent().is_some() => Ok(()),
+            _ => anyhow::bail!("Expected an absolute handoff path"),
+        }
+    }
+
+    fn explorer(&self) -> Result<std::process::Command> {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").context("Missing Windows folder")?;
+        let mut command = std::process::Command::new(PathBuf::from(root).join("explorer.exe"));
+        match self {
+            Self::Browse(None) => {}
+            Self::Browse(Some(path)) => { command.arg(path); }
+            Self::Reveal(path) => {
+                // Explorer needs /select, immediately followed by the quoted path.
+                ensure!(!path.as_os_str().to_string_lossy().contains('"'), "Invalid path");
+                let mut arg = std::ffi::OsString::from("/select,\"");
+                arg.push(path);
+                arg.push("\"");
+                command.raw_arg(arg);
+            }
+        }
+        Ok(command)
+    }
+}
+
 pub enum Startup {
     Desktop,
     Folder(PathBuf),
     Archive(PathBuf),
     /// A folder for a tab, or This PC.
-    Browse(Option<PathBuf>),
+    Browse(Handoff),
     /// Windows started it, so it waits near the clock.
     Background,
     Handled,
@@ -39,7 +92,7 @@ enum Request {
     },
     Folder(PathBuf),
     Archive(PathBuf),
-    Browse(Option<PathBuf>),
+    Browse(Handoff),
     /// A second start. The window comes to the front, unless Windows started that one.
     Window { show: bool },
     /// A newer version is about to take the place of this one.
@@ -50,7 +103,7 @@ enum Request {
 pub(crate) enum Show {
     Folder(PathBuf),
     Archive(PathBuf),
-    Browse(Option<PathBuf>),
+    Browse(Handoff),
     /// Answered once the window is there.
     Window(tokio::sync::oneshot::Sender<()>),
     Quit,
@@ -206,9 +259,15 @@ pub fn dispatch() -> Result<Startup> {
             Request::Folder(std::path::absolute(args.next().context("Missing folder")?)?)
         }
         Some("--open") => Request::Archive(std::path::absolute(args.next().context("Missing archive")?)?),
-        Some(super::default_explorer::BROWSE) => {
-            let folder = args.next().map(|folder| std::path::absolute(super::default_explorer::asked_folder(&folder))).transpose()?;
-            Request::Browse(folder)
+        Some(flag @ (super::default_explorer::BROWSE | super::default_explorer::REVEAL)) => {
+            let target = Handoff::parse(flag == super::default_explorer::REVEAL, args.next())?;
+            ensure!(args.next().is_none(), "Unexpected arguments");
+            // Acceptance builds browse an isolated fixture without shell registration.
+            if !cfg!(feature = "desktop-acceptance") && !super::default_explorer::picker_enabled() {
+                target.explorer()?.spawn()?;
+                return Ok(Startup::Handled);
+            }
+            Request::Browse(target)
         }
         Some(super::options::BACKGROUND) => return Ok(join(false)),
         Some(super::update::SEPARATE | super::update::UPDATED) => return Ok(join(true)),
@@ -291,7 +350,7 @@ pub fn listen(
     limit: usize,
     ui: &SearchBar,
     scope: Scope,
-    browse: impl Fn(&SearchBar, Option<PathBuf>) + 'static,
+    browse: impl Fn(&SearchBar, Handoff) + 'static,
 ) {
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     let weak = ui.as_weak();
@@ -373,7 +432,8 @@ async fn handle(
             Ok(None)
         }
         Request::Browse(folder) => {
-            ensure!(folder.as_ref().is_none_or(|folder| folder.is_absolute()), "Expected an absolute folder");
+            folder.validate()?;
+            ensure!(cfg!(feature = "desktop-acceptance") || super::default_explorer::picker_enabled(), "Folder integration is turned off");
             sender.send(Show::Browse(folder)).await?;
             Ok(None)
         }
@@ -510,6 +570,38 @@ mod tests {
         release();
         assert!(matches!(join(false), Startup::Background));
         release();
+    }
+
+    #[test]
+    fn mapped_roots_and_unicode_shares_survive_startup_and_ipc() {
+        use Handoff::*;
+        for (arg, reveal, expected) in [
+            ("Z:", false, Browse(Some(r"Z:\".into()))),
+            ("Z:\"", false, Browse(Some(r"Z:\".into()))),
+            (r"Z:\", true, Browse(Some(r"Z:\".into()))),
+            (r"Z:\Team files\資料", false, Browse(Some(r"Z:\Team files\資料".into()))),
+            (r"Z:\Team files\a,b.pdf", true, Reveal(r"Z:\Team files\a,b.pdf".into())),
+            (r"\\server\share\資料\été.txt", true, Reveal(r"\\server\share\資料\été.txt".into())),
+            (r"\\server\share", true, Browse(Some(r"\\server\share".into()))),
+        ] {
+            let target = Handoff::parse(reveal, Some(arg.into())).unwrap();
+            target.validate().unwrap();
+            assert_eq!(target, expected);
+            let wire = serde_json::to_vec(&Request::Browse(target)).unwrap();
+            let Request::Browse(decoded) = serde_json::from_slice(&wire).unwrap() else { panic!() };
+            assert_eq!(decoded, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_handoffs_are_rejected_before_launch() {
+        assert!(Handoff::parse(true, None).is_err());
+        assert!(Handoff::parse(false, Some("".into())).is_err());
+        assert!(Handoff::parse(true, Some("bad\"name".into())).is_err());
+        assert!(Handoff::Reveal("relative".into()).validate().is_err());
+        assert!(Handoff::Browse(Some("relative".into())).validate().is_err());
+        assert!(Handoff::Reveal(r"Z:\".into()).validate().is_err());
+        assert_eq!(Handoff::parse(false, None).unwrap(), Handoff::Browse(None));
     }
 
     #[test]

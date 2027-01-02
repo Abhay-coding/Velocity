@@ -24,6 +24,7 @@ pub(crate) enum Action {
     Preview,
     Mark,
     CopyPath,
+    CopyPickerPaths,
     CopyName,
     OpenContaining,
     OpenWorkspace,
@@ -89,13 +90,14 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 71] = [
+    pub(crate) const ALL: [Self; 72] = [
         Self::FindTab,
         Self::VisitedFolders,
         Self::SwitchPane,
         Self::Preview,
         Self::Mark,
         Self::CopyPath,
+        Self::CopyPickerPaths,
         Self::CopyName,
         Self::OpenContaining,
         Self::OpenWorkspace,
@@ -174,6 +176,7 @@ impl Action {
             Self::Preview => "Toggle preview",
             Self::Mark => "Toggle selection",
             Self::CopyPath => "Copy path",
+            Self::CopyPickerPaths => "Copy for upload or Open dialog",
             Self::CopyName => "Copy filename",
             Self::OpenContaining => "Open containing folder",
             Self::OpenWorkspace => "Open workspace",
@@ -308,7 +311,7 @@ impl Action {
             Self::SwitchPane => "convert",
             Self::Preview => "preview",
             Self::HiddenItems => "eye",
-            Self::CopyPath | Self::Bookmarks => "link",
+            Self::CopyPath | Self::CopyPickerPaths | Self::Bookmarks => "link",
             Self::SendToDevice | Self::PairedDevices => "phone",
             Self::OpenContaining | Self::DetachTab | Self::NewWindow | Self::Reveal => "reveal",
             Self::Split => "split",
@@ -424,7 +427,7 @@ impl Action {
     fn file(self) -> bool {
         matches!(
             self,
-            Self::CopyPath | Self::CopyName | Self::OpenContaining | Self::Mark | Self::AddToShelf
+            Self::CopyPath | Self::CopyPickerPaths | Self::CopyName | Self::OpenContaining | Self::Mark | Self::AddToShelf
         )
     }
 }
@@ -637,6 +640,7 @@ pub(crate) struct Context {
 impl Context {
     fn allows(&self, action: Action) -> bool {
         match action {
+            Action::CopyPickerPaths => self.files && crate::default_explorer::picker_enabled(),
             Action::Terminal | Action::PowerShell | Action::FindCopies => self.local_folder,
             Action::Notepad => self.editable_file,
             Action::Tags => self.workspace && self.files,
@@ -738,7 +742,7 @@ impl Palette {
                 .filter(|&action| match menu {
                     Mode::Actions => context.allows(action),
                     Mode::Files => {
-                        (context.files && action.file())
+                        (context.files && action.file() && context.allows(action))
                             || (context.folder && action == Action::FolderSize)
                     }
                     _ => action != Action::Shortcuts,
@@ -1135,7 +1139,9 @@ impl Marks {
 }
 
 pub(crate) fn copy(action: Action, paths: &[PathBuf]) -> io::Result<usize> {
-    let text = paths
+    let text = if action == Action::CopyPickerPaths {
+        upload_paths(paths)?
+    } else { paths
         .iter()
         .map(|path| {
             if action == Action::CopyName {
@@ -1147,7 +1153,7 @@ pub(crate) fn copy(action: Action, paths: &[PathBuf]) -> io::Result<usize> {
             }
         })
         .collect::<Vec<_>>()
-        .join("\r\n");
+        .join("\r\n") };
     #[cfg(feature = "desktop-acceptance")]
     if std::env::var_os("VELOCITY_CONTROLS_ACCEPTANCE").is_some() {
         *TEST_CLIPBOARD.lock().unwrap() = text;
@@ -1156,6 +1162,33 @@ pub(crate) fn copy(action: Action, paths: &[PathBuf]) -> io::Result<usize> {
     let mut clipboard = arboard::Clipboard::new().map_err(io::Error::other)?;
     clipboard.set_text(text).map_err(io::Error::other)?;
     Ok(paths.len())
+}
+
+fn upload_paths(paths: &[PathBuf]) -> io::Result<String> {
+    let first = paths.first().ok_or_else(|| io::Error::other("Select one or more files first"))?;
+    if paths.iter().any(|path| !path.is_absolute() || !path.is_file()) {
+        return Err(io::Error::other("Select existing files on this PC or a network share"));
+    }
+    if paths.len() == 1 {
+        return Ok(first.to_string_lossy().into_owned());
+    }
+    if paths.iter().any(|path| path.parent() != first.parent()) {
+        return Err(io::Error::other("Select files from the same folder or upload them in separate groups"));
+    }
+    Ok(paths.iter().map(|path| format!("\"{}\"", path.display())).collect::<Vec<_>>().join(" "))
+}
+
+#[test]
+fn upload_clipboard_text_preserves_spaces_and_quotes_multiple_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one file.txt");
+    let other = folder.path().join("résumé two.txt");
+    std::fs::write(&file, b"first").unwrap();
+    std::fs::write(&other, b"second").unwrap();
+    assert_eq!(upload_paths(std::slice::from_ref(&file)).unwrap(), file.to_string_lossy());
+    assert_eq!(upload_paths(&[file.clone(), other.clone()]).unwrap(),
+        format!("\"{}\" \"{}\"", file.display(), other.display()));
+    assert!(upload_paths(&[folder.path().to_owned()]).is_err());
 }
 
 #[cfg(feature = "desktop-acceptance")]
@@ -1302,6 +1335,14 @@ pub(crate) fn file_action(
     cursor: Option<PathBuf>,
 ) -> Option<String> {
     match action {
+        Action::CopyPickerPaths => Some(if !crate::default_explorer::picker_enabled() {
+            "Turn on Open folders in Velocity to use this command.".into()
+        } else {
+            match copy(action, &paths) {
+                Ok(_) => "Paste into the File name field of the Open dialog.".into(),
+                Err(error) => error.to_string(),
+            }
+        }),
         Action::CopyName | Action::CopyPath => Some(match copy(action, &paths) {
             Ok(1) if action == Action::CopyName => "Filename copied".into(),
             Ok(1) => "Path copied".into(),

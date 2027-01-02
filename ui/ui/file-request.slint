@@ -1,0 +1,80 @@
+import { Button, Glyph, Theme } from "theme.slint";
+import { Field } from "field.slint";
+import { FileIcon } from "file-menu.slint";
+
+// Another app waits for a file.
+export global PickDesk {
+    in property <bool> active;
+    // 0 files, 1 a name to save under, 2 a folder
+    in property <int> kind;
+    in property <string> app;
+    // The kinds of files that the app asks for, in its own words.
+    in property <string> wants;
+    in property <bool> several;
+    // How many items are selected in the folder on screen.
+    in property <int> chosen;
+    in-out property <string> problem;
+    in-out property <string> name;
+    callback accept();
+    callback cancel();
+}
+
+export component RequestBar inherits Rectangle {
+    // How many items are selected.
+    in property <int> chosen;
+    // The button of the search opens the selected result.
+    callback open();
+    property <string> ask: PickDesk.kind == 1 ? "Save for " + PickDesk.app : PickDesk.kind == 2 ? "Choose a folder for " + PickDesk.app : (PickDesk.several ? "Choose files for " : "Choose a file for ") + PickDesk.app;
+    property <string> more: PickDesk.problem != "" ? PickDesk.problem :
+        PickDesk.kind == 1 ? "Goes into the folder above" :
+        PickDesk.kind == 2 ? (chosen == 1 ? "The selected folder" : "The folder above, or select one in it") :
+        chosen > 1 ? chosen + " selected" : PickDesk.wants != "" ? PickDesk.wants : PickDesk.several ? "Double-click one, or select several and press Open" : "Double-click it, or select it and press Open";
+    changed chosen => { PickDesk.problem = ""; }
+    vertical-stretch: 0;
+    height: max(54px, 50px * Theme.text-scale);
+    background: Theme.surface; border-radius: 12px; border-width: Theme.high-contrast ? 2px : 1.5px;
+    border-color: PickDesk.problem != "" ? Theme.danger : Theme.accent;
+    accessible-role: groupbox; accessible-label: ask;
+    property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
+    Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 10px; spacing: 11px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px * Theme.text-scale; height: self.width; border-radius: 9px;
+                background: Theme.high-contrast ? transparent : Theme.accent.with-alpha(Theme.dark ? 0.16 : 0.24);
+                Glyph {
+                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 17px * Theme.text-scale; height: self.width;
+                    commands: FileIcon.path(PickDesk.kind == 2 ? "open" : PickDesk.kind == 1 ? "paste" : "select"); tint: Theme.ink;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 2px; horizontal-stretch: PickDesk.kind == 1 ? 0 : 1; min-width: 60px;
+            Text { text: ask; color: Theme.ink; font-size: 13.5px * Theme.text-scale; font-weight: 600; overflow: elide; accessible-live-region: polite; }
+            Text { text: more; color: PickDesk.problem != "" ? Theme.danger : Theme.muted; font-size: 12px * Theme.text-scale; overflow: elide; accessible-live-region: polite; }
+        }
+        if PickDesk.kind == 1: VerticalLayout {
+            alignment: center; horizontal-stretch: 1; min-width: 120px;
+            Field {
+                text <=> PickDesk.name; hint: "File name"; name: "File name";
+                init => { self.focus-field(); }
+                edited => { PickDesk.problem = ""; }
+                accepted => { PickDesk.accept(); }
+            }
+        }
+        VerticalLayout { alignment: center; Button { text: @tr("Velocity" => "Cancel"); clicked => { PickDesk.cancel(); } } }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: PickDesk.kind == 1 ? "Save" : PickDesk.kind == 2 ? "Choose folder" : "Open"; primary: true;
+                accessible-name: self.text + ", " + PickDesk.app; tip: "";
+                enabled: PickDesk.kind != 0 || chosen > 0;
+                clicked => { root.open(); }
+            }
+        }
+    }
+}

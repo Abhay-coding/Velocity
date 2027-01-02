@@ -249,14 +249,12 @@ impl Discovery {
             }
         });
         wire!(on_add_scope, |this, ui| {
-            match crate::folder_setup::choose_titled(
-                ui.window(),
-                windows::core::w!("Choose a folder for Find in Files"),
-            ) {
-                Ok(Some(path)) => this.add_folder(&ui, path),
+            let this = this.clone();
+            crate::folder_setup::pick(&ui, "Choose a folder for Find in Files", true, move |ui, result| match result {
+                Ok(Some(path)) => this.add_folder(ui, path),
                 Ok(None) => {}
-                Err(error) => ui.set_status(error.to_string().into()),
-            }
+                Err(error) => ui.set_status(error.into()),
+            });
         });
         wire!(on_choose_scope, |this, ui, index| {
             if let Ok(index) = usize::try_from(index) {

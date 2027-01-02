@@ -351,14 +351,15 @@ impl Browser {
     }
 
     pub(super) fn unpack_elsewhere(&self, ui: &WorkspaceWindow, archives: Vec<PathBuf>) {
-        match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose where to extract")) {
+        let browser = self.clone();
+        crate::folder_setup::pick(ui, "Choose where to extract", true, move |ui, result| match result {
             Ok(Some(folder)) => {
                 let kind = Kind::Extract(Shape::Smart);
-                self.enqueue(ui, Request::new(kind, archives, Some(folder)));
+                browser.enqueue(ui, Request::new(kind, archives, Some(folder)));
             }
             Ok(None) => {}
-            Err(error) => ui.set_action_notice(error.to_string().into()),
-        }
+            Err(error) => ui.set_action_notice(error.into()),
+        });
     }
 
     /// Called after the event loop ends.
@@ -799,14 +800,15 @@ impl Browser {
         if ui.get_pane_count() > 2 {
             let paths = self.selected_files();
             if paths.is_empty() { return; }
-            match crate::folder_setup::choose_titled(ui.window(), windows::core::w!("Choose a transfer destination")) {
+            let browser = self.clone();
+            crate::folder_setup::pick(ui, "Choose a transfer destination", true, move |ui, result| match result {
                 Ok(Some(folder)) => {
                     let kind = if move_files { Kind::Move } else { Kind::Copy };
-                    self.start_transfer(ui, paths, folder, kind, None, None);
+                    browser.start_transfer(ui, paths, folder, kind, None, None);
                 }
                 Ok(None) => {}
-                Err(error) => ui.set_action_notice(error.to_string().into()),
-            }
+                Err(error) => ui.set_action_notice(error.into()),
+            });
             return;
         }
         let selection = {

@@ -117,6 +117,13 @@ struct Services {
     transfers: Arc<transfers::State>,
 }
 
+#[derive(Default)]
+pub(crate) struct Picked {
+    pub folder: Option<PathBuf>,
+    /// With true for a folder.
+    pub items: Vec<(PathBuf, bool)>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Browser {
     state: Arc<Mutex<Workspace>>,
@@ -359,6 +366,18 @@ impl Browser {
             None => self.add_tab(ui, TabSnapshot::at(location)),
         }
         self.show_window(ui);
+    }
+
+    pub(crate) fn handoff(&self, ui: &WorkspaceWindow, target: crate::integration::Handoff) {
+        use crate::integration::Handoff;
+        match target {
+            Handoff::Browse(folder) => self.browse(ui, folder),
+            Handoff::Reveal(item) => {
+                crate::tour::close(ui);
+                self.reveal(ui, item);
+                self.show_window(ui);
+            }
+        }
     }
 
     /// Opens the folder of an item in a new tab and selects the item.
@@ -1309,7 +1328,7 @@ impl Browser {
                 Action::TemporarySearch => crate::config_recovery::open_temporary_search(ui),
                 Action::Downloads => crate::downloads::show(ui.get_dark()),
                 Action::Discovery => crate::discovery::open(ui.get_dark()),
-                Action::CopyPath | Action::CopyName | Action::OpenContaining => {
+                Action::CopyPath | Action::CopyPickerPaths | Action::CopyName | Action::OpenContaining => {
                     self.file_command(ui, action)
                 }
                 _ => {}
@@ -1469,6 +1488,26 @@ impl Browser {
         }
     }
 
+    pub(crate) fn chosen_count(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        state.active().map_or(0, |tab| {
+            let pane = tab.active();
+            pane.view().marks.count().max(usize::from(pane.selected().is_some()))
+        })
+    }
+
+    /// The folder on screen and the selected files and folders in it that lie on a drive.
+    pub(crate) fn picked(&self) -> Picked {
+        let state = self.state.lock().unwrap();
+        let Some(tab) = state.active() else { return Picked::default() };
+        let pane = tab.active();
+        let chosen: std::collections::HashSet<_> = pane.chosen().into_iter().filter(|path| path.is_absolute() && pane.archive.is_none()).collect();
+        Picked {
+            folder: pane.view().location.path().map(Path::to_owned),
+            items: pane.entries.iter().filter(|entry| !entry.shell && chosen.contains(&entry.path)).map(|entry| (entry.path.clone(), entry.row.folder)).collect(),
+        }
+    }
+
     fn open_row(&self, ui: &WorkspaceWindow, index: usize) {
         let target = self.state.lock().unwrap().active().and_then(|tab| {
             let pane = tab.active();
@@ -1484,6 +1523,9 @@ impl Browser {
         let Some((key, path, folder, shell, folder_context)) = target else {
             return;
         };
+        if !folder && (self.in_archive() || crate::phones::is_phone(&path)) && crate::file_requests::refuses() {
+            return;
+        }
         if self.in_archive() {
             return self.open_inside(ui, path, folder);
         }
@@ -1513,6 +1555,9 @@ impl Browser {
             });
             return;
         }
+        if crate::file_requests::choose(&path) { return; }
+        #[cfg(feature = "desktop-acceptance")]
+        if crate::workspace_picker::choose(ui, &path) { return; }
         if crate::archives::opens(&path) {
             self.navigate(ui, |pane| {
                 pane.visit_location(Location::Archive { path, inside: String::new() });

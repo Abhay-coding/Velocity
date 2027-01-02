@@ -58,7 +58,41 @@ Open it again with **Settings → Windows → Tour**, or press <kbd>Ctrl</kbd> +
 
 After the tour on the first start, Velocity asks whether folders should open here. **Yes, use Velocity** opens folders and drives from the desktop and from other apps in Velocity, and <kbd>Windows</kbd> + <kbd>E</kbd> too. **Not now** changes nothing, and the question does not come back. It also comes when you skip the tour. Dragging the folder in the picture is only a preview.
 
-Change it at any time with **Settings → Windows → Open folders in Velocity**. Turning it off puts back what was there before. It applies to your Windows account only, and File Explorer stays on the PC. A folder that is already open in a tab comes to the front instead of opening twice. The windows for choosing or saving a file inside other apps stay those of Windows.
+Change it at any time with **Settings → Windows → Open folders in Velocity**. While enabled, Velocity also handles its own file and folder prompts, including choosing archive destinations, adding files to ZIP archives, importing bookmarks, and choosing a folder to search. Its picker has Home, Downloads, This PC, a path field, and a filename filter. Turning the setting off restores the previous folder registration and uses the Windows picker for Velocity's prompts.
+
+### Show in folder and mapped drives
+
+With **Open folders in Velocity** on, right-click a file in Windows and choose **Show in folder with Velocity**. On Windows 11, look under **Show more options**. Velocity selects the item without opening it. Turning the setting off removes this command.
+
+For apps that let you specify a file manager, choose the registered Velocity executable. Pass the path as one quoted argument. Replace the examples below with the app's file or folder placeholder.
+
+| Action | Arguments |
+| --- | --- |
+| Select a file in its folder | `--reveal "Z:\Team files\Report.pdf"` |
+| Open a mapped drive | `--browse Z:` |
+| Open a shared folder | `--browse "\\server\share\Team files"` |
+
+The drive must already be mapped in your Windows session. Velocity keeps the drive letter and does not create mappings or save credentials. Revealing a drive or share root opens it. With the setting off, these commands go to File Explorer. Apps that call Explorer directly keep using it.
+
+### Choose files in Velocity from other apps
+
+Turn on **Settings → Windows → Choose files in Velocity**. From then on, **Add file**, **Upload**, **Open**, **Save As** and **Choose folder** in another app open Velocity instead of the Windows dialog. It is off until you turn it on, and it works without **Open folders in Velocity**.
+
+A bar at the bottom says which app is asking:
+
+- **A file.** Double-click it, or select it and press **Open**. If the app takes several files, select them all first.
+- **A place to save.** Open the folder, change the name if you like, and press **Save**. The app still asks before it replaces a file.
+- **A folder.** Open it or select it, and press **Choose folder**.
+
+**Cancel**, <kbd>Esc</kbd> or closing Velocity tells the app that you chose nothing. Velocity starts in the folder you chose from last, or in Downloads.
+
+Velocity has to run, in the window or in the tray, so turn on **Start with Windows** too. The app still decides which files it takes. If it refuses one or has a question, its own window comes back. It also comes back if Velocity stops or hangs. Programs that run as administrator and apps with a file window of their own keep theirs, and very old file windows stay as they are. Files inside an archive or on a phone have to be copied to the PC first.
+
+### Upload files from Velocity
+
+Drag local files from Velocity onto an upload area that accepts files. For a site or app with an **Upload** button, select the files in Velocity and run **Copy for upload or Open dialog** from <kbd>Ctrl</kbd> + <kbd>K</kbd>, or choose **Copy for upload** from the file menu. Open the app's dialog, paste into its **File name** field, and confirm. For multiple files, select them from one folder and use a dialog that accepts multiple files.
+
+The folder registration applies to your Windows account. Windows continues to provide the desktop, taskbar, and shell services. A folder that is already open in Velocity comes to the front instead of opening twice.
 
 <kbd>Windows</kbd> + <kbd>E</kbd> is answered by the running Velocity, in the window or in the tray, because newer Windows 11 builds can open File Explorer whatever is set. Turn on **Start with Windows** in Settings to have it always. While a program that runs as administrator is in front, Windows keeps the keys to itself and File Explorer opens. Velocity looks only for this key and saves nothing about what you type.
 
