@@ -29,7 +29,8 @@ import { DockGuides, PaneArea, PaneLine, PaneStrip, PaneTab, TabChip, TabDesk, T
 export struct WorkspaceTab { id: int, name: string, address: string, pair: string }
 export struct WorkspaceRow { name: string, folder: bool, size: string, packed: string, saved: string, modified: string, created: string, parent: string, marked: bool, dim: bool, used: float, kind: string, group: string, date-group: string, category: string, tags: int, tag-names: string, folder-color: int }
 export struct WorkspacePlace { picture: image, section: int, reordered: bool, name: string, glyph: string, address: string, color: int, decoration: int }
-export struct WorkspaceCrumb { name: string, address: string }
+// `room` is how many letters this name and the ones after it take, with the arrows between them.
+export struct WorkspaceCrumb { name: string, address: string, room: int }
 export struct FolderView { mode: int, sort: int, grouped: bool, date: bool, created: bool, size: bool, kind: bool, tile: int, folder-sizes: bool, category: int }
 export struct WorkspacePane {
     photo-months: [string],
@@ -46,6 +47,12 @@ export struct WorkspacePane {
     thumbnails: [image],
     tabs: [PaneTab],
     tab: int,
+}
+
+// The arrow between two names of an address.
+component Chevron inherits Rectangle {
+    width: 12px; horizontal-stretch: 0;
+    Glyph { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; commands: "M 6 4.500 L 9.500 8 L 6 11.500"; tint: Theme.muted; }
 }
 
 component PlaceButton inherits Button {
@@ -256,6 +263,7 @@ component PanePanel inherits Rectangle {
     callback thumbnails(int,int);
     in property <bool> shown: true;
     out property <bool> filter-focused: filter.has-focus;
+    out property <bool> list-focused: keys.has-focus;
 
     public function focus-list() { keys.focus(); }
     property <bool> filter-expanded;
@@ -1104,7 +1112,13 @@ export component WorkspaceShell inherits Rectangle {
     property <bool> tab-menu;
     property <bool> workspace-menu;
     property <bool> more-menu;
-    property <bool> editing-address;
+    out property <bool> editing-address;
+    out property <length> address-x: address-bar.absolute-position.x + address-bar.width - 14px;
+    out property <length> address-y: address-bar.absolute-position.y + address-bar.height / 2;
+    // A click on the files or into another field ends typing an address, as in File Explorer.
+    property <bool> keys-elsewhere: left.list-focused || right.list-focused || lower.list-focused || quad.list-focused
+        || left.filter-focused || right.filter-focused || lower.filter-focused || quad.filter-focused || finder.has-focus;
+    changed keys-elsewhere => { if keys-elsewhere && editing-address { editing-address = false; address.text = location; } }
     out property <bool> stacked: false;
     property <length> window-width: 1080px;
     changed width => { window-width = self.width; stacked = self.width < 760px; }
@@ -1501,37 +1515,53 @@ export component WorkspaceShell inherits Rectangle {
                             hide-caption: true; compact: true; quiet: true;
                             clicked => { refresh(); }
                         }
-                        UiverseInputSurface {
+                        address-bar := UiverseInputSurface {
+                            // Enough space for this many letters, next to the button on the left and some room to click on.
+                            pure function fits(letters: int) -> bool { return letters * 7px * Theme.text-scale + 78px <= self.width; }
                             min-width: 65px; horizontal-stretch: 1;
                             focused: editing-address && address.has-focus;
+                            // As in File Explorer, a click beside the names lets the address be typed.
+                            address-click := TouchArea {
+                                visible: !editing-address; mouse-cursor: text;
+                                accessible-role: button; accessible-label: "Edit folder address"; accessible-action-default => { edit-address(); }
+                                clicked => { edit-address(); }
+                            }
+                            Rectangle {
+                                visible: !editing-address && address-click.has-hover && !Theme.high-contrast;
+                                border-radius: 9px; background: Theme.hover.with-alpha(0.35);
+                            }
                             HorizontalLayout {
                                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                visible: !editing-address; padding-left: 6px; padding-right: 3px; spacing: 2px;
-                                if crumbs.length > 2 && self.width > 310px: Button {
-                                    text: crumbs[0].name + " ›";
-                                    accessible-name: crumbs[0].address; compact: true; quiet: true;
-                                    width: min(self.min-width, parent.width * 0.23); align-left: true; inset: 4px;
-                                    clicked => { enter-crumb(0); }
+                                visible: !editing-address; padding-left: 3px; padding-right: 28px; spacing: 0px;
+                                Button {
+                                    text: "This PC"; accessible-name: "Go to This PC"; compact: true; quiet: true; hide-caption: true; min-width: 30px;
+                                    glyph: "M 2 2.5 H 14 V 11 H 2 Z M 8 11 V 14 M 5 14 H 11"; glyph-color: Theme.ink;
+                                    clicked => { enter-address("This PC"); }
                                 }
-                                if crumbs.length > 3 && self.width > 310px: Text {
-                                    text: "… ›"; color: Theme.muted; font-size: 12px * Theme.text-scale;
-                                    width: 22px; vertical-alignment: center;
+                                Chevron { }
+                                if crumbs.length > 1 && !address-bar.fits(crumbs[0].room): Text {
+                                    text: "…"; color: Theme.muted; font-size: 13px * Theme.text-scale; vertical-alignment: center;
+                                    width: 22px * Theme.text-scale; horizontal-alignment: center;
                                 }
-                                if crumbs.length > 1 && self.width > 190px: Button {
-                                    text: crumbs[crumbs.length - 2].name + " ›";
-                                    accessible-name: crumbs[crumbs.length - 2].address;
-                                    width: min(self.min-width, parent.width * 0.32); quiet: true; compact: true; align-left: true; inset: 4px;
-                                    clicked => { enter-crumb(crumbs.length - 2); }
+                                if crumbs.length > 1 && !address-bar.fits(crumbs[0].room): Chevron { }
+                                // The folder that is open comes last. The ones above it are shown from there on, as many as fit.
+                                for crumb[index] in crumbs: Rectangle {
+                                    property <bool> shown: index < crumbs.length - 1 && address-bar.fits(crumb.room);
+                                    visible: shown; width: shown ? step.preferred-width : 0px; horizontal-stretch: 0;
+                                    step := HorizontalLayout {
+                                        spacing: 1px;
+                                        Button {
+                                            text: crumb.name; accessible-name: crumb.address; tip: ""; compact: true; quiet: true; inset: 5px; text-size: 13px;
+                                            clicked => { enter-crumb(index); }
+                                        }
+                                        Chevron { }
+                                    }
                                 }
+                                Rectangle { width: 4px; horizontal-stretch: 0; }
                                 Text {
                                     text: current.title != "" ? current.title : crumbs.length == 0 ? current.home ? "Overview" : current.computer ? (location == "" ? "This PC" : location) : @tr("Velocity" => "Everywhere") : crumbs[crumbs.length - 1].name;
                                     color: Theme.ink; font-size: 13px * Theme.text-scale; font-weight: 600;
-                                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                                }
-                                Button {
-                                    text: "Edit"; accessible-name: "Edit folder address"; tip: "Type a folder address"; tip-key: BarDesk.address-key; compact: true; quiet: true; hide-caption: true;
-                                    glyph: "M 2 11 L 11 2 L 14 5 L 5 14 H 2 Z M 9 4 L 12 7";
-                                    clicked => { edit-address(); }
+                                    min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                                 }
                             }
                             address := TextInput {

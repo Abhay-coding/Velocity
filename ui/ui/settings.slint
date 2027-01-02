@@ -22,6 +22,8 @@ export global SettingsDesk {
     in property <bool> cascade-folders: true;
     in property <bool> recycle-shot;
     in property <bool> choose-files;
+    // Windows+E brings back the last tab instead of Home.
+    in property <bool> key-continues;
     in property <int> language;
     in property <[int]> sidebar-sections: [0, 1, 2, 3, 4];
     callback choose-language(int);
@@ -440,6 +442,11 @@ export component SettingsSheet inherits Sheet {
                                 !SettingsDesk.starts ? "Folders and drives open here. Windows+E does too while Velocity runs, so let it start with Windows" : "Folders, drives and Windows+E open here. Velocity also uses its own file picker") :
                                 SettingsDesk.folders-broken ? "Windows kept only a part of this. Turn it on to repair it" : SettingsDesk.folders-elsewhere != "" ? "Now used: " + SettingsDesk.folders-elsewhere : "Makes Velocity your default file explorer and starts it with Windows, for Windows+E. Turn it off to go back";
                             on: SettingsDesk.folders; turn(on) => { SettingsDesk.open-folders-here(on); }
+                        }
+                        if SettingsDesk.folders: SwitchRow {
+                            icon: FileIcon.path("keyboard"); title: "Windows+E opens the last folder";
+                            note: SettingsDesk.key-continues ? "You go on in the tab you used last" : "Off: Windows+E opens Home, ready for a search";
+                            on: SettingsDesk.key-continues; turn(on) => { SettingsDesk.turn("key-continues", on); }
                         }
                         SwitchRow {
                             icon: FileIcon.path("select"); title: "Choose files in Velocity";

@@ -11,6 +11,7 @@ use windows_sys::Win32::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_E, VK_LWIN,
             VK_MENU, VK_RWIN, VK_SHIFT,
         },
+        Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE},
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION,
             KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
@@ -98,6 +99,16 @@ pub(crate) fn press() {
     send(&[stroke(VK_LWIN, 0), stroke(VK_E, 0), stroke(VK_E, KEYEVENTF_KEYUP), stroke(VK_LWIN, KEYEVENTF_KEYUP)]);
 }
 
+/// Windows does not call a program's own keyboard hook while that program is in front and has asked for raw input.
+/// winit asks for it in every program, and nothing here reads it. Without this, Windows+E opened File Explorer as soon
+/// as Velocity was in front.
+fn no_raw_keys() {
+    const KEYBOARD: RAWINPUTDEVICE = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, hwndTarget: null_mut() };
+    if unsafe { RegisterRawInputDevices(&KEYBOARD, 1, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
+        tracing::warn!(error = %io::Error::last_os_error(), "Windows+E may open File Explorer while Velocity is in front");
+    }
+}
+
 /// Catches the key until it is dropped.
 pub(crate) struct Catcher {
     thread: u32,
@@ -107,6 +118,7 @@ pub(crate) struct Catcher {
 impl Catcher {
     /// `open` runs on the thread that catches the key and must return at once.
     pub(crate) fn start(open: impl Fn() + Send + 'static) -> io::Result<Self> {
+        no_raw_keys();
         let (send, receive) = mpsc::sync_channel(0);
         let worker = thread::Builder::new().name("velocity-folder-key".into()).spawn(move || {
             let mut message = MSG::default();

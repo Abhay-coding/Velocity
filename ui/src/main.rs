@@ -1852,7 +1852,7 @@ fn main() -> VelocityResult<()> {
             // Before the window asks for the keyboard, or the tour would take it along.
             tour::close(&ui);
             show_window(ui.clone_strong());
-            browser.browse(&ui, None);
+            browser.home(&ui);
         });
     }
     let opened_folder = matches!(startup, integration::Startup::Folder(_));

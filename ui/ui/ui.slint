@@ -672,6 +672,9 @@ export component SearchBar inherits VelocityWindow {
     public function show-workspaces() { shell.show-workspaces(); }
     public function close-address() { shell.close-address(); }
     public function edit-address() { shell.edit-address(); }
+    out property <bool> editing-address: shell.editing-address;
+    out property <length> address-x: shell.address-x;
+    out property <length> address-y: shell.address-y;
     public function focus-filter() { shell.focus-filter(); }
     public function focus-finder() { shell.focus-finder(); }
     public function toggle-places() { shell.toggle-places(); }

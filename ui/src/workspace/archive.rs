@@ -836,14 +836,23 @@ pub(super) fn fetch(path: &Path, item: &Path, switches: &Switches, most: u64) ->
 }
 
 pub(super) fn crumbs(location: &Location) -> ModelRc<crate::WorkspaceCrumb> {
-    let crumbs = trail(location).into_iter().map(|(name, location)| crate::WorkspaceCrumb {
-        name: name.into(),
-        address: match &location {
-            Location::Archive { path, inside } => display(path, inside).into(),
-            Location::Phone { path } => crate::phones::display(path).into(),
-            Location::Computer => "This PC".into(),
-            _ => location.path().map(super::display).unwrap_or_default().into(),
-        },
+    let trail = trail(location);
+    // East Asian letters are about twice as wide.
+    let letters = |name: &str| name.chars().map(|letter| if letter >= '\u{2E80}' { 2 } else { 1 }).sum::<i32>() + 4;
+    let mut room: i32 = trail.iter().map(|(name, _)| letters(name)).sum();
+    let crumbs = trail.into_iter().map(|(name, location)| {
+        let shown_from_here = room;
+        room -= letters(&name);
+        crate::WorkspaceCrumb {
+            name: name.into(),
+            address: match &location {
+                Location::Archive { path, inside } => display(path, inside).into(),
+                Location::Phone { path } => crate::phones::display(path).into(),
+                Location::Computer => "This PC".into(),
+                _ => location.path().map(super::display).unwrap_or_default().into(),
+            },
+            room: shown_from_here,
+        }
     });
     ModelRc::new(VecModel::from(crumbs.collect::<Vec<_>>()))
 }

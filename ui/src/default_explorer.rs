@@ -7,7 +7,7 @@ use slint::ComponentHandle;
 
 use crate::{folder_key::Catcher, explorer_menu::registry::{self, Key}, options, tour::{self, First}, SearchBar, SettingsDesk, WelcomeDesk};
 
-/// Followed by the folder. Without one, This PC opens.
+/// Followed by the folder. Without one, Home opens.
 pub(crate) const BROWSE: &str = "--browse";
 pub(crate) const REVEAL: &str = "--reveal";
 const FILE_VERB: &str = "Velocity.Reveal";
@@ -308,7 +308,7 @@ thread_local! {
     static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) };
 }
 
-/// Windows+E opens folders here for as long as this Velocity runs and folders belong to Velocity.
+/// Windows+E opens Velocity for as long as this Velocity runs and folders belong to Velocity.
 pub(crate) fn answer_key(open: impl Fn() + 'static) {
     ANSWER.set(Some((Rc::new(open), None)));
     follow();

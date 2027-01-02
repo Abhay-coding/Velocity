@@ -34,17 +34,50 @@ pub(super) async fn verify(search: &Weak<SearchBar>, workspace: &Weak<WorkspaceW
     .await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     crate::folder_key::press();
-    let shown = wait(workspace, "folders after Windows+E", |ui| {
-        ui.get_browsing() && ui.window().is_visible() && crate::window_placement::window_handle(ui.window()) == Some(unsafe { GetForegroundWindow() })
-    })
-    .await;
-    // File Explorer takes a moment to come up.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let in_front = |ui: &WorkspaceWindow| {
+        !ui.get_browsing() && ui.window().is_visible() && crate::window_placement::window_handle(ui.window()) == Some(unsafe { GetForegroundWindow() })
+    };
+    let mut shown = wait(workspace, "Home after Windows+E", in_front).await;
+    // Once more at Home, and then from a folder, each time with Velocity itself in front.
+    for folder in [false, true] {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        if folder {
+            on_ui(workspace, |ui| ui.invoke_begin_browsing()).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        crate::folder_key::press();
+        // File Explorer takes a moment to come up.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if explorer_windows() == before && shown.is_ok() {
+            shown = wait(workspace, "Home after another Windows+E", in_front).await;
+        }
+    }
+    // With the switch on, the same key goes back to the folder, from Home and from out of sight.
+    on_ui(workspace, |ui| ui.global::<crate::SettingsDesk>().invoke_turn("key-continues".into(), true)).await?;
+    for hidden in [false, true] {
+        if hidden {
+            on_ui(workspace, |ui| {
+                ui.invoke_return_to_search();
+                let _ = ui.window().hide();
+            })
+            .await?;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        crate::folder_key::press();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if explorer_windows() == before && shown.is_ok() {
+            shown = wait(workspace, "the last folder after Windows+E", |ui| {
+                ui.get_browsing() && ui.window().is_visible() && crate::window_placement::window_handle(ui.window()) == Some(unsafe { GetForegroundWindow() })
+            })
+            .await;
+        }
+    }
+    on_ui(workspace, |ui| ui.global::<crate::SettingsDesk>().invoke_turn("key-continues".into(), false)).await?;
     on_ui(search, |_| default_explorer::listen(false)).await?;
     shown?;
     if explorer_windows() > before {
         return Err(failure("File Explorer opened as well"));
     }
-    println!("Windows+E: the real keys brought Velocity's folders to the front and File Explorer stayed closed");
+    println!("Windows+E: the real keys brought Velocity's Home to the front three times, its last folder twice, and File Explorer stayed closed");
     Ok(())
 }

@@ -460,6 +460,26 @@ fn file_explorer_keys_and_clicks_work_in_the_folder_window() {
     assert_eq!((tabs(), desk.ui.get_active_tab()), (before + 1, home));
     let extra = desk.ui.get_tabs().iter().find(|tab| tab.id != home && tab.name == to.file_name().unwrap().to_string_lossy().as_ref()).unwrap().id;
     desk.ui.invoke_close_tab(extra);
+    a_click_on_the_address_types_it(&desk, &from);
+    // Windows+E comes without a folder and shows Home, ready for a new search.
+    desk.ui.invoke_restore_search("old words".into(), 0);
+    desk.ui.invoke_begin_browsing();
+    browser.handoff(&desk.ui, crate::integration::Handoff::Browse(None));
+    desk.turn();
+    assert!(!desk.ui.get_browsing() && desk.ui.get_query_text().is_empty() && desk.ui.get_query_focused());
+    assert_eq!(tabs(), before);
+    // Somebody who chooses a file for another app is not sent away from it.
+    desk.ui.invoke_begin_browsing();
+    desk.ui.global::<crate::PickDesk>().set_active(true);
+    browser.handoff(&desk.ui, crate::integration::Handoff::Browse(None));
+    desk.idle();
+    assert!(desk.ui.get_browsing());
+    desk.ui.global::<crate::PickDesk>().set_active(false);
+    if desk.ui.get_active_tab() != home {
+        desk.ui.invoke_close_tab(desk.ui.get_active_tab());
+        desk.ui.invoke_activate_tab(home);
+    }
+    desk.idle();
     desk.ui.invoke_focus_list();
     desk.press(&[], Key::F5);
     desk.idle();
@@ -1501,6 +1521,40 @@ fn phones_feel_like_folders(desk: &Desk, browser: &Browser, root: &Path) {
     desk.open(&away);
 }
 
+/// Like the address bar of File Explorer: one click beside the names, and the address can be typed.
+fn a_click_on_the_address_types_it(desk: &Desk, folder: &Path) {
+    let position = LogicalPosition::new(desk.ui.get_address_x(), desk.ui.get_address_y());
+    let click = |position| {
+        desk.window.dispatch_event(WindowEvent::PointerMoved { position });
+        desk.window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        desk.window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        desk.turn();
+    };
+    desk.ui.invoke_focus_list();
+    desk.turn();
+    click(position);
+    assert!(desk.ui.get_editing_address());
+    // Escape keeps the folder.
+    desk.press(&[], Key::Escape);
+    assert!(!desk.ui.get_editing_address() && desk.ui.get_browsing());
+    // So does going on with the files.
+    click(position);
+    assert!(desk.ui.get_editing_address());
+    desk.ui.invoke_focus_list();
+    desk.turn();
+    assert!(!desk.ui.get_editing_address());
+    // The whole address is selected, so typing replaces it.
+    click(position);
+    for letter in folder.parent().unwrap().to_str().unwrap().chars() {
+        desk.press(&[], letter.to_string());
+    }
+    desk.press(&[], Key::Return);
+    desk.until("the typed folder", |ui| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == folder.parent().unwrap());
+    assert!(!desk.ui.get_editing_address());
+    desk.ui.invoke_go_back();
+    desk.until("the folder from before", |ui| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == folder);
+}
+
 fn fingers_go_back_and_forward(desk: &Desk, from: &Path, to: &Path) {
     let settings = desk.ui.global::<crate::SettingsDesk>();
     let at = |ui: &WorkspaceWindow, folder: &Path| !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == folder;
@@ -1630,6 +1684,63 @@ fn own_desk(folder: &Path, settings: &Path) -> (Desk, Browser, tokio::runtime::R
     assert!(browser.open_tab(&ui, folder.to_path_buf(), true));
     ui.invoke_begin_browsing();
     (Desk { ui, window, tasks }, browser, runtime, clock)
+}
+
+#[test]
+fn the_folder_key_goes_on_where_it_was_when_asked() {
+    if alone("the_folder_key_goes_on_where_it_was_when_asked") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("appearance.toml");
+    let (first, last) = (root.path().join("First"), root.path().join("Last"));
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&last).unwrap();
+    let (desk, browser, _runtime, _) = own_desk(&first, &root.path().join("views.toml"));
+    crate::options::start(&desk.ui, Some(settings.clone()), "dark");
+    crate::options::wire(&desk.ui);
+    assert!(browser.open_tab(&desk.ui, last.clone(), true));
+    let press = || {
+        browser.handoff(&desk.ui, crate::integration::Handoff::Browse(None));
+        desk.turn();
+    };
+    let shows = |what: &str, folder: &Path| desk.until(what, |ui| ui.get_browsing() && !ui.get_first().loading && Path::new(ui.get_first().location.as_str()) == folder);
+    let tabs = || desk.ui.get_tabs().row_count();
+    shows("the last folder", &last);
+    let all = tabs();
+    press();
+    assert!(!desk.ui.get_browsing(), "Home, until somebody asks for the other way");
+
+    let switch = desk.ui.global::<crate::SettingsDesk>();
+    switch.invoke_turn("key-continues".into(), true);
+    assert!(switch.get_key_continues());
+    press();
+    shows("the last folder from Home", &last);
+    press();
+    shows("the last folder once more", &last);
+    assert_eq!(tabs(), all, "Nothing opens twice");
+
+    // With every tab closed, the one closed last comes back, and without any there is only Home.
+    while tabs() > 0 {
+        desk.ui.invoke_close_tab(desk.ui.get_tabs().iter().find(|tab| tab.id != desk.ui.get_active_tab()).map_or(desk.ui.get_active_tab(), |tab| tab.id));
+        desk.turn();
+    }
+    press();
+    shows("the folder that was closed last", &last);
+    assert_eq!(tabs(), 1);
+    {
+        let mut state = browser.state.lock().unwrap();
+        state.close_all();
+        state.closed.clear();
+    }
+    browser.present(&desk.ui, None);
+    press();
+    assert!(!desk.ui.get_browsing());
+
+    // The choice is there after the next start.
+    crate::settings_write::flush();
+    crate::options::start(&desk.ui, Some(settings), "dark");
+    assert!(crate::options::key_continues() && switch.get_key_continues());
 }
 
 #[test]

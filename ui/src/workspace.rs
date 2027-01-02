@@ -371,12 +371,39 @@ impl Browser {
     pub(crate) fn handoff(&self, ui: &WorkspaceWindow, target: crate::integration::Handoff) {
         use crate::integration::Handoff;
         match target {
+            Handoff::Browse(None) => self.home(ui),
             Handoff::Browse(folder) => self.browse(ui, folder),
             Handoff::Reveal(item) => {
                 crate::tour::close(ui);
                 self.reveal(ui, item);
                 self.show_window(ui);
             }
+        }
+    }
+
+    /// What Windows+E shows: Home, ready for a search, or the last tab for somebody who asked for that. Somebody who
+    /// chooses a file for another app stays there.
+    pub(crate) fn home(&self, ui: &WorkspaceWindow) {
+        crate::tour::close(ui);
+        if crate::options::key_continues() {
+            let (open, closed) = {
+                let mut state = self.state.lock().unwrap();
+                let open = state.active().is_some();
+                (open, if open { None } else { state.closed.pop() })
+            };
+            let found = open || closed.is_some();
+            if let Some(tab) = closed {
+                self.add_tab(ui, tab);
+            }
+            if found {
+                self.show_window(ui);
+                return;
+            }
+        }
+        if ui.global::<crate::PickDesk>().get_active() {
+            self.browse(ui, None);
+        } else {
+            ui.invoke_show_home();
         }
     }
 
