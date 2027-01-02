@@ -92,8 +92,10 @@ fn text(window: HWND) -> Option<Vec<u16>> {
     Some(text)
 }
 
+/// The styles of a part tell what it will be while its window is not on screen yet.
 unsafe extern "system" fn find_field(child: HWND, found: LPARAM) -> i32 {
-    if !is(child, "Edit") || IsWindowVisible(child) == 0 || IsWindowEnabled(child) == 0 || GetWindowLongW(child, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0 {
+    let style = GetWindowLongW(child, GWL_STYLE) as u32;
+    if !is(child, "Edit") || style & WS_VISIBLE == 0 || style & WS_DISABLED != 0 || GetWindowLongW(child, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0 {
         return 1;
     }
     let Some(kind) = Kind::of(GetDlgCtrlID(child), is(GetParent(child), "ComboBox")) else { return 1 };
@@ -104,7 +106,18 @@ unsafe extern "system" fn find_field(child: HWND, found: LPARAM) -> i32 {
 impl Dialog {
     pub fn identify(window: HWND) -> Option<Self> {
         unsafe {
-            if !is(window, "#32770") || IsWindowVisible(window) == 0 || IsWindowEnabled(window) == 0 {
+            if IsWindowVisible(window) == 0 || IsWindowEnabled(window) == 0 {
+                return None;
+            }
+            let dialog = Self::coming(window)?;
+            (IsWindowVisible(dialog.field) != 0).then_some(dialog)
+        }
+    }
+
+    /// Recognizes a file window that the app still prepares.
+    pub fn coming(window: HWND) -> Option<Self> {
+        unsafe {
+            if !is(window, "#32770") {
                 return None;
             }
             let button = |id| is(GetDlgItem(window, id), "Button");
@@ -378,6 +391,8 @@ struct Seen {
     window: HWND,
     made: Instant,
     shown: Option<Instant>,
+    /// Velocity knows about it and gets ready.
+    told: bool,
 }
 
 struct Watch {
@@ -411,13 +426,15 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, kind: u32, window: HWND, objec
         if kind == EVENT_OBJECT_CREATE && is(window, FILES) {
             let root = GetAncestor(window, GA_ROOT);
             if is(root, "#32770") && !watch.seen.iter().any(|seen| seen.window == root) && (watch.suits)(root) && hide(root) {
+                super::step("hidden");
                 // Windows reports late now and then. Then the window is there already.
                 let shown = (IsWindowVisible(root) != 0).then(Instant::now);
-                watch.seen.push(Seen { window: root, made: Instant::now(), shown });
+                watch.seen.push(Seen { window: root, made: Instant::now(), shown, told: false });
                 watch.call_guard();
             }
         } else if kind == EVENT_OBJECT_SHOW {
             if let Some(seen) = watch.seen.iter_mut().find(|seen| seen.window == window) {
+                super::step("shown");
                 seen.shown.get_or_insert_with(Instant::now);
             }
         }
@@ -443,21 +460,31 @@ impl Watch {
     fn settle(&mut self) {
         let found = &self.found;
         let held = &mut self.held;
-        self.seen.retain(|seen| {
+        self.seen.retain_mut(|seen| {
             if unsafe { IsWindow(seen.window) } == 0 {
                 return false;
             }
             let Some(shown) = seen.shown else {
                 // Made but never shown.
                 let keep = seen.made.elapsed() < Duration::from_secs(10);
-                if !keep { give_back(seen.window); }
+                if !keep {
+                    give_back(seen.window);
+                } else if !seen.told {
+                    if let Some(dialog) = Dialog::coming(seen.window) {
+                        super::step("coming");
+                        seen.told = true;
+                        pulse();
+                        found(dialog);
+                    }
+                }
                 return keep;
             };
             if let Some(dialog) = Dialog::identify(seen.window) {
+                super::step("known");
                 *held = Some(seen.window);
                 step_aside(seen.window);
                 pulse();
-                found(dialog);
+                if !seen.told { found(dialog); }
                 return false;
             }
             // Its parts can come a moment later.

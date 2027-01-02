@@ -8,6 +8,10 @@ export global PickDesk {
     // 0 files, 1 a name to save under, 2 a folder
     in property <int> kind;
     in property <string> app;
+    // The picture of that app. Without one the bar shows what to do.
+    in property <image> icon;
+    // Velocity was open already, so the bar comes in instead of being there from the start.
+    in property <bool> slides;
     // The kinds of files that the app asks for, in its own words.
     in property <string> wants;
     in property <bool> several;
@@ -35,7 +39,7 @@ export component RequestBar inherits Rectangle {
     background: Theme.surface; border-radius: 12px; border-width: Theme.high-contrast ? 2px : 1.5px;
     border-color: PickDesk.problem != "" ? Theme.danger : Theme.accent;
     accessible-role: groupbox; accessible-label: ask;
-    property <bool> shown: Theme.reduce-motion || Theme.high-contrast;
+    property <bool> shown: !PickDesk.slides || Theme.reduce-motion || Theme.high-contrast;
     Timer { interval: 1ms; running: !shown; triggered => { shown = true; } }
     opacity: shown ? 1 : 0;
     animate opacity { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
@@ -45,8 +49,10 @@ export component RequestBar inherits Rectangle {
             alignment: center;
             Rectangle {
                 width: 32px * Theme.text-scale; height: self.width; border-radius: 9px;
-                background: Theme.high-contrast ? transparent : Theme.accent.with-alpha(Theme.dark ? 0.16 : 0.24);
-                Glyph {
+                property <bool> known: PickDesk.icon.width > 0 && !Theme.high-contrast;
+                background: Theme.high-contrast || known ? transparent : Theme.accent.with-alpha(Theme.dark ? 0.16 : 0.24);
+                if known: Image { width: 100%; height: 100%; source: PickDesk.icon; image-fit: contain; image-rendering: smooth; }
+                if !known: Glyph {
                     x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 17px * Theme.text-scale; height: self.width;
                     commands: FileIcon.path(PickDesk.kind == 2 ? "open" : PickDesk.kind == 1 ? "paste" : "select"); tint: Theme.ink;
                 }

@@ -2,6 +2,7 @@
 //! sight, the workspace opens with a bar at the bottom, and the choice goes back into the app's own window.
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -16,13 +17,26 @@ pub(crate) mod trial;
 pub(crate) use dialog::guard;
 use dialog::{Catcher, Dialog, Kind};
 
-use crate::{window_placement as placement, workspace::Browser, PickDesk, SearchBar};
+use crate::{reveal, window_placement as placement, workspace::Browser, PickDesk, SearchBar};
 
+/// Windows has enough to do right after the start.
+const WARM_UP: Duration = Duration::from_secs(if cfg!(feature = "desktop-acceptance") { 1 } else { 4 });
 /// How long the app may take to close its window, before it is shown with whatever it has to say.
 const ACCEPT: Duration = Duration::from_secs(3);
 
+/// How long the folder may take to appear before the window opens without it.
+const PATIENCE: Duration = Duration::from_millis(200);
+
 struct Request {
     dialog: Dialog,
+    /// The program that asks.
+    app: PathBuf,
+    /// When the app's window was there in full. Until then it cannot take an answer.
+    ready: Option<Instant>,
+    /// The folder is there and waits to be drawn.
+    listed: bool,
+    /// The person sees Velocity.
+    open: bool,
     /// Velocity was open before and stays open after.
     stays: bool,
     several: Option<bool>,
@@ -32,7 +46,7 @@ struct Request {
     moving: Option<Move>,
     asked: Instant,
     /// Follows the window while it waits for an answer.
-    _timer: slint::Timer,
+    timer: slint::Timer,
 }
 
 /// The app's window goes to a folder and keeps its proposed name.
@@ -49,6 +63,9 @@ thread_local! {
     static CATCHER: RefCell<Option<Catcher>> = const { RefCell::new(None) };
     static REQUEST: RefCell<Option<Request>> = const { RefCell::new(None) };
     static LAST_FOLDER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// Where each program got its last file, as Windows remembers it too.
+    static FOLDERS: RefCell<HashMap<PathBuf, PathBuf>> = RefCell::new(HashMap::new());
+    static ICONS: RefCell<HashMap<PathBuf, slint::Image>> = RefCell::new(HashMap::new());
 }
 
 pub(crate) fn wire(ui: &SearchBar, browser: &Browser) {
@@ -75,10 +92,23 @@ pub(crate) fn listen(on: bool) {
         if slint::invoke_from_event_loop(move || asked(dialog)).is_err() { dialog.give_back(); }
     };
     match Catcher::start(suits, found) {
-        Ok(catcher) => CATCHER.set(Some(catcher)),
+        Ok(catcher) => {
+            CATCHER.set(Some(catcher));
+            // Drawing for the first time takes longest, so that happens before anybody waits for it.
+            slint::Timer::single_shot(WARM_UP, || {
+                let waits = CATCHER.with_borrow(Option::is_some) && REQUEST.with_borrow(Option::is_none);
+                if let Some((ui, _)) = desk().filter(|_| waits) { reveal::warm(&ui); }
+            });
+        }
         Err(error) => tracing::warn!(%error, "Could not watch for the file windows of apps"),
     }
 }
+
+/// A test build notes when each step of the opening was done.
+#[cfg(feature = "desktop-acceptance")]
+pub(crate) use trial::step;
+#[cfg(not(feature = "desktop-acceptance"))]
+pub(crate) fn step(_: &str) {}
 
 fn minimized(window: HWND) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(window) != 0 }
@@ -103,32 +133,60 @@ fn complain(problem: &str) {
     if let Some((ui, _)) = desk() { ui.global::<PickDesk>().set_problem(problem.into()); }
 }
 
+/// Gets everything ready out of sight, while the app still prepares its own window.
 fn asked(dialog: Dialog) {
     let Some((ui, browser)) = desk().filter(|_| REQUEST.with_borrow(Option::is_none) && dialog.hidden()) else {
         return dialog.give_back();
     };
     let started = Instant::now();
+    step("asked");
     let stays = ui.window().is_visible() && !placement::window_handle(ui.window()).is_some_and(minimized);
-    let app = app_name(dialog::requester(dialog.window));
+    let app = app_path(dialog::requester(dialog.window)).unwrap_or_default();
+    if !stays { reveal::hold(&ui); }
     // Before the window asks for the keyboard, or the tour would take it along.
     crate::tour::close(&ui);
     ui.global::<crate::SettingsDesk>().set_open(false);
-    crate::show_window_at(ui.clone_strong(), dialog::behind(dialog.window) as usize, if stays { Default::default() } else { velocity_core::config::SearchPlacement::ActiveMonitor });
-    let folder = LAST_FOLDER.with_borrow(Clone::clone).filter(|folder| folder.is_dir()).or_else(crate::workspace::downloads_address);
-    browser.browse(&ui, folder);
 
     let desk = ui.global::<PickDesk>();
     desk.set_kind(dialog.kind as i32);
-    desk.set_app(app.into());
+    desk.set_app(app_name(&app).into());
+    desk.set_icon(Default::default());
     desk.set_problem(Default::default());
+    desk.set_wants(Default::default());
+    desk.set_name(Default::default());
+    desk.set_chosen(0);
+    desk.set_several(false);
+    desk.set_slides(stays);
+    desk.set_active(true);
+    picture(&ui, &app);
+
+    reveal::quietly(|| crate::set_up_window(&ui, dialog::behind(dialog.window) as usize, wish(stays)));
+    step("window");
+    let folder = FOLDERS.with_borrow(|folders| folders.get(&app).cloned()).or_else(|| LAST_FOLDER.with_borrow(Clone::clone));
+    browser.browse(&ui, folder.filter(|folder| folder.is_dir()).or_else(crate::workspace::downloads_address));
+    step("folder");
+
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(5), follow);
+    REQUEST.set(Some(Request { dialog, app, ready: None, listed: false, open: false, stays, several: None, answered: None, proposed: String::new(), moving: None, asked: started, timer }));
+}
+
+/// A window that is open already stays where it is.
+fn wish(stays: bool) -> velocity_core::config::SearchPlacement {
+    if stays { Default::default() } else { velocity_core::config::SearchPlacement::ActiveMonitor }
+}
+
+/// The app's window is there, so it can tell what it wants.
+fn listen_to(dialog: Dialog) {
+    let Some((ui, _)) = desk() else { return };
+    let desk = ui.global::<PickDesk>();
+    desk.set_kind(dialog.kind as i32);
     desk.set_wants(wants(&dialog.filter()).into());
     let proposed = if dialog.kind == Kind::Save { dialog.name() } else { String::new() };
     desk.set_name(proposed.as_str().into());
-    desk.set_active(true);
-
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), follow);
-    REQUEST.set(Some(Request { dialog, stays, several: None, answered: None, proposed, moving: None, asked: started, _timer: timer }));
+    REQUEST.with_borrow_mut(|request| if let Some(request) = request {
+        (request.dialog, request.ready, request.proposed) = (dialog, Some(Instant::now()), proposed);
+    });
     if dialog.kind == Kind::Open {
         std::thread::spawn(move || {
             // The whole value, not its window alone, is what may move to the thread.
@@ -142,8 +200,54 @@ fn asked(dialog: Dialog) {
             }));
         });
     }
-    desk.set_several(false);
-    tracing::debug!(after = ?started.elapsed(), "Choosing for another app");
+    step("ready");
+}
+
+/// Opens the finished window in one go.
+fn open_up(ui: &SearchBar) {
+    let Some((ready, listed)) = REQUEST.with_borrow(|request| request.as_ref().and_then(|request| Some((request.ready?, request.listed)))) else { return };
+    let late = ready.elapsed() > PATIENCE;
+    if !listed && !ui.get_first().loading {
+        REQUEST.with_borrow_mut(|request| if let Some(request) = request { request.listed = true; });
+        // What was drawn until now did not have the files yet.
+        reveal::await_picture(ui);
+    }
+    if !late && !(listed && reveal::ready()) {
+        return;
+    }
+    let Some((window, stays)) = REQUEST.with_borrow_mut(|request| request.as_mut().map(|request| {
+        request.open = true;
+        request.timer.set_interval(Duration::from_millis(30));
+        (request.dialog.window, request.stays)
+    })) else { return };
+    reveal::show();
+    crate::take_keyboard(ui, dialog::behind(window) as usize, wish(stays));
+    step("open");
+}
+
+/// The icon of the app, so that the person sees at once who asks.
+fn picture(ui: &SearchBar, app: &Path) {
+    if let Some(icon) = ICONS.with_borrow(|icons| icons.get(app).cloned()) {
+        return ui.global::<PickDesk>().set_icon(icon);
+    }
+    let app = app.to_owned();
+    std::thread::spawn(move || {
+        let Some(icon) = crate::preview::shell_picture::icon(&app, 64) else { return };
+        let _ = slint::invoke_from_event_loop(move || {
+            let pixels = slint::SharedPixelBuffer::clone_from_slice(icon.as_raw(), icon.width(), icon.height());
+            let icon = slint::Image::from_rgba8(pixels);
+            ICONS.with_borrow_mut(|icons| icons.insert(app.clone(), icon.clone()));
+            let asks = REQUEST.with_borrow(|request| request.as_ref().is_some_and(|request| request.app == app));
+            if let Some((ui, _)) = desk().filter(|_| asks) { ui.global::<PickDesk>().set_icon(icon); }
+        });
+    });
+}
+
+fn remember(folder: &Path) {
+    LAST_FOLDER.set(Some(folder.to_owned()));
+    if let Some(app) = REQUEST.with_borrow(|request| request.as_ref().map(|request| request.app.clone())) {
+        FOLDERS.with_borrow_mut(|folders| folders.insert(app, folder.to_owned()));
+    }
 }
 
 /// "All files" says nothing that the person has to know.
@@ -177,6 +281,13 @@ fn follow() {
             dialog.bring_forward();
         }
         return;
+    }
+    if !REQUEST.with_borrow(|request| request.as_ref().is_some_and(|request| request.open)) {
+        if REQUEST.with_borrow(|request| request.as_ref().is_some_and(|request| request.ready.is_none())) {
+            let Some(dialog) = Dialog::identify(dialog.window) else { return };
+            listen_to(dialog);
+        }
+        return open_up(&ui);
     }
     // Escape in the search, the close button and the shortcut all hide the window.
     if !ui.window().is_visible() {
@@ -221,6 +332,7 @@ fn finish() {
     if let Some((ui, _)) = desk() {
         ui.global::<PickDesk>().set_active(false);
         if !request.stays { let _ = ui.hide(); }
+        reveal::show();
     }
 }
 
@@ -246,7 +358,7 @@ fn answer(name: Option<Vec<u16>>) {
 }
 
 fn give(paths: &[PathBuf]) {
-    if let Some(folder) = paths.first().and_then(|path| path.parent()) { LAST_FOLDER.set(Some(folder.to_owned())); }
+    if let Some(folder) = paths.first().and_then(|path| path.parent()) { remember(folder); }
     answer(Some(dialog::written(paths)));
 }
 
@@ -309,7 +421,7 @@ fn accept() -> Result<(), String> {
                 request.moving.is_some()
             }));
             if untouched {
-                LAST_FOLDER.set(Some(folder.clone()));
+                remember(&folder);
                 answer(Some(dialog::written(&[folder.join("")])));
             } else {
                 give(&[folder.join(name)]);
@@ -322,7 +434,7 @@ fn accept() -> Result<(), String> {
                 [] | [(_, false)] => picked.folder.ok_or("Open or select a folder on this PC.")?,
                 _ => return Err("Select one folder.".into()),
             };
-            LAST_FOLDER.set(folder.parent().map(Path::to_owned));
+            if let Some(parent) = folder.parent() { remember(parent); }
             answer(Some(dialog::written(&[folder])));
             Ok(())
         }
@@ -343,9 +455,9 @@ fn name_problem(name: &str) -> Option<&'static str> {
 }
 
 /// "Google Chrome" rather than chrome.exe.
-fn app_name(pid: u32) -> String {
-    let Some(exe) = app_path(pid) else { return "another app".into() };
-    crate::app_icon::described(&exe).unwrap_or_else(|| exe.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+fn app_name(exe: &Path) -> String {
+    if exe.as_os_str().is_empty() { return "another app".into(); }
+    crate::app_icon::described(exe).unwrap_or_else(|| exe.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
 fn app_path(pid: u32) -> Option<PathBuf> {

@@ -26,6 +26,22 @@ fn program(pid: u32) -> String {
     super::app_path(pid).and_then(|path| Some(path.file_stem()?.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
 
+/// Prints the time since the app's window was hidden.
+pub(crate) fn step(name: &str) {
+    static BEGAN: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+    if !wanted() {
+        return;
+    }
+    let mut began = BEGAN.lock().unwrap();
+    if name == "hidden" { *began = Some((std::time::Instant::now(), 0)); }
+    let Some((at, frames)) = began.as_mut() else { return };
+    if name == "frame" {
+        *frames += 1;
+        if *frames > 8 { return; }
+    }
+    eprintln!("STEP {:>5.1} {name}", at.elapsed().as_secs_f64() * 1000.);
+}
+
 /// Velocity comes late, so that a camera sees whether the app's own window shows up before.
 pub(super) fn later(dialog: dialog::Dialog) {
     let delay = env::var("VELOCITY_TRIAL_DELAY").ok().and_then(|delay| delay.parse().ok()).unwrap_or(0);

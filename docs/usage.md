@@ -78,13 +78,13 @@ The drive must already be mapped in your Windows session. Velocity keeps the dri
 
 Turn on **Settings → Windows → Choose files in Velocity**. From then on, **Add file**, **Upload**, **Open**, **Save As** and **Choose folder** in another app open Velocity instead of the Windows dialog. It is off until you turn it on, and it works without **Open folders in Velocity**.
 
-A bar at the bottom says which app is asking:
+A bar at the bottom shows the name and icon of the app that is asking:
 
 - **A file.** Double-click it, or select it and press **Open**. If the app takes several files, select them all first.
 - **A place to save.** Open the folder, change the name if you like, and press **Save**. The app still asks before it replaces a file.
 - **A folder.** Open it or select it, and press **Choose folder**.
 
-**Cancel**, <kbd>Esc</kbd> or closing Velocity tells the app that you chose nothing. Velocity starts in the folder you chose from last, or in Downloads.
+**Cancel**, <kbd>Esc</kbd> or closing Velocity tells the app that you chose nothing. Velocity starts in the folder you last used for that app. A new app starts in the folder you chose from last, or in Downloads after a restart.
 
 Velocity has to run, in the window or in the tray, so turn on **Start with Windows** too. The app still decides which files it takes. If it refuses one or has a question, its own window comes back. It also comes back if Velocity stops or hangs. Programs that run as administrator and apps with a file window of their own keep theirs, and very old file windows stay as they are. Files inside an archive or on a phone have to be copied to the PC first.
 

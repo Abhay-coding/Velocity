@@ -42,7 +42,7 @@ public struct R { public int L, T, Ri, B; }
         if (!$p.WaitForExit(4000)) { $p.Kill(); 'HOST had to be stopped' }
     }
     Get-Content "$d\host.txt"
-    if (!$Off) { Get-Content "$d\catch.txt" | Select-String '^TRIAL' | ForEach-Object { $_.Line } }
+    if (!$Off) { Get-Content "$d\catch.txt" | Select-String '^(TRIAL|STEP)' | ForEach-Object { $_.Line } }
 } finally {
     if ($v -and !$v.HasExited) { Stop-Process -Id $v.Id }
     Remove-Item env:VELOCITY_TRIAL_* -ErrorAction SilentlyContinue

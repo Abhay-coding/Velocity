@@ -127,7 +127,7 @@ static class Flash {
         // Every 6th pixel in both directions is enough to notice a window.
         var frames = new List<KeyValuePair<double, double>>();
         var clock = Stopwatch.StartNew();
-        bool saved = false; int button = 0;
+        bool saved = false; int button = 0; int[] before = null; var moves = new List<double>();
         using (var shot = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppRgb))
         using (var g = Graphics.FromImage(shot)) {
             while (clock.Elapsed.TotalSeconds < seconds) {
@@ -135,16 +135,17 @@ static class Flash {
                 g.CopyFromScreen(area.Location, Point.Empty, area.Size);
                 var data = shot.LockBits(new Rectangle(Point.Empty, area.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
                 var row = new int[area.Width];
-                int other = 0, all = 0;
+                int other = 0, all = 0, changed = 0, at_ = 0; var now = new int[(area.Width / 6 + 1) * (area.Height / 6 + 1)];
                 // The button of an installed Velocity is counted on its own.
                 var b = new Box(); var w = FindWindowW("Velocity.DialogCompanion", null);
                 bool beside = w != IntPtr.Zero && GetWindowRect(w, out b) && b.R > b.L;
                 if (beside && IsWindowVisible(w)) button++;
                 for (int y = 4; y < area.Height - 4; y += 6) {
                     Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, area.Width);
-                    for (int x = 4; x < area.Width - 4; x += 6) { if (beside && area.X + x >= b.L - 12 && area.X + x <= b.R + 12 && area.Y + y >= b.T - 12 && area.Y + y <= b.B + 12) continue; all++; if ((row[x] & 0xFFFFFF) != 0xFF00FF) other++; }
+                    for (int x = 4; x < area.Width - 4; x += 6) { if (beside && area.X + x >= b.L - 12 && area.X + x <= b.R + 12 && area.Y + y >= b.T - 12 && area.Y + y <= b.B + 12) continue; all++; if ((row[x] & 0xFFFFFF) != 0xFF00FF) other++; now[at_] = row[x] & 0xFFFFFF; if (before != null && before[at_] != now[at_]) changed++; at_++; }
                 }
                 shot.UnlockBits(data);
+                if (changed * 200 > all) moves.Add(at); before = now;
                 frames.Add(new KeyValuePair<double, double>(at, 100.0 * other / all));
                 if (other * 200 > all && !saved) { saved = true; shot.Save(png, ImageFormat.Png); }
             }
@@ -155,5 +156,7 @@ static class Flash {
             if (frames[i].Value > 0.5) { covered++; if (first < 0) first = frames[i].Key; last = frames[i].Key; }
         }
         Console.WriteLine("FILM frames=" + frames.Count + " longest_gap_ms=" + longest.ToString("0") + " covered=" + covered + " first_ms=" + first.ToString("0") + " last_ms=" + last.ToString("0") + " old_button=" + button);
+        // Each frame in which more than half a percent of the picture changed.
+        Console.WriteLine("MOVES " + moves.Count + " at " + string.Join(" ", moves.ConvertAll(m => m.ToString("0")).ToArray()));
     }
 }

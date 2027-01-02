@@ -43,6 +43,7 @@ mod folder_key;
 mod folder_setup;
 mod file_picker;
 mod file_requests;
+mod reveal;
 #[cfg(feature = "desktop-acceptance")]
 mod workspace_picker;
 mod settings_write;
@@ -1087,6 +1088,8 @@ fn main() -> VelocityResult<()> {
     let paint_window = ui.as_weak();
     let rendering_notifier = ui.window().set_rendering_notifier(move |state, _| {
         if matches!(state, slint::RenderingState::AfterRendering) {
+            reveal::drawn();
+            file_requests::step("frame");
             if let Some((generation, edited)) = render_time.lock().unwrap().take() {
                 debug!(
                     generation,
@@ -2054,14 +2057,26 @@ fn show_window(ui: SearchBar) {
 }
 
 fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) {
+    reveal::cover(&ui);
+    set_up_window(&ui, foreground, placement);
+    take_keyboard(&ui, foreground, placement);
+    ui.invoke_focus_search();
+    reveal::await_picture(&ui);
+}
+
+/// Everything but the keyboard, which stays with the app in front.
+fn set_up_window(ui: &SearchBar, foreground: usize, placement: SearchPlacement) {
     ui.invoke_collapse_folder_tray();
     if let Err(err) = ui.show() {
         error!("Could not show window: {err}");
     }
+    file_requests::step("show");
     ui.global::<FileDesk>().invoke_window_shown();
-    glass::dress(&ui);
-    frame::install(&ui);
+    glass::dress(ui);
+    frame::install(ui);
+    file_requests::step("dressed");
     ui.invoke_refresh_quick();
+    file_requests::step("quick");
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, ShowWindow, SW_RESTORE,
     };
@@ -2070,6 +2085,11 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
             if IsIconic(hwnd) != 0 { ShowWindow(hwnd, SW_RESTORE); }
         }
         window_placement::position(ui.window(), foreground, placement);
+    }
+}
+
+fn take_keyboard(ui: &SearchBar, foreground: usize, placement: SearchPlacement) {
+    if let Some(hwnd) = window_placement::window_handle(ui.window()) {
         bring_forward(hwnd);
         // The destination monitor can change the physical window size after the move.
         let weak = ui.as_weak();
@@ -2083,7 +2103,6 @@ fn show_window_at(ui: SearchBar, foreground: usize, placement: SearchPlacement) 
             }
         });
     }
-    ui.invoke_focus_search();
 }
 
 #[cfg(test)]
