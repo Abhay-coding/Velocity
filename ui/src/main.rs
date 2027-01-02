@@ -48,10 +48,12 @@ mod reveal;
 mod workspace_picker;
 mod settings_write;
 mod frame;
+mod git_status;
 mod glass;
 mod hotkey;
 mod integration;
 mod launcher;
+mod libraries;
 mod launcher_catalog;
 mod locations;
 mod models;
@@ -587,6 +589,7 @@ fn quit(ui: SearchBar) {
 }
 
 fn main() -> VelocityResult<()> {
+    libraries::from_windows_only();
     #[cfg(feature = "desktop-acceptance")]
     if workspace_picker::native_host() { return Ok(()); }
     if file_requests::guard() { return Ok(()); }

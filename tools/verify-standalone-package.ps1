@@ -42,6 +42,22 @@ try {
     if ($optionalHeaderSize -lt 70 -or $reader.ReadUInt16() -ne 0x20b) { throw 'Invalid PE32+ optional header.' }
     $reader.BaseStream.Position = $optionalHeader + 68
     if ($reader.ReadUInt16() -ne 2) { throw 'The portable app must use the Windows GUI subsystem.' }
+
+    # Windows libraries may only come from System32 (0x800), never from the folder of the portable app.
+    $reader.BaseStream.Position = $optionalHeader + 192
+    $loadConfig = $reader.ReadUInt32()
+    $reader.BaseStream.Position = $optionalHeader - 18
+    $sections = $reader.ReadUInt16()
+    $loadFlags = 0
+    for ($index = 0; $loadConfig -and $index -lt $sections; $index++) {
+        $reader.BaseStream.Position = $optionalHeader + $optionalHeaderSize + 40 * $index + 8
+        $virtualSize, $virtualAddress, $rawSize, $rawAddress = 1..4 | ForEach-Object { $reader.ReadUInt32() }
+        if ($loadConfig -ge $virtualAddress -and $loadConfig -lt $virtualAddress + $rawSize) {
+            $reader.BaseStream.Position = $loadConfig - $virtualAddress + $rawAddress + 78
+            $loadFlags = $reader.ReadUInt16()
+        }
+    }
+    if ($loadFlags -ne 0x800) { throw 'The portable app must load Windows libraries only from System32.' }
 } finally {
     $reader.Dispose()
 }

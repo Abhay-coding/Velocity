@@ -255,7 +255,7 @@ The bar above the files has the same actions, followed by Sort, View, Split and 
 
 In Details view, click **Name**, **Date modified**, **Type**, or **Size** to sort. Click again to reverse the order. Use **View** to choose columns, such as **Date created**. Press **Alt+P** to toggle the preview pane.
 
-Choose **File operations** below the files for a panel in three groups. **Copy and move** works with the clipboard and the other pane, **Change** renames, compresses, organizes and deletes, and **Look closer** has properties, disk usage, SHA-256, identical files and Git status. **Organize…** moves files by name, extension, kind, size or age, and shows the list before anything moves. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
+Choose **File operations** below the files for a panel in three groups. **Copy and move** works with the clipboard and the other pane, **Change** renames, compresses, organizes and deletes, and **Look closer** has properties, disk usage, SHA-256, identical files and Git status. **Git status** never runs programs that a folder brings along. It says so and stops when the folder’s own Git settings ask for a filter program, and it does not look at uncommitted changes inside submodules. **Organize…** moves files by name, extension, kind, size or age, and shows the list before anything moves. Use **Add to Shelf** in the command palette to keep a reference to selected files. **Downloads reminders** is available from the command palette and the Windows tray menu.
 
 [Phase 8 file tools and validation](phase-8-file-tools.md)
 

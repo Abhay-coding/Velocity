@@ -1187,11 +1187,7 @@ impl Receipt {
 
 pub(crate) fn inspect(path: &Path, kind: i32, cancel: &AtomicBool) -> Result<String> {
     use sha2::{Digest, Sha256};
-    use std::{
-        io::Read,
-        os::windows::process::CommandExt,
-        process::{Command, Stdio},
-    };
+    use std::io::Read;
     use windows_sys::Win32::Storage::FileSystem::{
         FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
     };
@@ -1254,43 +1250,7 @@ pub(crate) fn inspect(path: &Path, kind: i32, cancel: &AtomicBool) -> Result<Str
         }
         2 => {
             check(cancel)?;
-            let git = std::env::var_os("PATH")
-                .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-                .map(|dir| dir.join("git.exe"))
-                .find(|path| path.is_absolute() && path.is_file())
-                .context("Git is unavailable")?;
-            let name = path.file_name().context("Item has no name")?;
-            let output = Command::new(git)
-                .current_dir(containing)
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .args([
-                    "--no-pager",
-                    "--literal-pathspecs",
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--",
-                ])
-                .arg(name)
-                .stdin(Stdio::null())
-                .creation_flags(0x08000000)
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "Could not read Git status for this path"
-            );
-            let report = String::from_utf8_lossy(&output.stdout)
-                .split('\0')
-                .filter(|line| !line.is_empty())
-                .take(12)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            Ok(if report.is_empty() {
-                "No Git changes reported for this path".into()
-            } else {
-                report
-            })
+            crate::git_status::read(containing, path.file_name().context("Item has no name")?)
         }
         _ => anyhow::bail!("Unknown file tool"),
     }

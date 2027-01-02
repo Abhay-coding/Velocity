@@ -345,8 +345,8 @@ impl Desk {
     fn reveal(&self, id: i32) {
         if let Some(folder) = self.queue.folder(id) {
             let started = match crate::default_explorer::browser() {
-                Some(velocity) => std::process::Command::new(velocity).arg(crate::default_explorer::BROWSE).arg(folder).spawn(),
-                None => std::process::Command::new("explorer.exe").arg(folder).spawn(),
+                Some(velocity) => std::process::Command::new(velocity).arg(crate::default_explorer::BROWSE).arg(folder).spawn().map_err(Into::into),
+                None => crate::integration::Handoff::Browse(Some(folder)).explorer().and_then(|mut explorer| Ok(explorer.spawn()?)),
             };
             if let Err(error) = started {
                 tracing::warn!(%error, "Could not show the folder");

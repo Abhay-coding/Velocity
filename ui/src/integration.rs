@@ -53,7 +53,7 @@ impl Handoff {
         }
     }
 
-    fn explorer(&self) -> Result<std::process::Command> {
+    pub(crate) fn explorer(&self) -> Result<std::process::Command> {
         use std::os::windows::process::CommandExt;
         let root = std::env::var_os("SystemRoot").context("Missing Windows folder")?;
         let mut command = std::process::Command::new(PathBuf::from(root).join("explorer.exe"));
