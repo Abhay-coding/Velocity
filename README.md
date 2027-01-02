@@ -39,7 +39,7 @@
 - **It stays private.** Your files, file names and searches never leave your PC.
 
 > [!TIP]
-> **New in 0.13.0:** every folder keeps its own view, photos stand under **Today**, **Last 7 days** and **Last 30 days**, long folders scroll smoothly, and a newer download updates the Velocity you already have. The first window fills the screen. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.13.0)
+> **New in 0.14.0:** choose files for other apps in Velocity. Click **Upload**, **Open** or **Save As** in another app and your own folders, views and search come up instead of the Windows dialog, if you turn it on. You can also show a file in its folder from the right-click menu of Windows. [See everything new](https://github.com/Abhay-coding/Velocity/releases/tag/v0.14.0)
 
 ## Get started
 
@@ -151,7 +151,7 @@ Turn on **Recycle Shot** in Settings, pull the file back and let go. It lands in
 ## The numbers
 
 <p align="center">
-  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0.2 seconds to show a 24 megapixel photo. 10 seconds to pack 330 MB as 7z. 0 files uploaded. 0.8 seconds to list the first files on a phone. 60 MB for the whole app, in one file.">
+  <img src="docs/media/numbers.webp" width="100%" alt="7 milliseconds to search 1,000,000 files and folders. 0.24 seconds to get 622,515 files ready after a start. 0.4 seconds from the click to an open window. 0.2 seconds to show a 24 megapixel photo. 10 seconds to pack 330 MB as 7z. 0 files uploaded. 0.8 seconds to list the first files on a phone. 61 MB for the whole app, in one file.">
 </p>
 
 A blink of an eye takes a few hundred milliseconds. These are real measurements, in plain words:
@@ -251,6 +251,7 @@ Details: [search](docs/benchmarks/2026-12-23-intelligent-search.md) · [typing](
 | **Full Windows menu** | Everything other programs add to a right-click, under **More options** |
 | **File Explorer menu** | [Extract and compress](docs/usage.md#use-the-file-explorer-menu) with a right-click in File Explorer, if you turn it on |
 | **Your file explorer** | [Folders, drives and <kbd>Windows</kbd> + <kbd>E</kbd> open in Velocity](docs/usage.md#make-velocity-your-file-explorer), if you say yes. One switch puts it back |
+| **Files for other apps** | [**Upload**, **Open** and **Save As** in other apps use Velocity](docs/usage.md#choose-files-in-velocity-from-other-apps). Off until you turn it on |
 | **Start menu and desktop icon** | Opens Velocity again after you quit it. It adds itself to the Start menu once, and the desktop icon is off until you turn it on |
 | **Updates** | Open a newer download and choose **Update**. Your settings and tabs stay |
 | **Tour** | Six short pages with examples to try, at the first start or later from Settings |
